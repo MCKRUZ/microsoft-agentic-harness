@@ -239,6 +239,12 @@ public sealed partial class ServiceListScanTests
         }
 
         public static int CountArray(IStore[] stores) => stores.Length;
+
+        public static int CountSpan(IStore first, IStore second)
+        {
+            ReadOnlySpan<IStore> stores = [first, second];
+            return stores.Length;
+        }
     }
 
     private sealed class OtherService : IExample
@@ -330,6 +336,27 @@ public sealed partial class ServiceListScanTests
     private sealed class ParameterOfAGenericWrapper : IExample
     {
         public static object Keep(Census<IStore> stores) => stores;
+    }
+
+    private sealed class Filtered<T>(IEnumerable<T> items) : List<T>(items.Where(i => i is IDisposable));
+
+    private sealed class FilteredParameterPassedStraight : IExample
+    {
+        public static int Count(Filtered<IStore> stores) => Required.Distinct(stores).Count;
+    }
+
+    private sealed class FilteredLookupPassedStraight : IExample
+    {
+        public static int Count(IServiceProvider services) =>
+            Required.Distinct(services.GetRequiredService<Filtered<IStore>>()).Count;
+    }
+
+    private sealed class FilteringMethodPassedStraight : IExample
+    {
+        public static int Count(IServiceProvider services) => Required.Distinct(Disposable<IStore>(services)).Count;
+
+        private static IEnumerable<T> Disposable<T>(IServiceProvider services) =>
+            services.GetServices<T>().Where(s => s is IDisposable);
     }
 
     private sealed class FieldOfAGenericType : IExample

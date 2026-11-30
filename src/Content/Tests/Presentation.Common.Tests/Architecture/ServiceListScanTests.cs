@@ -61,6 +61,8 @@ public sealed partial class ServiceListScanTests
         (typeof(LookupAsADelegate), "::GetServices,"), (typeof(LookupThroughAGenericMethod), "::All,"),
         (typeof(LookupThroughAGenericType), "+Resolver`1::"), (typeof(FieldOfAGenericType), "+Shared`1::Items,"),
         (typeof(RegistrationOfAGenericReader), "::AddScoped,"), (typeof(DescriptorOfAGenericReader), "::Scoped,"),
+        (typeof(FilteredParameterPassedStraight), Reads), (typeof(FilteredLookupPassedStraight), "::GetRequiredService,"),
+        (typeof(FilteringMethodPassedStraight), "::Disposable,"),
         (typeof(LookupByTypeof), Names), (typeof(LookupByTypeofTheList), Names), (typeof(LookupInAnExpressionTree), Names),
     ];
 
@@ -83,7 +85,8 @@ public sealed partial class ServiceListScanTests
     public static TheoryData<Type> CodeWithoutAUse() => [.. NotUses];
 
     /// <summary>Incorrect uses of a list parameter, argument 0. A C# example could not guarantee these instructions.</summary>
-    private static readonly Dictionary<string, Action<ILGenerator>> IncorrectInstructions = new()
+    private static readonly IReadOnlyDictionary<string, Action<ILGenerator>> IncorrectInstructions =
+        new Dictionary<string, Action<ILGenerator>>
     {
         ["loaded by a long instruction"] = il => il.Emit(OpCodes.Ldarg, (short)0),
         ["its address loaded by a long instruction"] = il => il.Emit(OpCodes.Ldarga, (short)0),

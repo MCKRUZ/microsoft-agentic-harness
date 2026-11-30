@@ -7,7 +7,10 @@ namespace Tests.Common;
 /// <summary>One decoded instruction.</summary>
 /// <param name="Code">What it does.</param>
 /// <param name="Kind">What kind of operand it takes.</param>
-/// <param name="Operand">A member or type token, or a variable's number. Zero for any other kind of operand.</param>
+/// <param name="Operand">
+/// The token of a method, a field or whatever <c>ldtoken</c> loads, or the number of an argument or a local. Zero for
+/// any other instruction.
+/// </param>
 internal readonly record struct IlInstruction(ILOpCode Code, OperandType Kind, int Operand);
 
 /// <summary>Decodes a method's compiled instructions without loading the assembly that declares it.</summary>

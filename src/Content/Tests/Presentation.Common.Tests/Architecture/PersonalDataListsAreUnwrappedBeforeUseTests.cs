@@ -18,8 +18,8 @@ namespace Presentation.Common.Tests.Architecture;
 /// an exported store as one that could not be exported.
 /// </para>
 /// <para>
-/// Receiving either list is valid. Every use of it must be a direct argument to <c>DistinctErasers</c> or
-/// <c>DistinctExporters</c>, or a null check. Both methods are internal to <c>Application.AI.Common</c>, so code in
+/// Receiving either list is valid. Every use of it that the scan can see must be a direct argument to
+/// <c>DistinctErasers</c> or <c>DistinctExporters</c>, or a null check. Both methods are internal to <c>Application.AI.Common</c>, so code in
 /// another project cannot use either list. <see cref="ServiceListScan"/> says which sources it checks and which it
 /// cannot see. It does not prove that the two methods return the real stores: <c>PersonalDataForwardingTests</c> does.
 /// It scans this repository's production projects, so it does not check code a deployer adds.
@@ -41,9 +41,9 @@ public sealed class PersonalDataListsAreUnwrappedBeforeUseTests
     /// <summary>
     /// Types outside <c>System</c> that never return a registered service and never receive the list, whatever their type
     /// arguments. Both of these only register services. A generic class registered through them can still be given the
-    /// list, so the scan checks that separately.
+    /// list, so the scan still reports one that names a contract, unless it is in a <c>System</c> namespace.
     /// </summary>
-    private static readonly HashSet<string> Exceptions =
+    private static readonly HashSet<string> ExemptTypes =
     [
         "Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions",
         "Microsoft.Extensions.DependencyInjection.ServiceDescriptor",
@@ -53,11 +53,11 @@ public sealed class PersonalDataListsAreUnwrappedBeforeUseTests
     public void ProductionCode_PassesEveryPersonalDataListStraightToTheMethodThatReturnsTheStores()
     {
         var uses = ServiceListScan.Scan(
-            PersistenceScan.ProductionAssemblyPaths(Path.Combine(RepoRoot.Path, "src", "Content")), RequiredMethods, Exceptions);
+            PersistenceScan.ProductionAssemblyPaths(Path.Combine(RepoRoot.Path, "src", "Content")), RequiredMethods, ExemptTypes);
 
         string.Join(Environment.NewLine, uses.Where(u => u.Problem is not null)).Should().BeEmpty(
             "a registered personal-data list holds stand-ins for the stores, and only PersonalDataRegistrations replaces them; "
-            + "if a reported type can never return a service or receive the list, add it to Exceptions");
+            + "if the cause is a type outside System that can never return a service or receive the list, add it to ExemptTypes");
         uses.Select(u => (u.Method, u.Contract)).Should().Contain(
             [
                 (typeof(ConversationExpiry).FullName + "::.ctor", Eraser),
