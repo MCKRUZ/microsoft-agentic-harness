@@ -54,7 +54,8 @@ public sealed partial class ServiceListScanTests
         (typeof(PrimaryConstructorParameter), Reads), (typeof(RecordProperty), Reads),
         (typeof(ParameterInsideAnotherType), Reads), (typeof(ParameterPassedToTheWrongMethod), Reads),
         (typeof(ParameterPassedToANamesake), Reads), (typeof(ParameterPassedToANestedNamesake), Reads),
-        (typeof(ParameterPassedWithText), Reads), (typeof(ParameterOfAGenericWrapper), Reads),
+        (typeof(ParameterPassedWithText), Reads), (typeof(ParameterReadInANullCheck), Reads),
+        (typeof(ParameterOfAGenericWrapper), Reads),
         (typeof(LookupStored), "::GetServices,"), (typeof(EnumerableLookupRead), "::GetService,"),
         (typeof(KeyedLookupRead), "::GetKeyedServices,"), (typeof(SingleLookup), "::GetRequiredService,"),
         (typeof(LookupAsADelegate), "::GetServices,"), (typeof(LookupThroughAGenericMethod), "::All,"),
@@ -81,6 +82,39 @@ public sealed partial class ServiceListScanTests
 
     public static TheoryData<Type> CodeWithoutAUse() => [.. NotUses];
 
+    /// <summary>Incorrect uses of a list parameter, argument 0. A C# example could not guarantee these instructions.</summary>
+    private static readonly Dictionary<string, Action<ILGenerator>> IncorrectInstructions = new()
+    {
+        ["loaded by a long instruction"] = il => il.Emit(OpCodes.Ldarg, (short)0),
+        ["its address loaded by a long instruction"] = il => il.Emit(OpCodes.Ldarga, (short)0),
+        ["put in a delegate for the required method"] = il =>
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldftn, RequiredMethod);
+        },
+        ["read by another method before the required one"] = il =>
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, typeof(Required).GetMethod(nameof(Required.NotThisOne))!);
+            il.Emit(OpCodes.Call, RequiredMethod);
+        },
+        // The last four bytes of a switch are its last jump, here 32. Decoded as an instruction, they would be one that
+        // takes a four-byte operand, which would hide the load that follows.
+        ["loaded after a switch"] = il =>
+        {
+            var target = il.DefineLabel();
+            il.Emit(OpCodes.Switch, [target]);
+            il.Emit(OpCodes.Ldarg_0);
+            for (var i = 1; i < 32; i++)
+                il.Emit(OpCodes.Nop);
+            il.MarkLabel(target);
+        },
+    };
+
+    private static MethodInfo RequiredMethod => typeof(Required).GetMethod(nameof(Required.Distinct))!;
+
+    public static TheoryData<string> IncorrectInstructionNames() => [.. IncorrectInstructions.Keys];
+
     [Theory]
     [MemberData(nameof(CorrectUses))]
     public void Scan_ListPassedStraightToTheRequiredMethod_IsAUseWithoutAProblem(Type example)
@@ -103,45 +137,23 @@ public sealed partial class ServiceListScanTests
         UsesIn(example).Should().BeEmpty();
     }
 
-    [Fact]
-    public void Scan_ListReadAfterASwitch_IsReported()
+    [Theory]
+    [MemberData(nameof(IncorrectInstructionNames))]
+    public void Scan_IncorrectInstructions_AreReported(string name)
     {
-        // The last four bytes of the switch are its jump, 32. Decoded as an instruction, they would be one that takes
-        // a four-byte operand, which would hide the read that follows.
-        UsesInGeneratedCode(il =>
-        {
-            var target = il.DefineLabel();
-            il.Emit(OpCodes.Ldc_I4_0);
-            il.Emit(OpCodes.Switch, [target]);
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Pop);
-            for (var i = 2; i < 32; i++)
-                il.Emit(OpCodes.Nop);
-            il.MarkLabel(target);
-            il.Emit(OpCodes.Ret);
-        }).Should().ContainSingle().Which.Problem.Should().Contain(Reads);
+        UsesInGeneratedCode(IncorrectInstructions[name])
+            .Should().ContainSingle().Which.Problem.Should().Contain(Reads);
     }
 
-    [Fact]
-    public void Scan_ListPutInADelegateForTheRequiredMethod_IsReported()
-    {
-        UsesInGeneratedCode(il =>
-        {
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldftn, typeof(Required).GetMethod(nameof(Required.Distinct))!);
-            il.Emit(OpCodes.Pop);
-            il.Emit(OpCodes.Pop);
-            il.Emit(OpCodes.Ret);
-        }).Should().ContainSingle().Which.Problem.Should().Contain(Reads);
-    }
-
-    /// <summary>Scans a method with one list parameter and exact instructions, which a C# example could not guarantee.</summary>
+    /// <summary>Scans a method that has one list parameter and these instructions. The method is never run.</summary>
     private static IReadOnlyList<ServiceListScan.Use> UsesInGeneratedCode(Action<ILGenerator> generate)
     {
         var assembly = new PersistedAssemblyBuilder(new AssemblyName("Generated"), typeof(object).Assembly);
         var type = assembly.DefineDynamicModule("Generated").DefineType("Generated", TypeAttributes.Public);
-        generate(type.DefineMethod(
-            "Read", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [typeof(IEnumerable<IStore>)]).GetILGenerator());
+        var il = type.DefineMethod(
+            "Read", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [typeof(IEnumerable<IStore>)]).GetILGenerator();
+        generate(il);
+        il.Emit(OpCodes.Ret);
         type.CreateType();
 
         var path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());

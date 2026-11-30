@@ -321,6 +321,12 @@ public sealed partial class ServiceListScanTests
         public static ServiceDescriptor Create() => ServiceDescriptor.Scoped<ICensus, Census<IStore>>();
     }
 
+    private sealed class ParameterReadInANullCheck : IExample
+    {
+        public static void Check(object other, IEnumerable<IStore> stores) =>
+            ArgumentNullException.ThrowIfNull(other, stores.ToString());
+    }
+
     private sealed class ParameterOfAGenericWrapper : IExample
     {
         public static object Keep(Census<IStore> stores) => stores;
