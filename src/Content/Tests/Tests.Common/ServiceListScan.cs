@@ -6,37 +6,61 @@ using System.Reflection.PortableExecutable;
 namespace Tests.Common;
 
 /// <summary>
-/// Reads compiled code and reports every place it obtains the list of services registered under a contract, and whether
-/// that list goes straight into the one method allowed to read it.
+/// Reads compiled code and reports where it obtains the list of services registered under a contract, and whether that
+/// list goes straight into the one method allowed to read it.
 /// </summary>
 /// <remarks>
 /// <para>
 /// <strong>Why each use and not each type.</strong> A type that calls the required method can still read the original
-/// list somewhere else. The scan therefore checks every instruction that puts the list on the stack. The next one must
-/// pass it to the required method (after at most one constant argument), or to
-/// <see cref="ArgumentNullException.ThrowIfNull(object?, string?)"/>. Storing, capturing, copying or enumerating the
-/// list is a problem, so code that keeps it in a variable first is refused even when it is harmless. Pass the list
-/// directly.
+/// list somewhere else. So at each source below, the list must be passed straight to the required method, with at most
+/// one constant argument after it. A parameter may also be passed, with its name, to
+/// <see cref="ArgumentNullException.ThrowIfNull(object?, string?)"/>. Anything else is a problem. That includes storing
+/// the list in a variable first, even when that is harmless.
 /// </para>
 /// <para>
-/// <strong>Where a list comes from.</strong> The container supplies only <see cref="IEnumerable{T}"/>, so a parameter
-/// whose type is, or contains, that type over the contract is treated as the list. Pass lists that have already been
-/// through the required method as another type, such as <see cref="IReadOnlyList{T}"/>. The other sources are a generic
-/// call that names the contract, unless it is on the caller's list of calls that cannot resolve a service, a call on a
-/// generic type outside <c>System</c> that names it, and <c>typeof</c>, which is always a problem. Anything not known
-/// to be safe is reported.
+/// <strong>The sources.</strong> The container supplies a list as <see cref="IEnumerable{T}"/>, or through a type that
+/// asks for one, such as <c>Wrapper&lt;T&gt;(IEnumerable&lt;T&gt;)</c>. A generic type counts as one that could, unless
+/// it is declared in a <c>System</c> namespace, is one the compiler makes for a collection expression or an anonymous
+/// type, or is on the caller's list of exceptions. Each of these is a source:
 /// </para>
+/// <list type="bullet">
+/// <item><description>
+/// A parameter whose type contains <see cref="IEnumerable{T}"/> over the contract, or a type that could ask for the list
+/// and has the contract among its type arguments. Pass on what the required method returns as another type, such as
+/// <see cref="IReadOnlyList{T}"/>.
+/// </description></item>
+/// <item><description>
+/// A generic method that has the contract among its type arguments, unless its declaring type could not ask for the list
+/// by the rule above. Even then, it is a source when an argument is a type that could.
+/// </description></item>
+/// <item><description>
+/// A member of a type that could ask for the list and has the contract among its type arguments.
+/// </description></item>
+/// <item><description>
+/// <c>typeof</c>, or an expression tree, that names the contract in method code. This is always a problem, except for an
+/// expression tree whose use of a member is not a source by the two rules above.
+/// </description></item>
+/// </list>
 /// <para>
-/// <strong>What it cannot see.</strong> A single service taken as a parameter of the contract's own type; a list taken
-/// as <c>object</c>, as the non-generic <c>IEnumerable</c>, or as a generic type parameter; a generic
-/// <c>System</c> type that resolves the contract itself; a contract type found by name or through other reflection; a
-/// <c>dynamic</c> call; and code outside the assemblies it is given. It also does not check what the required method
-/// returns or what happens to that result.
+/// <strong>What it cannot see.</strong>
 /// </para>
+/// <list type="bullet">
+/// <item><description>A single service taken as a parameter of the contract's own type.</description></item>
+/// <item><description>A list taken as <c>object</c> or as the non-generic <c>IEnumerable</c>.</description></item>
+/// <item><description>
+/// A <c>System</c> type that supplies the services itself, such as a <c>Lazy&lt;T&gt;</c> or
+/// <c>IReadOnlyList&lt;T&gt;</c> that the host has registered to resolve them.
+/// </description></item>
+/// <item><description>
+/// A type named in an attribute, found by its name as text, or reached by other reflection or a <c>dynamic</c> call.
+/// </description></item>
+/// <item><description>Code outside the assemblies it is given.</description></item>
+/// <item><description>What the required method returns, and what happens to that result.</description></item>
+/// </list>
 /// </remarks>
 public static class ServiceListScan
 {
-    private const string Enumerable = "System.Collections.Generic.IEnumerable`1";
+    private const string ContainerList = "System.Collections.Generic.IEnumerable`1";
     private const string NullCheck = "System.ArgumentNullException::ThrowIfNull";
 
     /// <summary>One place a contract's services are obtained.</summary>
@@ -45,26 +69,25 @@ public static class ServiceListScan
     /// <param name="Problem">What is wrong, or null when the list goes straight into the required method.</param>
     public sealed record Use(string Method, string Contract, string? Problem);
 
-    private readonly record struct Instruction(ILOpCode Code, int Operand);
-
-    /// <summary>Scans each assembly and returns every place it obtains a contract's services.</summary>
+    /// <summary>Scans each assembly and returns every source of a contract's services that it finds.</summary>
     /// <param name="assemblyPaths">The compiled assemblies to read.</param>
     /// <param name="requiredMethods">
     /// Each contract's full name, with the method its list must go into as <c>Type::Method</c>. These methods are not
     /// scanned, because each must read the list it is given.
     /// </param>
-    /// <param name="cannotResolve">
-    /// Full names of types whose generic methods may name a contract because none of them can return a service.
+    /// <param name="exceptions">
+    /// Full names of types, generic ones ending in <c>`</c> and their number of type parameters, that never return a
+    /// service and never receive the list, whatever their type arguments.
     /// </param>
     /// <returns>Every use found, with or without a problem. Null checks are left out.</returns>
     public static IReadOnlyList<Use> Scan(
         IReadOnlyList<string> assemblyPaths,
         IReadOnlyDictionary<string, string> requiredMethods,
-        IReadOnlySet<string> cannotResolve)
+        IReadOnlySet<string> exceptions)
     {
         ArgumentNullException.ThrowIfNull(assemblyPaths);
         ArgumentNullException.ThrowIfNull(requiredMethods);
-        ArgumentNullException.ThrowIfNull(cannotResolve);
+        ArgumentNullException.ThrowIfNull(exceptions);
 
         var uses = new List<Use>();
         foreach (var path in assemblyPaths)
@@ -72,7 +95,7 @@ public static class ServiceListScan
             using var stream = File.OpenRead(path);
             using var pe = new PEReader(stream);
             var reader = pe.GetMetadataReader();
-            var module = new Module(reader, Path.GetFileNameWithoutExtension(path), requiredMethods, cannotResolve);
+            var scanner = new AssemblyScanner(reader, Path.GetFileNameWithoutExtension(path), requiredMethods, exceptions);
 
             foreach (var type in reader.TypeDefinitions)
             foreach (var handle in reader.GetTypeDefinition(type).GetMethods())
@@ -80,106 +103,102 @@ public static class ServiceListScan
                 var method = reader.GetMethodDefinition(handle);
                 var name = $"{PersistenceScan.NestedName(reader, type)}::{reader.GetString(method.Name)}";
                 if (method.RelativeVirtualAddress != 0 && !requiredMethods.Values.Contains(name))
-                    uses.AddRange(module.Uses(name, method, Decode(pe.GetMethodBody(method.RelativeVirtualAddress))));
+                    uses.AddRange(scanner.Uses(name, method, IlInstructions.Decode(pe.GetMethodBody(method.RelativeVirtualAddress))));
             }
         }
 
         return uses;
     }
 
-    private static List<Instruction> Decode(MethodBodyBlock body)
-    {
-        var instructions = new List<Instruction>();
-        var il = body.GetILReader();
-        while (il.RemainingBytes > 0)
-        {
-            ushort code = il.ReadByte();
-            if (code == 0xFE)
-                code = (ushort)(0xFE00 | il.ReadByte());
-
-            var operand = 0;
-            switch (PersistenceScan.Operands[code])
-            {
-                case OperandType.InlineMethod or OperandType.InlineTok:
-                    operand = il.ReadInt32();
-                    break;
-                case OperandType.ShortInlineVar:
-                    operand = il.ReadByte();
-                    break;
-                case OperandType.InlineVar:
-                    operand = il.ReadUInt16();
-                    break;
-                case var other:
-                    PersistenceScan.Skip(ref il, other);
-                    break;
-            }
-
-            instructions.Add(new Instruction((ILOpCode)code, operand));
-        }
-
-        return instructions;
-    }
-
     /// <summary>The argument an instruction loads, or null when it loads none. Argument 0 is <c>this</c> in an instance method.</summary>
-    private static int? LoadedArgument(Instruction instruction) => instruction.Code switch
+    private static int? LoadedArgument(IlInstruction instruction) => instruction.Code switch
     {
         >= ILOpCode.Ldarg_0 and <= ILOpCode.Ldarg_3 => instruction.Code - ILOpCode.Ldarg_0,
         ILOpCode.Ldarg_s or ILOpCode.Ldarg or ILOpCode.Ldarga_s or ILOpCode.Ldarga => instruction.Operand,
         _ => null,
     };
 
-    private sealed class Module(
-        MetadataReader reader, string assembly, IReadOnlyDictionary<string, string> requiredMethods, IReadOnlySet<string> cannotResolve)
+    private sealed class AssemblyScanner(
+        MetadataReader reader, string assembly, IReadOnlyDictionary<string, string> requiredMethods, IReadOnlySet<string> exceptions)
     {
         private readonly PersistenceScan.ShapeProvider _shapes = new(assembly);
 
-        public IEnumerable<Use> Uses(string method, MethodDefinition definition, List<Instruction> body)
+        public IEnumerable<Use> Uses(string method, MethodDefinition definition, IReadOnlyList<IlInstruction> body)
         {
-            var lists = ListParameters(definition);
+            var parameters = ParameterSources(definition);
             for (var i = 0; i < body.Count; i++)
             {
                 if (LoadedArgument(body[i]) is { } argument)
                 {
-                    if (lists.TryGetValue(argument, out var listed) && !IsNullCheck(body, i))
-                        yield return new Use(method, listed, GoesToRequiredMethod(body, i, listed)
-                            ? null
-                            : $"reads the list it receives without passing it straight to {requiredMethods[listed]}");
+                    if (parameters.TryGetValue(argument, out var received) && !IsNullCheck(body, i))
+                        yield return Check(method, body, i, received, "reads a parameter that is or could hold the list");
                 }
-                else if (body[i].Code == ILOpCode.Ldtoken && Contract(Token(body[i])) is { } named)
+                else if (body[i].Kind == OperandType.InlineTok)
                 {
-                    yield return new Use(method, named, "uses typeof to name the service, which could be used to look it up");
+                    var token = MetadataTokens.EntityHandle(body[i].Operand);
+                    if ((Contract(Shape(token)) ?? MemberSource(token)) is { } named)
+                        yield return new Use(method, named, "names the service with typeof or in an expression tree");
                 }
-                else if (PersistenceScan.Operands[(ushort)body[i].Code] == OperandType.InlineMethod
-                    && Contract(GenericArguments(body[i])) is { } resolved)
+                else if (body[i].Kind is OperandType.InlineMethod or OperandType.InlineField
+                    && MemberSource(MetadataTokens.EntityHandle(body[i].Operand)) is { } source)
                 {
-                    yield return new Use(method, resolved, GoesToRequiredMethod(body, i, resolved)
-                        ? null
-                        : $"calls {Target(body[i])}, which could return the services, without passing the result straight to {requiredMethods[resolved]}");
+                    yield return Check(method, body, i, source, $"uses {Target(body[i])}, which could return or receive the list");
                 }
             }
         }
 
-        private Dictionary<int, string> ListParameters(MethodDefinition definition)
+        private Use Check(string method, IReadOnlyList<IlInstruction> body, int index, string contract, string problem) =>
+            new(method, contract, GoesToRequiredMethod(body, index, contract)
+                ? null
+                : $"{problem}, without passing it straight to {requiredMethods[contract]}");
+
+        private Dictionary<int, string> ParameterSources(MethodDefinition definition)
         {
             var signature = definition.DecodeSignature(_shapes, null);
             var first = signature.Header.IsInstance ? 1 : 0;
-            var lists = new Dictionary<int, string>();
+            var sources = new Dictionary<int, string>();
             for (var i = 0; i < signature.ParameterTypes.Length; i++)
             {
-                var list = signature.ParameterTypes[i].SelfAndArguments()
-                    .FirstOrDefault(t => t.Name == Enumerable && requiredMethods.ContainsKey(t.Arguments[0].Name));
-                if (list is not null)
-                    lists[first + i] = list.Arguments[0].Name;
+                var lists = signature.ParameterTypes[i].SelfAndArguments()
+                    .Where(t => t.Name == ContainerList && requiredMethods.ContainsKey(t.Arguments[0].Name));
+                if ((Contract(lists) ?? ContractInsideASource([signature.ParameterTypes[i]])) is { } contract)
+                    sources[first + i] = contract;
             }
 
-            return lists;
+            return sources;
+        }
+
+        /// <summary>The contract a member could supply the services of, or null when it could not.</summary>
+        private string? MemberSource(EntityHandle member)
+        {
+            string? contract = null;
+            if (member.Kind == HandleKind.MethodSpecification)
+            {
+                var specification = reader.GetMethodSpecification((MethodSpecificationHandle)member);
+                var arguments = specification.DecodeSignature(_shapes, null);
+                member = specification.Method;
+                contract = Target(member) is { } target && !CouldAskForTheList(target.Type)
+                    ? ContractInsideASource(arguments)
+                    : Contract(arguments);
+            }
+
+            return contract ?? ContractInsideASource(Shape(Owner(member).Type));
         }
 
         private string? Contract(IEnumerable<PersistenceScan.TypeShape> types) =>
             types.SelectMany(t => t.SelfAndArguments()).Select(t => t.Name).FirstOrDefault(requiredMethods.ContainsKey);
 
-        private IEnumerable<PersistenceScan.TypeShape> Token(Instruction instruction) =>
-            Shape(MetadataTokens.EntityHandle(instruction.Operand));
+        private string? ContractInsideASource(IEnumerable<PersistenceScan.TypeShape> types) =>
+            Contract(types.SelectMany(t => t.SelfAndArguments())
+                .Where(t => !t.IsArray && CouldAskForTheList(t.Name))
+                .SelectMany(t => t.Arguments));
+
+        // Only these two kinds of compiler-made type: others, such as a lambda's, belong to code that can read the list.
+        private bool CouldAskForTheList(string type) =>
+            !type.StartsWith("System.", StringComparison.Ordinal)
+            && !type.StartsWith("<>z__ReadOnly", StringComparison.Ordinal)
+            && !type.StartsWith("<>f__AnonymousType", StringComparison.Ordinal)
+            && !exceptions.Contains(type);
 
         private IEnumerable<PersistenceScan.TypeShape> Shape(EntityHandle type) => type.Kind switch
         {
@@ -189,64 +208,45 @@ public static class ServiceListScan
             _ => [],
         };
 
-        /// <summary>The types a call is made generic over: its own type arguments, and its owner's when that is not a System type.</summary>
-        private IEnumerable<PersistenceScan.TypeShape> GenericArguments(Instruction instruction)
-        {
-            var handle = MetadataTokens.EntityHandle(instruction.Operand);
-            var arguments = new List<PersistenceScan.TypeShape>();
-            if (handle.Kind == HandleKind.MethodSpecification)
-            {
-                var specification = reader.GetMethodSpecification((MethodSpecificationHandle)handle);
-                if (Target(handle) is not { } target || !cannotResolve.Contains(target.Type))
-                    arguments.AddRange(specification.DecodeSignature(_shapes, null));
-                handle = specification.Method;
-            }
-
-            if (handle.Kind == HandleKind.MemberReference)
-            {
-                arguments.AddRange(Shape(reader.GetMemberReference((MemberReferenceHandle)handle).Parent)
-                    .Where(t => !t.Name.StartsWith("System.", StringComparison.Ordinal))
-                    .SelectMany(t => t.Arguments));
-            }
-
-            return arguments;
-        }
-
-        private bool IsNullCheck(List<Instruction> body, int index) =>
+        private bool IsNullCheck(IReadOnlyList<IlInstruction> body, int index) =>
             index + 2 < body.Count
             && body[index + 1].Code == ILOpCode.Ldstr
-            && Calls(body[index + 2], NullCheck);
+            && IsCallTo(body[index + 2], NullCheck);
 
-        private bool GoesToRequiredMethod(List<Instruction> body, int index, string contract)
+        private bool GoesToRequiredMethod(IReadOnlyList<IlInstruction> body, int index, string contract)
         {
             var next = index + 1;
             if (next < body.Count && body[next].Code is >= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_i4)
                 next++;
-            return next < body.Count && Calls(body[next], requiredMethods[contract]);
+            return next < body.Count && IsCallTo(body[next], requiredMethods[contract]);
         }
 
-        private bool Calls(Instruction instruction, string method) =>
+        private bool IsCallTo(IlInstruction instruction, string method) =>
             instruction.Code == ILOpCode.Call && Target(instruction) == method;
 
-        private string? Target(Instruction instruction) =>
-            Target(MetadataTokens.EntityHandle(instruction.Operand)) is { } target ? $"{target.Type}::{target.Member}" : null;
+        private string? Target(IlInstruction instruction) =>
+            instruction.Kind is OperandType.InlineMethod or OperandType.InlineField
+            && Target(MetadataTokens.EntityHandle(instruction.Operand)) is { } target
+                ? $"{target.Type}::{target.Member}"
+                : null;
 
-        /// <summary>The method a token names. Nested types keep their full name, so a nested namesake is never mistaken for it.</summary>
-        private (string Type, string Member)? Target(EntityHandle handle)
+        /// <summary>The member a token names. Nested types keep their full name, so a nested namesake is never mistaken for it.</summary>
+        private (string Type, string Member)? Target(EntityHandle member)
         {
-            if (handle.Kind == HandleKind.MethodSpecification)
-                handle = reader.GetMethodSpecification((MethodSpecificationHandle)handle).Method;
+            if (member.Kind == HandleKind.MethodSpecification)
+                member = reader.GetMethodSpecification((MethodSpecificationHandle)member).Method;
 
-            var (owner, member) = handle.Kind switch
-            {
-                HandleKind.MethodDefinition when reader.GetMethodDefinition((MethodDefinitionHandle)handle) is var method =>
-                    ((EntityHandle)method.GetDeclaringType(), method.Name),
-                HandleKind.MemberReference when reader.GetMemberReference((MemberReferenceHandle)handle) is var reference =>
-                    (reference.Parent, reference.Name),
-                _ => default,
-            };
-
-            return Shape(owner).FirstOrDefault() is { } type ? (type.Name, reader.GetString(member)) : null;
+            var (owner, name) = Owner(member);
+            return Shape(owner).FirstOrDefault() is { } type ? (type.Name, reader.GetString(name)) : null;
         }
+
+        private (EntityHandle Type, StringHandle Name) Owner(EntityHandle member) => member.Kind switch
+        {
+            HandleKind.MethodDefinition when reader.GetMethodDefinition((MethodDefinitionHandle)member) is var method =>
+                (method.GetDeclaringType(), method.Name),
+            HandleKind.MemberReference when reader.GetMemberReference((MemberReferenceHandle)member) is var reference =>
+                (reference.Parent, reference.Name),
+            _ => default,
+        };
     }
 }

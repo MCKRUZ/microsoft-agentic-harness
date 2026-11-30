@@ -39,12 +39,12 @@ public sealed class PersonalDataListsAreUnwrappedBeforeUseTests
     };
 
     /// <summary>
-    /// Types whose generic methods name a contract without resolving it. Add one only when none of its generic methods
-    /// can return a registered service.
+    /// Types outside <c>System</c> that never return a registered service and never receive the list, whatever their type
+    /// arguments. Both of these only register services. A generic class registered through them can still be given the
+    /// list, so the scan checks that separately.
     /// </summary>
-    private static readonly HashSet<string> CannotResolve =
+    private static readonly HashSet<string> Exceptions =
     [
-        "System.Linq.Enumerable",
         "Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions",
         "Microsoft.Extensions.DependencyInjection.ServiceDescriptor",
     ];
@@ -53,10 +53,11 @@ public sealed class PersonalDataListsAreUnwrappedBeforeUseTests
     public void ProductionCode_PassesEveryPersonalDataListStraightToTheMethodThatReturnsTheStores()
     {
         var uses = ServiceListScan.Scan(
-            PersistenceScan.ProductionAssemblyPaths(Path.Combine(RepoRoot.Path, "src", "Content")), RequiredMethods, CannotResolve);
+            PersistenceScan.ProductionAssemblyPaths(Path.Combine(RepoRoot.Path, "src", "Content")), RequiredMethods, Exceptions);
 
         string.Join(Environment.NewLine, uses.Where(u => u.Problem is not null)).Should().BeEmpty(
-            "a registered personal-data list holds stand-ins for the stores, and only PersonalDataRegistrations replaces them");
+            "a registered personal-data list holds stand-ins for the stores, and only PersonalDataRegistrations replaces them; "
+            + "if a reported type can never return a service or receive the list, add it to Exceptions");
         uses.Select(u => (u.Method, u.Contract)).Should().Contain(
             [
                 (typeof(ConversationExpiry).FullName + "::.ctor", Eraser),
