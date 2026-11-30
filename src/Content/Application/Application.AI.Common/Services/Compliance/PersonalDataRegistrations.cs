@@ -4,10 +4,19 @@ using Domain.Common.Compliance;
 namespace Application.AI.Common.Services.Compliance;
 
 /// <summary>
-/// Collapses the personal-data registrations a host makes twice, so the erasure receipt and the export each read one store
-/// once (#1004).
+/// Replaces each forwarding registration's holder with its store and collapses the registrations a host makes twice, so
+/// the erasure receipt and the export each read one store once (#1004).
 /// </summary>
 /// <remarks>
+/// <para>
+/// This is the one place a holder is replaced with its store. <c>AddPersonalDataEraser</c> and
+/// <c>AddPersonalDataExporter</c> return a <see cref="ForwardedPersonalDataEraser"/> or
+/// <see cref="ForwardedPersonalDataExporter"/> so that a closing scope does not dispose a store it does not own. Each
+/// registration builds its own holder, so holders are replaced before instances are compared. The callers also depend on
+/// the store itself: they compare stores by reference, read their types, and ask whether one is an
+/// <see cref="IPersonalDataScrubber"/>. Given a holder, they would skip the scrub without an error. Anything that reads
+/// every registered eraser or exporter must therefore get them from here.
+/// </para>
 /// <para>
 /// A substrate composed twice registers every forwarding registration twice, and each resolves to the same store instance.
 /// Read twice, that store would appear twice: two sections of the same records in a person's copy, two receipt lines with
@@ -25,8 +34,9 @@ namespace Application.AI.Common.Services.Compliance;
 internal static class PersonalDataRegistrations
 {
     /// <summary>
-    /// The erasers, each store once: a forwarded registration that resolved to nothing is dropped, the same instance
-    /// registered twice is kept once, and stand-ins for one store that cannot erase are kept once.
+    /// The erasers, each store once: a forwarded registration that resolved to nothing is dropped, a holder is replaced
+    /// with its store, the same instance registered twice is kept once, and stand-ins for one store that cannot erase are
+    /// kept once.
     /// </summary>
     /// <param name="erasers">The erasers as the container resolved them, in registration order.</param>
     /// <param name="keepEachStage">
@@ -37,6 +47,7 @@ internal static class PersonalDataRegistrations
     public static IReadOnlyList<IPersonalDataEraser> DistinctErasers(
         IEnumerable<IPersonalDataEraser?> erasers, bool keepEachStage = true) =>
         erasers.OfType<IPersonalDataEraser>()
+            .Select(e => e is ForwardedPersonalDataEraser forwarded ? forwarded.Store : e)
             .DistinctBy(e => e is NonErasableStore standIn
                     ? (standIn.ErasureStoreName, keepEachStage ? standIn.ErasureStage : ErasureStage.BeforeConversations)
                     : (object)e,
@@ -44,13 +55,16 @@ internal static class PersonalDataRegistrations
             .ToList();
 
     /// <summary>
-    /// The exporters, each store once: a forwarded registration that resolved to nothing is dropped, and the same instance
-    /// registered twice is kept once.
+    /// The exporters, each store once: a forwarded registration that resolved to nothing is dropped, a holder is replaced
+    /// with its store, and the same instance registered twice is kept once.
     /// </summary>
     /// <param name="exporters">The exporters as the container resolved them, in registration order.</param>
     /// <returns>The distinct exporters, in the order each first appeared.</returns>
     public static IReadOnlyList<IPersonalDataExporter> DistinctExporters(IEnumerable<IPersonalDataExporter?> exporters) =>
-        exporters.OfType<IPersonalDataExporter>().Distinct<IPersonalDataExporter>(ReferenceEqualityComparer.Instance).ToList();
+        exporters.OfType<IPersonalDataExporter>()
+            .Select(e => e is ForwardedPersonalDataExporter forwarded ? forwarded.Store : e)
+            .Distinct<IPersonalDataExporter>(ReferenceEqualityComparer.Instance)
+            .ToList();
 
     /// <summary>Compares a stand-in's store name and stage by value and anything else by reference.</summary>
     private sealed class StandInOrInstance : IEqualityComparer<object>
