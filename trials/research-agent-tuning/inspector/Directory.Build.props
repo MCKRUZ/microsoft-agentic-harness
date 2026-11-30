@@ -1,0 +1,4 @@
+<Project>
+  <!-- The same build and package settings as the product, so the inspector loads the same library versions. -->
+  <Import Project="..\..\..\src\Directory.Build.props" />
+</Project>

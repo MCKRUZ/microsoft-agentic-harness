@@ -284,13 +284,17 @@ public sealed class EvalRunner : IEvalRunner
         for (var i = 0; i < options.Repeats; i++)
         {
             AgentInvocationResult invocation;
+            ToolCallEvidence? evidence;
             try
             {
-                invocation = await _invoker.InvokeAsync(
+                (invocation, evidence) = await ToolEvidenceScoring.InvokeAsync(
                     @case,
-                    options.InvocationOverrides,
-                    options.ForceDeterministic,
-                    cancellationToken);
+                    _metricsByKey,
+                    () => _invoker.InvokeAsync(
+                        @case,
+                        options.InvocationOverrides,
+                        options.ForceDeterministic,
+                        cancellationToken));
             }
             catch (OperationCanceledException)
             {
@@ -328,7 +332,8 @@ public sealed class EvalRunner : IEvalRunner
                 {
                     try
                     {
-                        score = await metric.ScoreAsync(@case, invocation, spec, cancellationToken);
+                        score = await ToolEvidenceScoring.ScoreAsync(
+                            metric, @case, invocation, evidence, spec, cancellationToken);
                     }
                     catch (Exception ex)
                     {

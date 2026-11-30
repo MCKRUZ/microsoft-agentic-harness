@@ -5,6 +5,7 @@ using Application.AI.Common.Interfaces.SkillTraining;
 using Domain.AI.Evaluation;
 using Domain.AI.SkillTraining;
 using Domain.Common.Config.AI.SkillTraining;
+using Infrastructure.AI.Evaluation.Runners;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -105,9 +106,13 @@ public sealed class GovernedRolloutRunner : IRolloutRunner
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var invocation = await InvokeAsync(@case, overrides, cancellationToken).ConfigureAwait(false);
+            // The evidence is unredacted. It goes only to the metrics that need it, never into the trajectory, which is
+            // saved and shown to a model.
+            var (invocation, evidence) = await ToolEvidenceScoring
+                .InvokeAsync(@case, _metricsByKey, () => InvokeAsync(@case, overrides, cancellationToken))
+                .ConfigureAwait(false);
             var scores = invocation.Success
-                ? await ScoreAsync(@case, invocation, cancellationToken).ConfigureAwait(false)
+                ? await ScoreAsync(@case, invocation, evidence, cancellationToken).ConfigureAwait(false)
                 : [];
             var (hard, soft) = RolloutScoring.Combine(invocation.Success, scores);
 
@@ -155,15 +160,19 @@ public sealed class GovernedRolloutRunner : IRolloutRunner
     }
 
     private async Task<IReadOnlyList<MetricScore>> ScoreAsync(
-        EvalCase @case, AgentInvocationResult invocation, CancellationToken cancellationToken)
+        EvalCase @case,
+        AgentInvocationResult invocation,
+        ToolCallEvidence? evidence,
+        CancellationToken cancellationToken)
     {
         var scores = new List<MetricScore>(@case.MetricSpecs.Count);
         foreach (var spec in @case.MetricSpecs)
         {
             try
             {
-                scores.Add(await _metricsByKey[spec.MetricKey]
-                    .ScoreAsync(@case, invocation, spec, cancellationToken).ConfigureAwait(false));
+                scores.Add(await ToolEvidenceScoring.ScoreAsync(
+                    _metricsByKey[spec.MetricKey], @case, invocation, evidence, spec, cancellationToken)
+                    .ConfigureAwait(false));
             }
             catch (OperationCanceledException)
             {
