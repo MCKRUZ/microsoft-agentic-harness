@@ -165,6 +165,10 @@ public sealed partial class EveryPersonalDataStoreIsDeclaredTests
     {
         ["Application.AI.Common.Services.Compliance.NonErasableStore"] =
             "the stand-in AddPersonalDataEraser puts on the receipt for a declared store that cannot erase; it holds nothing",
+        ["Application.AI.Common.Services.Compliance.ForwardedPersonalDataEraser"] =
+            "the holder AddPersonalDataEraser returns so a closing scope does not dispose the store; it only calls that store, which is declared",
+        ["Application.AI.Common.Services.Compliance.ForwardedPersonalDataExporter"] =
+            "the holder AddPersonalDataExporter returns so a closing scope does not dispose the store; it only calls that store, which is declared",
         ["Infrastructure.AI.KnowledgeGraph.Compliance.KnowledgeGraphExporter"] =
             "reads the owner's nodes and edges through IKnowledgeGraphStore; the graph stores it reads are declared",
         ["Infrastructure.AI.Runs.EvalRunSubmissionExporter"] =
