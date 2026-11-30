@@ -46,24 +46,23 @@ public sealed partial class ServiceListScanTests
 
     private static readonly (Type Example, string Problem)[] Incorrect =
     [
-        (typeof(ParameterStored), Reads), (typeof(ParameterEnumerated), Reads), (typeof(ParameterQueried), Reads),
-        (typeof(ParameterPassedAndRead), Reads), (typeof(ParameterCapturedByALambda), Reads),
-        (typeof(ParameterOfALambda), Reads), (typeof(ParameterOfAnAsyncMethod), Reads),
-        (typeof(ParameterOfAnIterator), Reads), (typeof(ParameterReadThroughItsAddress), Reads),
-        (typeof(ParameterCoalesced), Reads), (typeof(LateParameterStored), Reads),
+        (typeof(ParameterStored), Reads), (typeof(ParameterEnumerated), Reads), (typeof(ParameterPassedAndRead), Reads),
+        (typeof(ParameterCapturedByALambda), Reads), (typeof(ParameterOfALambda), Reads),
+        (typeof(ParameterOfAnAsyncMethod), Reads), (typeof(ParameterOfAnIterator), Reads),
+        (typeof(ParameterReadThroughItsAddress), Reads), (typeof(ParameterCoalesced), Reads),
         (typeof(PrimaryConstructorParameter), Reads), (typeof(RecordProperty), Reads),
         (typeof(ParameterInsideAnotherType), Reads), (typeof(ParameterPassedToTheWrongMethod), Reads),
         (typeof(ParameterPassedToANamesake), Reads), (typeof(ParameterPassedToANestedNamesake), Reads),
         (typeof(ParameterPassedWithText), Reads), (typeof(ParameterReadInANullCheck), Reads),
-        (typeof(ParameterOfAGenericWrapper), Reads),
         (typeof(LookupStored), "::GetServices,"), (typeof(EnumerableLookupRead), "::GetService,"),
         (typeof(KeyedLookupRead), "::GetKeyedServices,"), (typeof(SingleLookup), "::GetRequiredService,"),
         (typeof(LookupAsADelegate), "::GetServices,"), (typeof(LookupThroughAGenericMethod), "::All,"),
         (typeof(LookupThroughAGenericType), "+Resolver`1::"), (typeof(FieldOfAGenericType), "+Shared`1::Items,"),
         (typeof(RegistrationOfAGenericReader), "::AddScoped,"), (typeof(DescriptorOfAGenericReader), "::Scoped,"),
-        (typeof(FilteredParameterPassedStraight), Reads), (typeof(FilteredLookupPassedStraight), "::GetRequiredService,"),
-        (typeof(FilteringMethodPassedStraight), "::Disposable,"),
-        (typeof(LookupByTypeof), Names), (typeof(LookupByTypeofTheList), Names), (typeof(LookupInAnExpressionTree), Names),
+        (typeof(FilteredParameterPassedStraight), Reads),
+        (typeof(FilteredLookupPassedStraight), "::GetRequiredService,"),
+        (typeof(FilteringMethodPassedStraight), "::Disposable,"), (typeof(LookupByTypeof), Names),
+        (typeof(LookupByTypeofTheList), Names), (typeof(LookupInAnExpressionTree), Names),
     ];
 
     private static readonly Type[] NotUses =

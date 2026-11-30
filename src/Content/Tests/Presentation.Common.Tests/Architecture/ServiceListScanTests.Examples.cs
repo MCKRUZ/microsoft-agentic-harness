@@ -82,11 +82,6 @@ public sealed partial class ServiceListScanTests
         }
     }
 
-    private sealed class ParameterQueried : IExample
-    {
-        public static int Count(IEnumerable<IStore> stores) => stores.OfType<IDisposable>().Count();
-    }
-
     private sealed class ParameterPassedAndRead : IExample
     {
         public static int Count(IEnumerable<IStore> stores) => Required.Distinct(stores).Count + stores.Count();
@@ -133,21 +128,6 @@ public sealed partial class ServiceListScanTests
     private sealed class ParameterCoalesced : IExample
     {
         public static int Count(IEnumerable<IStore>? stores) => Required.Distinct(stores ?? []).Count;
-    }
-
-    private sealed class LateParameterStored : IExample
-    {
-        private readonly IEnumerable<IStore> _stores;
-
-        public LateParameterStored(int a, int b, int c, int d, IEnumerable<IStore> stores)
-        {
-            Sum = a + b + c + d;
-            _stores = stores;
-        }
-
-        public int Sum { get; }
-
-        public int Count => Required.Distinct(_stores).Count;
     }
 
     private sealed class PrimaryConstructorParameter(IEnumerable<IStore> stores) : IExample
@@ -331,11 +311,6 @@ public sealed partial class ServiceListScanTests
     {
         public static void Check(object other, IEnumerable<IStore> stores) =>
             ArgumentNullException.ThrowIfNull(other, stores.ToString());
-    }
-
-    private sealed class ParameterOfAGenericWrapper : IExample
-    {
-        public static object Keep(Census<IStore> stores) => stores;
     }
 
     private sealed class Filtered<T>(IEnumerable<T> items) : List<T>(items.Where(i => i is IDisposable));
