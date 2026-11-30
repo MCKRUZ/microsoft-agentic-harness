@@ -15,7 +15,8 @@ namespace Tests.Common;
 /// list somewhere else, so the scan checks every source below. It accepts only the list itself, and only when that is
 /// passed straight to the required method, with at most one constant argument after it. The list itself is a parameter
 /// of type <see cref="IEnumerable{T}"/> over the contract, or what <c>ServiceProviderServiceExtensions</c> returns when
-/// asked for the contract or for that type. A parameter may also be passed, followed by literal text, to
+/// asked for the contract or for that type. Asking it for a single service is always a problem, because the required
+/// method takes a list. A parameter may also be passed, followed by literal text, to
 /// <see cref="ArgumentNullException.ThrowIfNull(object?, string?)"/>.
 /// </para>
 /// <para>
@@ -26,8 +27,9 @@ namespace Tests.Common;
 /// <para>
 /// <strong>The sources.</strong> The container supplies a list as <see cref="IEnumerable{T}"/>, or through a type that
 /// asks for one, such as <c>Wrapper&lt;T&gt;(IEnumerable&lt;T&gt;)</c>. Any type counts as one that could ask for it,
-/// unless it is in a <c>System</c> namespace, is one the compiler makes outside any other type, such as for a collection
-/// expression, or is one of the caller's exempt types. Each of these is a source:
+/// unless it is in a <c>System</c> namespace, has a compiler-made name that starts with <c>&lt;&gt;</c> or is
+/// <c>&lt;PrivateImplementationDetails&gt;</c>, or is one of the caller's exempt types. The compiler uses those names for
+/// collection expressions, for example. Each of these is a source:
 /// </para>
 /// <list type="bullet">
 /// <item><description>
@@ -37,11 +39,11 @@ namespace Tests.Common;
 /// </description></item>
 /// <item><description>
 /// A generic method that has the contract among its type arguments, when its declaring type could ask for the list. When
-/// that type could not, the method is a source only if one of its type arguments is or contains a type that could and
+/// that type could not, the method is still a source if one of its type arguments is or contains a type that could and
 /// that has the contract among its own type arguments.
 /// </description></item>
 /// <item><description>
-/// A member of a type that could ask for the list and has the contract among its type arguments.
+/// A member of a type that is or contains one that could ask for the list and has the contract among its type arguments.
 /// </description></item>
 /// <item><description>
 /// <c>typeof</c>, or an expression tree, in method code, when it uses a type that is or contains the contract, or a
@@ -136,7 +138,9 @@ public static class ServiceListScan
 
     /// <summary>Something that could supply a contract's services.</summary>
     /// <param name="Contract">The contract's full name.</param>
-    /// <param name="IsTheList">Whether it is the list itself, as the container supplies it.</param>
+    /// <param name="IsTheList">
+    /// Whether it is the list itself, as the container supplies it, or a standard lookup of a single service.
+    /// </param>
     private sealed record Source(string Contract, bool IsTheList);
 
     private sealed class AssemblyScanner(
@@ -175,7 +179,7 @@ public static class ServiceListScan
 
             return new Use(method, source.Contract, GoesToRequiredMethod(body, index, source.Contract)
                 ? null
-                : $"{action}, without passing the list straight to {requiredMethods[source.Contract]}");
+                : $"{action}, without passing it straight to {requiredMethods[source.Contract]}");
         }
 
         private Dictionary<int, Source> ParameterSources(MethodDefinition definition)
@@ -203,10 +207,11 @@ public static class ServiceListScan
                 var specification = reader.GetMethodSpecification((MethodSpecificationHandle)member);
                 var arguments = specification.DecodeSignature(_shapes, null);
                 member = specification.Method;
-                contract = Target(member) is { } target && !CouldAskForTheList(target.Type)
+                var target = Target(member);
+                contract = target is { } declared && !CouldAskForTheList(declared.Type)
                     ? ContractInsideASource(arguments)
                     : Contract(arguments);
-                isTheList = Target(member)?.Type == ContainerLookups
+                isTheList = target?.Type == ContainerLookups
                     && (requiredMethods.ContainsKey(arguments[0].Name) || IsTheList(arguments[0]));
             }
 
@@ -230,7 +235,7 @@ public static class ServiceListScan
         private bool CouldAskForTheList(string type) =>
             !type.StartsWith("System.", StringComparison.Ordinal)
             && !type.StartsWith("<>", StringComparison.Ordinal)
-            && !type.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal)
+            && type != "<PrivateImplementationDetails>"
             && !exemptTypes.Contains(type);
 
         private IEnumerable<PersistenceScan.TypeShape> Shape(EntityHandle type) => type.Kind switch

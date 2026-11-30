@@ -19,10 +19,11 @@ namespace Presentation.Common.Tests.Architecture;
 /// </para>
 /// <para>
 /// Receiving either list is valid. Every use of it that the scan can see must be a direct argument to
-/// <c>DistinctErasers</c> or <c>DistinctExporters</c>, or a null check. Both methods are internal to <c>Application.AI.Common</c>, so code in
-/// another project cannot use either list. <see cref="ServiceListScan"/> says which sources it checks and which it
-/// cannot see. It does not prove that the two methods return the real stores: <c>PersonalDataForwardingTests</c> does.
-/// It scans this repository's production projects, so it does not check code a deployer adds.
+/// <c>DistinctErasers</c> or <c>DistinctExporters</c>, or a null check. Both methods are internal to
+/// <c>Application.AI.Common</c>, so code in another production project cannot call them. Any use there that the scan can
+/// see fails, except a null check. <see cref="ServiceListScan"/> says which sources it checks and which it cannot see. It
+/// does not prove that the two methods return the real stores: <c>PersonalDataForwardingTests</c> does. It scans this
+/// repository's production projects, so it does not check code a deployer adds.
 /// </para>
 /// </remarks>
 public sealed class PersonalDataListsAreUnwrappedBeforeUseTests
@@ -32,7 +33,7 @@ public sealed class PersonalDataListsAreUnwrappedBeforeUseTests
     private static readonly string Eraser = typeof(IPersonalDataEraser).FullName!;
     private static readonly string Exporter = typeof(IPersonalDataExporter).FullName!;
 
-    private static readonly Dictionary<string, string> RequiredMethods = new()
+    private static readonly IReadOnlyDictionary<string, string> RequiredMethods = new Dictionary<string, string>
     {
         [Eraser] = Registrations + "::DistinctErasers",
         [Exporter] = Registrations + "::DistinctExporters",
@@ -43,11 +44,11 @@ public sealed class PersonalDataListsAreUnwrappedBeforeUseTests
     /// arguments. Both of these only register services. A generic class registered through them can still be given the
     /// list, so the scan still reports one that names a contract, unless it is in a <c>System</c> namespace.
     /// </summary>
-    private static readonly HashSet<string> ExemptTypes =
-    [
+    private static readonly IReadOnlySet<string> ExemptTypes = new HashSet<string>
+    {
         "Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions",
         "Microsoft.Extensions.DependencyInjection.ServiceDescriptor",
-    ];
+    };
 
     [Fact]
     public void ProductionCode_PassesEveryPersonalDataListStraightToTheMethodThatReturnsTheStores()
