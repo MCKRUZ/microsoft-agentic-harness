@@ -148,11 +148,13 @@ public sealed class ScopesNeverDisposeSharedServicesTests : IDisposable
 
             try
             {
-                if (create(first) is not { } fromFirst)
+                var fromFirst = create(first);
+                var fromSecond = create(second);
+                if (fromFirst is null)
                     continue;
 
                 compared++;
-                if (ReferenceEquals(fromFirst, create(second)) && IsDefectWhenShared(descriptor, fromFirst))
+                if (ReferenceEquals(fromFirst, fromSecond) && IsDefectWhenShared(descriptor, fromFirst))
                     shared.Add($"{descriptor.Lifetime} {descriptor.ServiceType.Name} -> {fromFirst.GetType().Name}");
             }
             catch (Exception ex)
