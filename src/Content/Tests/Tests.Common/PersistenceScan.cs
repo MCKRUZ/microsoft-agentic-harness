@@ -150,7 +150,7 @@ public static class PersistenceScan
     /// <summary>ADO.NET's provider-neutral base types: any member is persistence.</summary>
     private const string AdoNetPrefix = "System.Data.Common.Db";
 
-    private static readonly Dictionary<ushort, OperandType> Operands = typeof(OpCodes)
+    internal static readonly Dictionary<ushort, OperandType> Operands = typeof(OpCodes)
         .GetFields(BindingFlags.Public | BindingFlags.Static)
         .Select(f => (OpCode)f.GetValue(null)!)
         .ToDictionary(o => unchecked((ushort)o.Value), o => o.OperandType);
@@ -259,7 +259,7 @@ public static class PersistenceScan
     }
 
     /// <summary>A type definition's name with its declaring types, joined with <c>+</c> as a signature names it.</summary>
-    private static string NestedName(MetadataReader reader, TypeDefinitionHandle handle)
+    internal static string NestedName(MetadataReader reader, TypeDefinitionHandle handle)
     {
         var definition = reader.GetTypeDefinition(handle);
         if (!definition.GetDeclaringType().IsNil)
@@ -289,7 +289,7 @@ public static class PersistenceScan
     }
 
     /// <summary>Decodes a field signature into the types it names, without loading the assemblies that define them.</summary>
-    private sealed class ShapeProvider(string self) : ISignatureTypeProvider<TypeShape, object?>
+    internal sealed class ShapeProvider(string self) : ISignatureTypeProvider<TypeShape, object?>
     {
         private static TypeShape Leaf(string assembly, string name) => new(assembly, name, [], false);
 
@@ -536,7 +536,7 @@ public static class PersistenceScan
         return string.IsNullOrEmpty(ns) ? name : ns + "." + name;
     }
 
-    private static void Skip(ref BlobReader il, OperandType operand)
+    internal static void Skip(ref BlobReader il, OperandType operand)
     {
         var size = operand switch
         {
