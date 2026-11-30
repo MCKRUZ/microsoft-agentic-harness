@@ -46,7 +46,7 @@ public sealed class ServiceListScanTests
     [
         typeof(ParameterStored), typeof(ParameterEnumerated), typeof(ParameterQueried), typeof(ParameterPassedAndRead),
         typeof(ParameterCapturedByALambda), typeof(ParameterOfALambda), typeof(ParameterOfAnAsyncMethod),
-        typeof(ParameterOfAnIterator), typeof(ParameterPassedByReference), typeof(ParameterCoalesced),
+        typeof(ParameterOfAnIterator), typeof(ParameterReadThroughItsAddress), typeof(ParameterCoalesced),
         typeof(LateParameterStored), typeof(PrimaryConstructorParameter), typeof(RecordProperty),
         typeof(ParameterInsideAnotherType), typeof(ParameterPassedToTheWrongMethod), typeof(LookupStored),
         typeof(EnumerableLookupRead), typeof(KeyedLookupRead), typeof(SingleLookup), typeof(LookupByTypeof),
@@ -191,11 +191,14 @@ public sealed class ServiceListScanTests
         }
     }
 
-    private sealed class ParameterPassedByReference : IExample
+    private sealed class ParameterReadThroughItsAddress : IExample
     {
-        public static int Count(IEnumerable<IStore> stores) => CountOf(ref stores);
-
-        private static int CountOf(ref IEnumerable<IStore> stores) => Required.Distinct(stores).Count;
+        // Reads the list only through its address, so nothing else here can be what the scan reports.
+        public static int Count(IEnumerable<IStore> stores)
+        {
+            ref var address = ref stores;
+            return address.Count();
+        }
     }
 
     private sealed class ParameterCoalesced : IExample

@@ -114,9 +114,7 @@ public static class ServiceListScan
                     break;
             }
 
-            // A debug build places these between instructions. They do nothing, so they must not hide what comes next.
-            if ((ILOpCode)code != ILOpCode.Nop)
-                instructions.Add(new Instruction((ILOpCode)code, operand));
+            instructions.Add(new Instruction((ILOpCode)code, operand));
         }
 
         return instructions;
@@ -207,7 +205,7 @@ public static class ServiceListScan
             if (handle.Kind == HandleKind.MemberReference)
             {
                 arguments.AddRange(Shape(reader.GetMemberReference((MemberReferenceHandle)handle).Parent)
-                    .Where(t => !t.IsArray && !t.Name.StartsWith("System.", StringComparison.Ordinal))
+                    .Where(t => !t.Name.StartsWith("System.", StringComparison.Ordinal))
                     .SelectMany(t => t.Arguments));
             }
 
