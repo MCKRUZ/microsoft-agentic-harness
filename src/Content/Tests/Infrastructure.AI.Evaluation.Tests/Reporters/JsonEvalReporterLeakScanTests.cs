@@ -2,10 +2,17 @@ using System.Reflection;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using Application.AI.Common.Evaluation.Models;
+using Application.AI.Common.Helpers;
+using Application.AI.Common.Models.Conversations;
 using Application.AI.Common.Services.SkillTraining;
 using Domain.AI.Evaluation;
+using Domain.AI.SkillTraining;
 using FluentAssertions;
 using Infrastructure.AI.Evaluation.Reporters;
+using Infrastructure.AI.Evaluation.SkillTraining;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace Infrastructure.AI.Evaluation.Tests.Reporters;
@@ -64,19 +71,93 @@ public sealed class JsonEvalReporterLeakScanTests
             "the fixture must set every property, or a new field escapes the check above");
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RealReport_AloneOrQuotedInsideAnotherJsonString_TripsEveryVerdictMarker(bool quoted)
+    /// <summary>
+    /// Every mix of the two JSON encoders, up to three layers deep. <c>D</c> is the default encoder, which
+    /// writes a quote as <c>\u0022</c>; <c>R</c> is the relaxed one, which writes <c>\"</c>. The first row is
+    /// the text with no layer around it.
+    /// </summary>
+    public static TheoryData<string> JsonStringLayers()
     {
-        var text = await WriteAsync(TestReportFactory.DeterministicReport());
-        if (quoted)
-            text = JsonSerializer.Serialize(
-                text, new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        var data = new TheoryData<string>();
+        string[] current = [""];
+        for (var depth = 0; depth <= 3; depth++)
+        {
+            foreach (var layers in current)
+                data.Add(layers);
+            current = [.. current.SelectMany(layers => new[] { layers + "D", layers + "R" })];
+        }
 
-        GraderMarkerScanner.Scan([("rollout:a", text)]).Select(f => f.Marker)
-            .Should().BeEquivalentTo(GraderMarkerScanner.VerdictKeys);
+        return data;
     }
+
+    [Theory]
+    [MemberData(nameof(JsonStringLayers))]
+    public async Task RealReport_InsideAnyLayersOfJsonString_TripsEveryVerdictMarker(string layers)
+    {
+        var text = Wrap(await WriteAsync(TestReportFactory.DeterministicReport()), layers);
+
+        Markers(text).Should().BeEquivalentTo(GraderMarkerScanner.VerdictKeys);
+    }
+
+    [Theory]
+    [MemberData(nameof(JsonStringLayers))]
+    public void RealRolloutResult_InsideAnyLayersOfJsonString_TripsTheScorePair(string layers)
+    {
+        var rollout = new RolloutResult { ItemId = "x", Hard = 0.0, Soft = 0.2 };
+
+        Markers(Wrap(JsonSerializer.Serialize(rollout), layers))
+            .Should().Equal(string.Join("+", GraderMarkerScanner.ScoreKeys));
+    }
+
+    /// <summary>
+    /// The real route into a trajectory: the extractor serializes what a tool was given or returned, and
+    /// <see cref="RolloutTrajectory"/> copies that text. The redaction step between the two is not run here.
+    /// </summary>
+    [Theory]
+    [InlineData("text argument")]
+    [InlineData("argument parsed from the model's JSON")]
+    [InlineData("object result")]
+    public async Task RealReport_CarriedByARealToolCall_TripsEveryVerdictMarker(string shape)
+    {
+        var report = await WriteAsync(TestReportFactory.DeterministicReport());
+        object? argument = shape switch
+        {
+            "text argument" => report,
+            "argument parsed from the model's JSON" => JsonDocument.Parse(Wrap(report, "R")).RootElement,
+            _ => null
+        };
+        object result = shape == "object result" ? new { content = report } : "ok";
+
+        var exchange = ToolCallTranscriptExtractor.Extract(
+            [
+                new ChatMessage(ChatRole.Assistant,
+                    [new FunctionCallContent("call-1", "write_file", new Dictionary<string, object?> { ["content"] = argument })]),
+                new ChatMessage(ChatRole.Tool, [new FunctionResultContent("call-1", result)])
+            ],
+            NullLogger.Instance).Single();
+
+        var trajectory = RolloutTrajectory.Render(
+            new EvalCase { Id = "x", Input = "x", MetricSpecs = [] },
+            new AgentInvocationResult
+            {
+                Success = true,
+                Output = "done",
+                ToolCalls = [new ToolCallRecord(exchange.ToolName, exchange.ArgsJson, exchange.ResultText, 0)]
+            });
+
+        Markers(trajectory).Should().BeEquivalentTo(GraderMarkerScanner.VerdictKeys);
+    }
+
+    private static string Wrap(string text, string layers) =>
+        layers.Aggregate(text, (inner, layer) => JsonSerializer.Serialize(
+            inner,
+            new JsonSerializerOptions
+            {
+                Encoder = layer == 'D' ? JavaScriptEncoder.Default : JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+            }));
+
+    private static IEnumerable<string> Markers(string text) =>
+        GraderMarkerScanner.Scan([("rollout:a", text)]).Select(f => f.Marker);
 
     private static bool IsMarker(string field) =>
         GraderMarkerScanner.Scan([("field", $"{{\"{field}\": 0}}")]).Count > 0;

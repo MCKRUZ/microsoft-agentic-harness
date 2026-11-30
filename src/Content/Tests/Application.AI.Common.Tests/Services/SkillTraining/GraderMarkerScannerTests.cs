@@ -28,6 +28,13 @@ public sealed class GraderMarkerScannerTests
     [InlineData("{\"failed_counter\": 1, \"total_failed_count\": 1}")]
     [InlineData("{\"passed\": true, \"failed\": 2, \"count\": 3}")]
     [InlineData("{\"verdict\": \"fail\", \"score\": 0.2, \"pass_rate\": 0.5}")]
+    [InlineData("Write each quote as \\u0022 and keep the failed_count: 3 line.")]
+    [InlineData("The \\u0022failed_count\\u0022 field is optional.")]
+    [InlineData("{\\u0022failed\\u0022: 1, \\u0022count\\u0022: 2, \\u0022Hard\\u0022: 4}")]
+    [InlineData("{\\u0022verdict\\u0022: \\u0022fail\\u0022, \\u0022total_failed_count\\u0022: 1}")]
+    [InlineData("{\\u0027failed_count\\u0027: 1}")]
+    [InlineData("{u0022failed_countu0022: 1}")]
+    [InlineData("{\\u0022failed_countu0022: 1, u0022passed_count\\u0022: 1}")]
     [InlineData("")]
     public void Scan_OrdinaryTextAndOrdinaryJson_FindsNothing(string text)
     {

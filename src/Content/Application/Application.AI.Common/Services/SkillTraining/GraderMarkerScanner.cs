@@ -19,8 +19,9 @@ namespace Application.AI.Common.Services.SkillTraining;
 /// refusal triggered by a common string is a lever to abort training runs. The markers are therefore JSON
 /// keys unique to <c>EvalRunReport</c> (<see cref="VerdictKeys"/>), plus the <c>Hard</c> and <c>Soft</c>
 /// pair of <c>RolloutResult</c> only when BOTH appear (<see cref="ScoreKeys"/>): either alone is an
-/// ordinary key. Matching tolerates a JSON-escaped quote and whitespace before the colon, because the
-/// likeliest real leak is a report serialized into a JSON trajectory. <c>GraderMarkerScannerTests</c>
+/// ordinary key. Matching tolerates whitespace before the colon and a JSON-escaped quote, written as
+/// <c>\"</c> or as <c>\u0022</c> (the .NET default, which recorded tool calls use) under any number of JSON
+/// layers, because the likeliest real leak is a report serialized into a JSON trajectory. <c>GraderMarkerScannerTests</c>
 /// ties both lists to the real properties, so a rename fails a test instead of silently emptying the
 /// tripwire. What it cannot see: a verdict written as prose, YAML, XML (the JUnit report), CSV or a table.
 /// </para>
@@ -112,6 +113,11 @@ public static class GraderMarkerScanner
     {
         // One optional separator between the words of the property name: OverallVerdict, overall_verdict, OVERALL-VERDICT.
         var anyStyle = string.Join("[_-]?", Regex.Split(key, "(?<=[a-z])(?=[A-Z])").Select(Regex.Escape));
-        return new($"\\\\*\"{anyStyle}\\\\*\"\\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        // A quote is " or \u0022, with more backslashes for each extra layer of JSON. The opening quote skips those
+        // extra ones: matching them there would make a long run of backslashes slow to scan.
+        return new(
+            $@"(?:""|\\u0022){anyStyle}(?:\\*""|\\+u0022)\s*:",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     }
 }
