@@ -22,7 +22,14 @@ namespace Application.AI.Common.Services.SkillTraining;
 /// ordinary key. Matching tolerates a JSON-escaped quote and whitespace before the colon, because the
 /// likeliest real leak is a report serialized into a JSON trajectory. <c>GraderMarkerScannerTests</c>
 /// ties both lists to the real properties, so a rename fails a test instead of silently emptying the
-/// tripwire. What it cannot see: a verdict written as prose, YAML, CSV or a table.
+/// tripwire. What it cannot see: a verdict written as prose, YAML, XML (the JUnit report), CSV or a table.
+/// </para>
+/// <para>
+/// <b>Any name style.</b> The lists hold property names, and each serializer picks its own style: the JSON
+/// report writes <c>overall_verdict</c>. Case is ignored and one <c>_</c> or <c>-</c> may separate the
+/// words. The cost is that <c>failed_count</c> and <c>passed_count</c>, which another tool's JSON may use,
+/// count as markers too, as <c>failedCount</c> always has. <c>JsonEvalReporterLeakScanTests</c> checks every
+/// field the JSON report really writes: each must be a marker or be listed there as deliberately not one.
 /// </para>
 /// </remarks>
 public static class GraderMarkerScanner
@@ -101,6 +108,10 @@ public static class GraderMarkerScanner
     public static string Describe(IReadOnlyList<GraderLeakFinding> findings) =>
         string.Join("; ", findings.Take(8).Select(f => $"{f.Source} has {f.Marker} at {f.Offset}"));
 
-    private static Regex KeyPattern(string key) =>
-        new($"\\\\*\"{Regex.Escape(key)}\\\\*\"\\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static Regex KeyPattern(string key)
+    {
+        // One optional separator between the words of the property name: OverallVerdict, overall_verdict, OVERALL-VERDICT.
+        var anyStyle = string.Join("[_-]?", Regex.Split(key, "(?<=[a-z])(?=[A-Z])").Select(Regex.Escape));
+        return new($"\\\\*\"{anyStyle}\\\\*\"\\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    }
 }
