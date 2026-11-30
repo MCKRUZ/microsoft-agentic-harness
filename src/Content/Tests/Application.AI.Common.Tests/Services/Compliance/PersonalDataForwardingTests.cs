@@ -21,9 +21,6 @@ public sealed class PersonalDataForwardingTests
 {
     private interface IStore;
 
-    [PersonalDataStore("Test store: disposable, keyed by owner, erased and exported.",
-        PersonalDataCategories.ConversationContent, PersonalDataKey.Owner, RetentionBasis.Configured,
-        ErasureSupport.PurgeByOwner, ExportSupport.ByOwner)]
     private class Store : IStore, IPersonalDataEraser, IPersonalDataExporter, IPersonalDataScrubber
     {
         public int Disposals { get; protected set; }
@@ -38,11 +35,19 @@ public sealed class PersonalDataForwardingTests
 
         public string? SharedStoreKey => "shared database";
 
-        public Task<int> EraseSubjectAsync(ErasureSubject subject, CancellationToken cancellationToken) =>
-            Task.FromResult(7);
+        public (object Subject, CancellationToken Token)? Received { get; private set; }
 
-        public Task<IReadOnlyList<JsonElement>> ExportSubjectAsync(ExportSubject subject, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyList<JsonElement>>([JsonSerializer.SerializeToElement("record")]);
+        public Task<int> EraseSubjectAsync(ErasureSubject subject, CancellationToken cancellationToken)
+        {
+            Received = (subject, cancellationToken);
+            return Task.FromResult(7);
+        }
+
+        public Task<IReadOnlyList<JsonElement>> ExportSubjectAsync(ExportSubject subject, CancellationToken cancellationToken)
+        {
+            Received = (subject, cancellationToken);
+            return Task.FromResult<IReadOnlyList<JsonElement>>([JsonSerializer.SerializeToElement("record")]);
+        }
 
         public Task ScrubAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
@@ -173,12 +178,16 @@ public sealed class PersonalDataForwardingTests
         using var provider = Provide(typeof(Store));
         using var scope = provider.CreateScope();
 
+        using var cancellation = new CancellationTokenSource();
+        var subject = new ErasureSubject("owner", ["conversation"]);
+
         var eraser = scope.ServiceProvider.GetRequiredService<IPersonalDataEraser>();
 
         eraser.ErasureStoreName.Should().Be("erased store");
         eraser.ErasureStage.Should().Be(ErasureStage.PlannedTasks);
         eraser.ErasureReach.Should().Be(ErasureReach.NamedConversations);
-        (await eraser.EraseSubjectAsync(null!, CancellationToken.None)).Should().Be(7);
+        (await eraser.EraseSubjectAsync(subject, cancellation.Token)).Should().Be(7);
+        ((Store)provider.GetRequiredService<IStore>()).Received.Should().Be(((object)subject, cancellation.Token));
     }
 
     [Fact]
@@ -187,12 +196,16 @@ public sealed class PersonalDataForwardingTests
         using var provider = Provide(typeof(Store));
         using var scope = provider.CreateScope();
 
+        using var cancellation = new CancellationTokenSource();
+        var subject = new ExportSubject("owner", ["conversation"]);
+
         var exporter = scope.ServiceProvider.GetRequiredService<IPersonalDataExporter>();
 
         exporter.ExportStoreName.Should().Be("exported store");
         exporter.SharedStoreKey.Should().Be("shared database",
             "the interface has a default for this one, so a forward that leaves it out compiles and loses the store's answer");
-        (await exporter.ExportSubjectAsync(null!, CancellationToken.None)).Should().ContainSingle();
+        (await exporter.ExportSubjectAsync(subject, cancellation.Token)).Should().ContainSingle();
+        ((Store)provider.GetRequiredService<IStore>()).Received.Should().Be(((object)subject, cancellation.Token));
     }
 
     [Theory]

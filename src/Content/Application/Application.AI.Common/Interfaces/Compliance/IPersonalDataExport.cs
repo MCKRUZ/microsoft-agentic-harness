@@ -3,6 +3,12 @@ using Domain.Common.Compliance;
 namespace Application.AI.Common.Interfaces.Compliance;
 
 /// <summary>Makes a copy of everything the harness can find for one person (#902).</summary>
+/// <remarks>
+/// To change how export works, decorate the registered implementation or replace individual stores. Do not rebuild it
+/// from the registered <see cref="IPersonalDataExporter"/> list: a store added with <c>AddPersonalDataExporter</c>
+/// appears there as a holder, which is never the same instance as the store, so comparing the two would list a store
+/// that was exported as one that could not be.
+/// </remarks>
 public interface IPersonalDataExport
 {
     /// <summary>Collects <paramref name="ownerId"/>'s data from every registered store, with a manifest of what each returned.</summary>

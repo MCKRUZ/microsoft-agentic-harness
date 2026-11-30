@@ -40,9 +40,9 @@ public static class PersonalDataExporterServiceCollectionExtensions
         where TService : class
     {
         ArgumentNullException.ThrowIfNull(services);
-        services.AddScoped(sp => sp.GetService<TService>() is IPersonalDataExporter exporter
+        services.AddScoped<IPersonalDataExporter>(sp => sp.GetService<TService>() is IPersonalDataExporter exporter
             ? new ForwardedPersonalDataExporter(exporter)
-            : (IPersonalDataExporter)null!);
+            : null!);
         return services;
     }
 }
