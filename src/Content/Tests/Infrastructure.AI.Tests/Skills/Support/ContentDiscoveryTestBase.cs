@@ -32,10 +32,6 @@ public abstract class ContentDiscoveryTestBase : SandboxedContentTestBase
 
     private protected string Manifest => IsAgents ? "AGENT.md" : "SKILL.md";
 
-    private protected string InTestFolder(string relativePath) =>
-        Path.TrimEndingDirectorySeparator(
-            Path.Combine(Path.GetDirectoryName(First)!, relativePath.Replace('/', Path.DirectorySeparatorChar)));
-
     /// <summary>
     /// Writes a skill, or an agent with one skill of its own, and returns its folder. The folder has
     /// the same name unless <paramref name="folder"/> says otherwise.

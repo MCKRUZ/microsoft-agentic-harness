@@ -219,12 +219,11 @@ public sealed class SkillMetadataRegistry : ISkillMetadataRegistry, ISkillRegist
                 // Invalidate/Refresh still retries.
                 //
                 // SkillPathRefusedException is deliberately EXCLUDED from this tolerance — a
-                // departure from copying AgentMetadataRegistry's catch verbatim, since agents have
-                // no equivalent exception type. A sandbox refusal is a security-relevant
-                // misconfiguration (a configured root resolved outside the allowed skill content
-                // roots): every other catch in this class already lets it propagate rather than
-                // silently tolerating it, and "quietly keep serving stale data" would be the wrong
-                // failure mode for a boundary violation — it should be loud, not absorbed.
+                // departure from copying AgentMetadataRegistry's catch verbatim, since AgentDiscovery
+                // contains each refusal but SkillDiscovery stops at one. A sandbox refusal is a
+                // security-relevant misconfiguration (content resolved outside the allowed skill
+                // content roots), and "quietly keep serving stale data" would be the wrong failure
+                // mode for a boundary violation — it should be loud, not absorbed.
                 _logger.LogError(ex,
                     "Skill registry rebuild failed — continuing to serve the last known skill set");
                 return _snapshot.Skills;

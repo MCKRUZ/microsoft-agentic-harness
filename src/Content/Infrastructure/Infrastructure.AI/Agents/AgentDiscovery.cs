@@ -58,9 +58,8 @@ internal sealed class AgentDiscovery : ContentDiscovery<DiscoveredAgent>
     /// Includes the <c>skills</c> folder itself. An agent that had no own skills has no other path that
     /// would show that the folder is now refused.
     /// </remarks>
-    protected override IEnumerable<string> PathsTo(DiscoveredAgent item, string spelledDirectory)
+    protected override IEnumerable<string> OtherPathsTo(DiscoveredAgent item, string spelledDirectory)
     {
-        yield return item.Definition.FilePath;
         yield return Path.Join(spelledDirectory, OwnSkillsFolder);
         yield return Path.Join(item.Definition.BaseDirectory, OwnSkillsFolder);
 

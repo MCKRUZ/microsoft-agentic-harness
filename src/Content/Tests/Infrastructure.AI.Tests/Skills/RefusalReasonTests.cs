@@ -267,9 +267,7 @@ public sealed class RefusalReasonTests : SandboxedContentTestBase
     [SkippableFact]
     public void SkillFileReader_SettingsChangeWhileTheDriveIsMissing_KeepsOldItemsUnavailable()
     {
-        SkipUnlessWindows();
-        Probe.Volumes["Q:"] = InTestFolder("q");
-        Probe.LocalDisks.Add('Q');
+        AddDrive(Permission.AlwaysListed);
         Probe.Links[@"Q:\link"] = First;
         Directory.CreateDirectory(InTestFolder(@"q\link"));
         var manifest = Path.Combine(First, "healthy", "SKILL.md");
@@ -277,7 +275,7 @@ public sealed class RefusalReasonTests : SandboxedContentTestBase
         var reader = new SkillFileReader(Monitor(config), NullLogger<SkillFileReader>.Instance, Probe);
         reader.FileExists(manifest).Should().BeTrue("control: the link leads to this file's folder");
 
-        Probe.MissingVolumes.Add("Q:");
+        RemoveDrive(Permission.AlwaysListed);
         config.Skills = new SkillsConfig { AdditionalPaths = [@"Q:\link", Second] };
 
         reader.Invoking(r => r.FileExists(manifest)).Should().Throw<SkillPathUnavailableException>();
@@ -365,9 +363,6 @@ public sealed class RefusalReasonTests : SandboxedContentTestBase
 
     private void ReplaceGuard(GuardedReader reader, string[] roots) =>
         reader.Guard = new SandboxedPathGuard(NullLogger.Instance, roots, probe: Probe, previous: reader.Guard);
-
-    private string InTestFolder(string relativePath) =>
-        Path.TrimEndingDirectorySeparator(Path.Combine(Path.GetDirectoryName(First)!, relativePath));
 
     private string OnDisk(string path) => Probe.ToDiskPath(path);
 

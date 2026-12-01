@@ -49,6 +49,10 @@ public abstract class SandboxedContentTestBase : IDisposable
     /// <summary>Deletes the test's files.</summary>
     public void Dispose() => _temp.Dispose();
 
+    private protected string InTestFolder(string relativePath) =>
+        Path.TrimEndingDirectorySeparator(
+            Path.Combine(Path.GetDirectoryName(First)!, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+
     private protected static void Write(string root, string name, string file, string? id = null) =>
         File.WriteAllText(
             Path.Combine(Directory.CreateDirectory(Path.Combine(root, name)).FullName, file),

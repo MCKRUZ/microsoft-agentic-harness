@@ -52,10 +52,6 @@ internal sealed class SkillDiscovery : ContentDiscovery<DiscoveredSkill>
     }
 
     /// <inheritdoc />
-    protected override IEnumerable<string> PathsTo(DiscoveredSkill item, string spelledDirectory) =>
-        [item.Definition.FilePath];
-
-    /// <inheritdoc />
     protected override bool IsCurrent(DiscoveredSkill item, string spelledDirectory) =>
         FindOwningPlugin(item.RealFolder, spelledDirectory) == item.Definition.PluginSource;
 

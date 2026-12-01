@@ -158,38 +158,40 @@ public sealed class FileSystemDiscoveryOverlapStartupValidator : IHostedService
         }
 
         // One canonicalizer for each side: naming a place on one side must not let the other contact it.
-        return [.. new SandboxPathCanonicalizer(settings, _probe).Roots
-            .Where(root => IsComparable(root, kind, skipUnusable))
-            .Select(root => root.Location!)
+        var roots = new SandboxPathCanonicalizer(settings, _probe).Roots;
+        foreach (var root in roots)
+            ReportProblem(root, kind, skipUnusable);
+
+        // The sandbox allows part of a root exactly when it has a location, so each of those is compared.
+        return [.. roots
+            .Select(root => root.Location)
+            .OfType<string>()
             .Distinct(PathScope.Comparer)];
     }
 
-    private bool IsComparable(SandboxRoot root, string kind, bool skipUnusable)
+    private void ReportProblem(SandboxRoot root, string kind, bool skipUnusable)
     {
         switch (root.Status)
         {
             case SandboxPathStatus.Resolved:
-                return true;
+                break;
 
             case SandboxPathStatus.Unreadable:
-                // The sandbox enforces the same point, so the comparison covers what it allows.
                 _logger.LogError(
                     "The {Kind} {Path} could not be inspected, so it is compared only as far as it is known. " +
                     "Check that it is available. On Windows, this account needs the \"Read attributes\" " +
                     "permission on each directory and link in it", kind, root.Setting);
-                return true;
+                break;
 
             case SandboxPathStatus.NotNamed:
-                // Nothing in it is allowed, so it cannot overlap anything.
                 _logger.LogError(
                     "The {Kind} {Path} leads to a network location, or a drive Windows does not list as a local " +
                     "disk, that is not also configured in the same list. Nothing in it can be used", kind, root.Setting);
-                return false;
+                break;
 
             case SandboxPathStatus.Unusable:
-                // The part before an unsupported link is still allowed, so it is still compared.
                 HandleUnusable(root.Setting, kind, skipUnusable);
-                return root.Location is not null;
+                break;
 
             case SandboxPathStatus.TooManyLinks:
                 // Not knowing where a path leads is a refusal: an unresolved link could point into (or out of)

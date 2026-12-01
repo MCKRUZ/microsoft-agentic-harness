@@ -91,12 +91,12 @@ internal abstract class ContentDiscovery<T>
     protected abstract T? Read(string manifest, string directory, string spelledDirectory);
 
     /// <summary>
-    /// Returns every path an item was read from, and how any other manifest that came with it was
-    /// reached. The item is put back only when none of them is refused.
+    /// Returns any paths besides its own manifest's that an item depends on, as they were read and as they
+    /// were reached. The item is put back only when neither these nor its manifest's paths are refused.
     /// </summary>
     /// <param name="item">The item that could be put back.</param>
     /// <param name="spelledDirectory">As for <see cref="Read"/>.</param>
-    protected abstract IEnumerable<string> PathsTo(T item, string spelledDirectory);
+    protected virtual IEnumerable<string> OtherPathsTo(T item, string spelledDirectory) => [];
 
     /// <summary>Whether an item would still be read the same way, as far as can be told without reading it.</summary>
     /// <param name="item">The item that could be put back.</param>
@@ -160,7 +160,7 @@ internal abstract class ContentDiscovery<T>
             if (Read(manifest, directory, Path.Join(root.Path, folder)) is not { } item)
                 return;
 
-            root.Entries.Add(new ContentEntry<T>(root.Path, folder, item));
+            root.Entries.Add(new ContentEntry<T>(root.Path, folder, manifest, item));
             Logger.LogDebug("Discovered {Path}", manifest);
         }
         catch (SkillPathUnavailableException ex)
@@ -223,7 +223,8 @@ internal abstract class ContentDiscovery<T>
     private bool CanKeep(ContentEntry<T> entry)
     {
         var directory = Path.Join(entry.Root, entry.Folder);
-        return !PathsTo(entry.Item, directory).Prepend(Path.Join(directory, _manifestName)).Any(IsRefused)
+        string[] manifestPaths = [Path.Join(directory, _manifestName), entry.Manifest];
+        return !manifestPaths.Concat(OtherPathsTo(entry.Item, directory)).Any(IsRefused)
             && IsCurrent(entry.Item, directory);
     }
 

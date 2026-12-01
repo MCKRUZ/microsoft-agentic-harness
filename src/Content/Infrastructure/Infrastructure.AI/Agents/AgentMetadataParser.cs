@@ -193,8 +193,8 @@ public sealed class AgentMetadataParser
     /// for a bundle: <c>BundleStagingService</c>'s AGENT.md parse sits inside a plain
     /// <c>catch (Exception ex)</c> that fails the whole bundle — an agent manifest is the bundle's
     /// identity, so refusing the entire bundle when it's poisoned is the intended behaviour, not a
-    /// gap. Discovery-path callers (<c>AgentMetadataRegistry.DiscoverInDirectory</c>) already catch
-    /// generically and skip that one agent, continuing with the rest.
+    /// gap. On the discovery path, <c>AgentDiscovery</c> already catches generically and skips that one
+    /// agent, continuing with the rest.
     /// </remarks>
     private void ScanOrRefuse(string name, string description, string? instructions, string agentFilePath) =>
         ManifestSecurityGate.ScanOrRefuse(
