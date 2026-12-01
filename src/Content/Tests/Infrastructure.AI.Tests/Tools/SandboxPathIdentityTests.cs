@@ -1,3 +1,4 @@
+using Domain.Common.Helpers;
 using FluentAssertions;
 using Infrastructure.AI.MetaHarness;
 using Infrastructure.AI.Tools;
@@ -371,6 +372,22 @@ public sealed class SandboxPathIdentityTests : IDisposable
         guard.ResolveAndValidate(@"D:\").Should().Be(@"D:\", "a bare drive would mean its current directory");
         guard.ResolveVerdict(@"D:\file.txt", memo).CanonicalPath.Should().Be(@"D:\file.txt");
         guard.ResolveAndValidate("file.txt").Should().Be(@"D:\file.txt");
+    }
+
+    [Fact]
+    public void ResolveVerdict_FileInheritingTheVerdictOfTheTopFolder_IsAFullPath()
+    {
+        var top = Path.GetPathRoot(Path.GetTempPath())!;
+        var probe = new RecordingProbe();
+        probe.Files.Add(top + "file.txt");
+        var guard = new SandboxedPathGuard(NullLogger.Instance, [top], null, probe);
+        var memo = new Dictionary<string, SandboxedPathGuard.DirectoryVerdict>
+        {
+            [PathSyntax.TrimSeparators(top)] = guard.ResolveVerdict(top),
+        };
+
+        guard.ResolveVerdict(top + "file.txt", memo).CanonicalPath.Should().Be(
+            top + "file.txt", "a relative path would be opened in the current directory");
     }
 
     [SkippableFact]

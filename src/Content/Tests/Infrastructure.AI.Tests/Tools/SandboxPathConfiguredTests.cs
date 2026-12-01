@@ -44,7 +44,7 @@ public sealed class SandboxPathConfiguredTests
 
         absolute.Should().Throw<UnauthorizedAccessException>("the control must really be unavailable");
         new SandboxPathCanonicalizer([@"C:\link", @"\\trusted\share\work"], probe).Roots[0].Should().Be(
-            new SandboxRoot(@"C:\link", @"\\trusted\share\work", false), "the link itself was already followed");
+            new SandboxRoot(@"C:\link", @"\\trusted\share\work", SandboxPathStatus.Unreadable), "the link itself was already followed");
         probe.Offline.Clear();
 
         absolute().Should().Be(@"\\trusted\share\work\x.txt");
@@ -151,13 +151,13 @@ public sealed class SandboxPathConfiguredTests
 
         var sut = new SandboxPathCanonicalizer(settings, probe);
 
-        sut.Roots[0].Should().Be(new SandboxRoot(root, null, false));
+        sut.Roots[0].Should().Be(new SandboxRoot(root, null, SandboxPathStatus.NotNamed));
         sut.ResolveRequest(root + @"\x").Should().BeNull();
         sut.ResolveRequest(target + @"\x").Should().BeNull("a link earns no trust for the place it leads to");
         probe.Asked.Should().NotContain(asked => asked.Contains("second"));
 
         new SandboxPathCanonicalizer([.. settings, target], probe).Roots[0].Should().Be(
-            new SandboxRoot(root, target, true), "the control must show that naming it works");
+            new SandboxRoot(root, target, SandboxPathStatus.Resolved), "the control must show that naming it works");
     }
 
     [SkippableTheory]

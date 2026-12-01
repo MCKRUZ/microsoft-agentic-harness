@@ -24,8 +24,10 @@ namespace Infrastructure.AI.Tools;
 /// </remarks>
 internal sealed class SandboxPathResolver
 {
-    // Stops a loop of links. Both Windows (63) and Linux (40) give up at a similar depth.
-    private const int MaxLinksFollowed = 64;
+    /// <summary>
+    /// Stops a loop of links. Both Windows (63) and Linux (40) give up at a similar depth.
+    /// </summary>
+    internal const int MaxLinksFollowed = 64;
 
     // ERROR_INVALID_NAME as an HRESULT. A name Windows rejects cannot exist, so it is missing.
     private const int InvalidNameHResult = unchecked((int)0x8007007B);
@@ -48,8 +50,8 @@ internal sealed class SandboxPathResolver
     }
 
     /// <summary>
-    /// Resolves a path that came from a model or a caller, or returns <see langword="null"/> when it
-    /// must be refused.
+    /// Resolves a path that came from a model or a caller. Unless the result is
+    /// <see cref="SandboxPathStatus.Resolved"/>, the path must be refused.
     /// </summary>
     /// <remarks>
     /// A path is refused when it is a device path, has no fixed meaning, is not used by Windows
@@ -62,18 +64,16 @@ internal sealed class SandboxPathResolver
     /// Decides whether the file system may be asked about a path. Consulted about the requested path
     /// and every link target, always before the first question about it.
     /// </param>
-    /// <returns>An absolute, link-free path without trailing separators.</returns>
-    public string? Resolve(string path, SandboxTouchPolicy policy)
+    public SandboxPathResolution Resolve(string path, SandboxTouchPolicy policy)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         ArgumentNullException.ThrowIfNull(policy);
 
-        return Walk(path, policy).Location;
+        return Walk(path, policy);
     }
 
     /// <summary>
-    /// Resolves a path an operator configured, by the same rules as <see cref="Resolve"/>, and reports
-    /// how far it got.
+    /// Resolves a path an operator configured, by the same rules as <see cref="Resolve"/>.
     /// </summary>
     /// <remarks>
     /// The input has already been cleaned once. A name that still ends in a space or dot would lose
@@ -89,43 +89,58 @@ internal sealed class SandboxPathResolver
         var path = PathSyntax.RestoreRoot(normalizedPath);
         return PathSyntax.IsExact(path)
             ? Walk(path, policy)
-            : new SandboxPathResolution(null, null);
+            : new SandboxPathResolution(SandboxPathStatus.Unusable);
     }
 
     private SandboxPathResolution Walk(string path, SandboxTouchPolicy policy)
     {
         string? furthest = null;
+
+        // The path being asked about. Null while only text is being examined, because an error about
+        // text says nothing about what is on disk.
+        string? inspecting = null;
         try
         {
             for (var followed = 0; followed <= MaxLinksFollowed; followed++)
             {
                 if (ToSafeFullPath(path) is not { } fullPath)
-                    break;
+                    return new SandboxPathResolution(SandboxPathStatus.Unusable, Furthest: furthest);
 
                 var trimmed = PathSyntax.TrimSeparators(fullPath);
                 if (!policy.MayTouch(trimmed))
-                    return new SandboxPathResolution(null, null);
+                    return new SandboxPathResolution(SandboxPathStatus.NotNamed);
 
                 furthest = trimmed;
-                if (TryFollowLink(fullPath, out path))
+                var followedLink = TryFollowLink(fullPath, ref inspecting, out path);
+                inspecting = null;
+                if (followedLink)
                     continue;
 
                 // Checked again because a short name can expand to one that is not used as written.
-                return new SandboxPathResolution(
-                    PathSyntax.IsExact(path) ? PathSyntax.TrimSeparators(path) : null, furthest);
+                return PathSyntax.IsExact(path)
+                    ? new SandboxPathResolution(
+                        SandboxPathStatus.Resolved, PathSyntax.TrimSeparators(path), furthest)
+                    : new SandboxPathResolution(SandboxPathStatus.Unusable, Furthest: furthest);
             }
+
+            return new SandboxPathResolution(SandboxPathStatus.TooManyLinks, Furthest: furthest);
+        }
+        catch (Exception ex) when (inspecting is not null && ex is IOException or UnauthorizedAccessException)
+        {
+            // Something exists but could not be read. It cannot be ruled out as a link, so it is
+            // refused rather than trusted as written. Nothing below it may be asked about.
+            return new SandboxPathResolution(
+                SandboxPathStatus.Unreadable,
+                Furthest: furthest,
+                Obstacle: new SandboxPathObstacle(PathSyntax.TrimSeparators(inspecting), ex));
         }
         catch (Exception ex) when (ex is IOException
                                       or UnauthorizedAccessException
                                       or ArgumentException
                                       or NotSupportedException)
         {
-            // Something exists but could not be read, or is not a usable path. It cannot be ruled
-            // out as a link, so it is refused rather than trusted as written. Nothing below it may
-            // be asked about.
+            return new SandboxPathResolution(SandboxPathStatus.Unusable, Furthest: furthest);
         }
-
-        return new SandboxPathResolution(null, furthest);
     }
 
     private static string? ToSafeFullPath(string path)
@@ -143,8 +158,9 @@ internal sealed class SandboxPathResolver
     /// <summary>
     /// Returns whether <paramref name="fullPath"/> contains a link. If so, <paramref name="result"/>
     /// is the whole path rewritten through the first one. Otherwise, it is the link-free path.
+    /// <paramref name="inspecting"/> is set before each question, so it names the one that failed.
     /// </summary>
-    private bool TryFollowLink(string fullPath, out string result)
+    private bool TryFollowLink(string fullPath, ref string? inspecting, out string result)
     {
         result = Path.GetPathRoot(fullPath)!;
         var names = fullPath[result.Length..].Split(
@@ -154,6 +170,7 @@ internal sealed class SandboxPathResolver
         {
             var entry = Path.Join(result, names[index]);
             var rest = Path.Join(names[(index + 1)..]);
+            inspecting = Path.Join(entry, rest);
             switch (Inspect(entry))
             {
                 case EntryKind.Missing:

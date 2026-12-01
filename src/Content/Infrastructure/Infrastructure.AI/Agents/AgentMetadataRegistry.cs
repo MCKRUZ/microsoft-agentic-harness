@@ -377,6 +377,11 @@ public sealed class AgentMetadataRegistry : IAgentMetadataRegistry, IAgentRegist
             RecordRefusal(ex, directory, agentFile, refusedDirectories);
             return;
         }
+        catch (SkillPathUnavailableException ex)
+        {
+            RecordUnavailable(ex, directory, ref hadEnumerationErrors);
+            return;
+        }
 
         if (hasManifest)
         {
@@ -409,6 +414,10 @@ public sealed class AgentMetadataRegistry : IAgentMetadataRegistry, IAgentRegist
                 // The manifest, or the agent's own skills/ directory, resolves outside the skill content
                 // roots. Contained to this agent so one planted link cannot take the registry down.
                 RecordRefusal(ex, directory, agentFile, refusedDirectories);
+            }
+            catch (SkillPathUnavailableException ex)
+            {
+                RecordUnavailable(ex, directory, ref hadEnumerationErrors);
             }
             catch (Exception ex)
             {
@@ -450,6 +459,18 @@ public sealed class AgentMetadataRegistry : IAgentMetadataRegistry, IAgentRegist
     {
         refusedDirectories.Add(directory);
         _logger.LogError(ex, "Agent discovery refused a path outside the skill content roots: {Path}", path);
+    }
+
+    /// <summary>
+    /// Records that an agent, or one of its own skills, cannot be checked right now. Unlike a refusal,
+    /// this does not show that anything is wrong with the agent, so a reconcile keeps the last good one.
+    /// With no earlier version to keep, the agent is absent.
+    /// </summary>
+    private void RecordUnavailable(
+        SkillPathUnavailableException ex, string directory, ref bool hadEnumerationErrors)
+    {
+        hadEnumerationErrors = true;
+        _logger.LogError(ex, "Agent directory has content that cannot be checked right now: {Path}", directory);
     }
 
     /// <summary>

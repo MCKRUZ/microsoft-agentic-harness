@@ -61,6 +61,9 @@ public sealed class FileSystemService : IFileSystemService
     /// The deny check wins over the allowlist and applies to reads, writes, and the recursive
     /// search walk alike. Optional; omit for callers with no protected state.
     /// </param>
+    /// <exception cref="ArgumentException">
+    /// A protected path is not a usable path, or cannot be resolved to its real location.
+    /// </exception>
     public FileSystemService(
         ILogger<FileSystemService> logger,
         IEnumerable<string> allowedBasePaths,

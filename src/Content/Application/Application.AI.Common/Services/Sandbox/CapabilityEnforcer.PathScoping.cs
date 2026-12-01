@@ -172,9 +172,9 @@ public sealed partial class CapabilityEnforcer
     /// only through a symlink would compare unequal to an already-resolved candidate. Falls back to
     /// the raw configured string when that fails, rather than throwing — a typo in one operator entry
     /// should degrade that one comparison, not take down every call that consults the list. This is
-    /// safe for an allow entry. A string that is not normalized matches nothing, and a normalized one
-    /// whose real location cannot be found matches only a request that is really inside the path the
-    /// operator allowed. Deny entries are handled directly in <see cref="ValidatePaths"/> instead,
+    /// safe for an allow entry. A string that is not normalized matches nothing, except that a bare
+    /// drive such as <c>C:</c> matches everything on that drive. A normalized one whose real location
+    /// cannot be found matches only a request that is really inside the path the operator allowed. Deny entries are handled directly in <see cref="ValidatePaths"/> instead,
     /// where the same fallback would be fail-open rather than fail-closed.
     /// </summary>
     private string NormalizeBoundary(string configuredPath)

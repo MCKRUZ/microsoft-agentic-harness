@@ -72,12 +72,21 @@ internal sealed class SandboxPathCanonicalizer
     /// </summary>
     /// <param name="path">A rooted path, exactly as it was requested.</param>
     /// <param name="alsoNamed">Configured paths that may be inspected besides the roots. Optional.</param>
-    public string? ResolveRequest(string path, IEnumerable<string>? alsoNamed = null)
+    public string? ResolveRequest(string path, IEnumerable<string>? alsoNamed = null) =>
+        ExamineRequest(path, alsoNamed).Location;
+
+    /// <summary>
+    /// Does the same as <see cref="ResolveRequest"/>, and also reports why a path must be refused.
+    /// </summary>
+    /// <param name="path">As for <see cref="ResolveRequest"/>.</param>
+    /// <param name="alsoNamed">As for <see cref="ResolveRequest"/>.</param>
+    public SandboxPathResolution ExamineRequest(string path, IEnumerable<string>? alsoNamed = null)
     {
         var places = (alsoNamed ?? []).Select(NormalizeOrNull).OfType<string>().ToList();
 
-        // Without a short name, the location of a network place is either its own text or inside
-        // another named place, so there is no need to contact it here.
+        // Without a short name, the location of a network place is its own text, inside another named
+        // place, or on a local disk. All of those may already be inspected, so there is no need to
+        // contact it here.
         var shortNamed = places.Where(place => PathSyntax.IsNetwork(place) && place.Contains('~'));
         return _resolver.Resolve(path, _policy.With(places, shortNamed.Select(Canonicalize).OfType<string>()));
     }
@@ -96,16 +105,25 @@ internal sealed class SandboxPathCanonicalizer
     /// returns <see langword="null"/> when it is not a usable path.
     /// </summary>
     /// <param name="setting">The path exactly as it was configured.</param>
-    public string? CanonicalizeSetting(string setting) =>
-        NormalizeOrNull(setting) is { } normalized ? Canonicalize(normalized) : null;
+    public string? CanonicalizeSetting(string setting) => ExamineSetting(setting).Location;
+
+    /// <summary>
+    /// Does the same as <see cref="CanonicalizeSetting"/>, and also reports why the setting could not
+    /// be resolved.
+    /// </summary>
+    /// <param name="setting">As for <see cref="CanonicalizeSetting"/>.</param>
+    public SandboxPathResolution ExamineSetting(string setting) =>
+        NormalizeOrNull(setting) is { } normalized
+            ? _resolver.ResolveConfigured(normalized, _policy.With([normalized]))
+            : new SandboxPathResolution(SandboxPathStatus.Unusable);
 
     private SandboxRoot ToRoot(string setting, string? normalizedPath, SandboxTouchPolicy namedPlaces)
     {
         if (normalizedPath is null)
-            return new SandboxRoot(setting, null, false);
+            return new SandboxRoot(setting, null, SandboxPathStatus.Unusable);
 
-        var (location, furthest) = _resolver.ResolveConfigured(normalizedPath, namedPlaces);
-        return new SandboxRoot(setting, location ?? furthest, location is not null);
+        var resolution = _resolver.ResolveConfigured(normalizedPath, namedPlaces);
+        return new SandboxRoot(setting, resolution.Location ?? resolution.Furthest, resolution.Status);
     }
 
     private static string? NormalizeOrNull(string setting) =>

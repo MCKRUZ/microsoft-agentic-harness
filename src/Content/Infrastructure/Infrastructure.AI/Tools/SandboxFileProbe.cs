@@ -48,7 +48,7 @@ internal class SandboxFileProbe
     public string? GetLinkTarget(string path) => ReadLinkTarget(RequireExact(path));
 
     /// <summary>
-    /// Counts the directory entries that name a file. Never throws: the answer is
+    /// Counts the directory entries that name a file. Never throws because of what is on disk: the answer is
     /// <see cref="HardLinkInspector.LinkCount.Unknown"/> when it cannot be known, which includes a
     /// path Windows would not use exactly as written.
     /// </summary>

@@ -10,8 +10,8 @@ internal static class RequestedPathText
 {
     /// <summary>
     /// Returns the normalized form of <paramref name="path"/>. Returns <see langword="null"/> for a
-    /// device path, for a network path outside <paramref name="trustedPaths"/>, for a path Windows
-    /// would not use exactly as written, and for any Windows path containing <c>~</c>.
+    /// device path, for a network path outside <paramref name="trustedPaths"/>, for a path with a
+    /// name Windows would not use exactly as written, and for any Windows path containing <c>~</c>.
     /// </summary>
     /// <remarks>
     /// A name with <c>~</c> may be a short name for a denied directory, and only looking it up would

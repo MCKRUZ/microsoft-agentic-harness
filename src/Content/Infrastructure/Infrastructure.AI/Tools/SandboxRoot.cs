@@ -6,10 +6,13 @@ namespace Infrastructure.AI.Tools;
 /// <param name="Setting">The root exactly as it was configured.</param>
 /// <param name="Location">
 /// Where the root is, in the form requests are compared with. <see langword="null"/> when nothing in
-/// the root may be allowed.
+/// the root may be allowed; <paramref name="Status"/> says why. When the root is not resolved but this
+/// is set, it is as far as the root could be followed, for example because a network location was
+/// unavailable.
 /// </param>
-/// <param name="IsResolved">
-/// Whether <paramref name="Location"/> is known to be link-free. When <see langword="false"/>, it is
-/// as far as the root could be followed, for example because a network location was unavailable.
-/// </param>
-internal sealed record SandboxRoot(string Setting, string? Location, bool IsResolved);
+/// <param name="Status">Whether the root was resolved, and why not.</param>
+internal sealed record SandboxRoot(string Setting, string? Location, SandboxPathStatus Status)
+{
+    /// <summary>Whether <see cref="Location"/> is known to be link-free.</summary>
+    public bool IsResolved => Status == SandboxPathStatus.Resolved;
+}

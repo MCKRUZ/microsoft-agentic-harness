@@ -179,6 +179,9 @@ internal sealed class SandboxedPathGuard
     /// <paramref name="path"/>, so that what is opened is what was checked.
     /// </returns>
     /// <exception cref="ArgumentException">The path is empty or contains traversal patterns.</exception>
+    /// <exception cref="SandboxPathUnavailableException">
+    /// The path belongs to the sandbox, but cannot be checked right now.
+    /// </exception>
     /// <exception cref="UnauthorizedAccessException">The path is refused by the sandbox.</exception>
     public string ResolveAndValidate(string path, bool write = false)
     {
@@ -189,14 +192,11 @@ internal sealed class SandboxedPathGuard
             throw new ArgumentException("Path contains invalid characters or traversal patterns.");
 
         // Nothing here may touch the file system before the resolver has checked the path's text.
-        var verdict = Path.IsPathRooted(path) ? Decide(path) : DecideRelative(path);
-        if (!verdict.IsAllowed)
-        {
-            _logger.LogWarning("Blocked access to path outside sandbox: {Path}", verdict.CanonicalPath);
-            throw new UnauthorizedAccessException("Path is outside the allowed sandbox.");
-        }
+        var decision = Path.IsPathRooted(path) ? Decide(path) : DecideRelative(path);
+        if (!decision.Verdict.IsAllowed)
+            throw Refuse(decision);
 
-        var fullPath = PathSyntax.RestoreRoot(verdict.CanonicalPath);
+        var fullPath = PathSyntax.RestoreRoot(decision.Verdict.CanonicalPath);
 
         // Identity, after path. Everything above reasons about what the path spells; this asks the
         // operating system what file it actually names. Only the second question sees a hard link.
@@ -257,17 +257,32 @@ internal sealed class SandboxedPathGuard
         return false;
     }
 
-    private DirectoryVerdict DecideRelative(string path)
+    // The caller gets the same message either way, so it learns nothing about what is on disk.
+    private UnauthorizedAccessException Refuse(Decision decision)
     {
-        DirectoryVerdict? first = null;
+        const string message = "Path is outside the allowed sandbox.";
+        if (!IsUnavailable(decision))
+        {
+            _logger.LogWarning("Blocked access to path outside sandbox: {Path}", decision.Verdict.CanonicalPath);
+            return new UnauthorizedAccessException(message);
+        }
+
+        var error = decision.Resolution.Obstacle?.Error;
+        _logger.LogWarning(error, "Blocked access to a path that cannot be checked right now: {Path}", decision.Requested);
+        return new SandboxPathUnavailableException(message, error);
+    }
+
+    private Decision DecideRelative(string path)
+    {
+        Decision? first = null;
         foreach (var basePath in _allowedBasePaths)
         {
-            var verdict = Decide(Path.Join(PathSyntax.RestoreRoot(basePath), path));
-            if (verdict.IsAllowed && Exists(PathSyntax.RestoreRoot(verdict.CanonicalPath)))
-                return verdict;
+            var decision = Decide(Path.Join(PathSyntax.RestoreRoot(basePath), path));
+            if (decision.Verdict.IsAllowed && Exists(PathSyntax.RestoreRoot(decision.Verdict.CanonicalPath)))
+                return decision;
 
             // Nothing matched yet, so a new file would go under the first configured root.
-            first ??= verdict;
+            first ??= decision;
         }
 
         return first ?? throw new UnauthorizedAccessException("No allowed base paths configured.");
@@ -302,6 +317,30 @@ internal sealed class SandboxedPathGuard
     /// original text, which is only suitable for a log.
     /// </param>
     public readonly record struct DirectoryVerdict(bool IsAllowed, string CanonicalPath);
+
+    /// <summary>
+    /// A verdict with what led to it. Examining the path again to explain the verdict could give a
+    /// different answer.
+    /// </summary>
+    private readonly record struct Decision(
+        string Requested, SandboxPathResolution Resolution, DirectoryVerdict Verdict);
+
+    /// <summary>
+    /// Decides whether an existing entry is inside the sandbox, telling one that cannot be checked
+    /// right now from one that is refused. Only <see cref="SandboxAccess.Allowed"/> grants access.
+    /// </summary>
+    /// <param name="entryPath">The entry's absolute path, exactly as it was found.</param>
+    public SandboxAccess CheckEntry(string entryPath)
+    {
+        if (PathSyntax.HasAmbiguousName(Path.GetFileName(entryPath)))
+            return SandboxAccess.Refused;
+
+        var decision = Decide(entryPath);
+        if (decision.Verdict.IsAllowed)
+            return SandboxAccess.Allowed;
+
+        return IsUnavailable(decision) ? SandboxAccess.Unavailable : SandboxAccess.Refused;
+    }
 
     /// <summary>
     /// True when an entry is inside the sandbox. See <see cref="ResolveVerdict"/>, which also returns
@@ -342,21 +381,28 @@ internal sealed class SandboxedPathGuard
         return directoryVerdicts is not null
             && TryInheritParentVerdict(entryPath, directoryVerdicts, out var inherited)
                 ? inherited
-                : Decide(entryPath);
+                : Decide(entryPath).Verdict;
     }
 
-    private DirectoryVerdict Decide(string path)
+    private Decision Decide(string path)
     {
-        if (_canonicalizer.ResolveRequest(path) is not { } canonical)
-            return new DirectoryVerdict(false, path);
+        var resolution = _canonicalizer.ExamineRequest(path);
+        var verdict = resolution.Location is { } canonical
+            ? DecideLocation(canonical)
+            : new DirectoryVerdict(false, path);
 
+        return new Decision(path, resolution, verdict);
+    }
+
+    private DirectoryVerdict DecideLocation(string canonical)
+    {
         // Deny list wins over the allowlist. Protected directories hold the harness's own
         // governance state — the SQLite database of approval verdicts — and typically sit
         // under a configured base path, so allowlisting alone would leave them reachable.
         // An agent able to read that file could mine approval payloads, and one able to write it
         // could truncate or corrupt the harness's own state; the HMAC seal on every row is what
         // stops it forging a verdict. The tool must not reach it under any configuration.
-        if (_protectedPaths.Any(denied => PathScope.IsSameOrUnderNormalized(canonical, denied)))
+        if (IsProtected(canonical))
         {
             _logger.LogWarning("Blocked access to protected harness state directory: {Path}", canonical);
             return new DirectoryVerdict(false, canonical);
@@ -367,10 +413,54 @@ internal sealed class SandboxedPathGuard
         // look like workspace\notes\..., which satisfy any workspace-rooted allowlist; only the
         // resolved target reveals that they are outside the sandbox. PathScope matches on a
         // directory boundary, so C:\workspace-backup is not mistaken for a child of C:\workspace.
-        return new DirectoryVerdict(
-            _allowedBasePaths.Any(basePath => PathScope.IsSameOrUnderNormalized(canonical, basePath)),
-            canonical);
+        return new DirectoryVerdict(IsInsideBase(canonical), canonical);
     }
+
+    private bool IsProtected(string canonical) =>
+        _protectedPaths.Any(denied => PathScope.IsSameOrUnderNormalized(canonical, denied));
+
+    private bool IsInsideBase(string canonical) =>
+        _allowedBasePaths.Any(basePath => PathScope.IsSameOrUnderNormalized(canonical, basePath));
+
+    /// <summary>
+    /// Whether a refused path belongs to the sandbox but cannot be checked right now. Callers use this
+    /// to decide how serious a refusal is, never to allow access.
+    /// </summary>
+    /// <remarks>
+    /// A path is unavailable when something inside an allowed root cannot be inspected, or when the
+    /// root it was requested under is itself unavailable. Anything known to lead elsewhere is refused
+    /// outright, as is anything protected, so no detail about protected state is logged.
+    /// </remarks>
+    private bool IsUnavailable(Decision decision)
+    {
+        var stoppedAt = decision.Resolution.Location ?? decision.Resolution.Obstacle?.Path;
+        if (stoppedAt is not null && IsProtected(stoppedAt))
+            return false;
+
+        return (decision.Resolution.Obstacle is { } obstacle && IsInsideBase(obstacle.Path))
+            || _canonicalizer.Roots.Any(root => IsRequestedUnder(root, decision.Requested) && IsUnavailable(root));
+    }
+
+    /// <summary>
+    /// Whether a root has no known location, can no longer be inspected, or was unavailable when this
+    /// guard was built and turns out to be somewhere else.
+    /// </summary>
+    private bool IsUnavailable(SandboxRoot root)
+    {
+        if (root.Location is null)
+            return true;
+
+        var now = _canonicalizer.ExamineSetting(root.Setting);
+        return now.Status == SandboxPathStatus.Unreadable
+            || (!root.IsResolved && !PathScope.Comparer.Equals(now.Location, root.Location));
+    }
+
+    // Compares text only, because a root that is unavailable has no real location to compare with.
+    private static bool IsRequestedUnder(SandboxRoot root, string path) =>
+        PathScope.IsSameOrUnderNormalized(ToComparableText(path), ToComparableText(root.Setting));
+
+    private static string ToComparableText(string path) =>
+        PathSyntax.TrimSeparators(path).Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
 
     /// <summary>
     /// Decides about a plain file from its already-resolved parent directory, avoiding a walk of the

@@ -22,6 +22,7 @@ using Application.Common.Factories;
 using Application.Common.Interfaces.Common;
 using Microsoft.Extensions.Caching.Memory;
 using Domain.Common.Config;
+using Domain.Common.Helpers;
 using Domain.Common.Workflow;
 using Infrastructure.AI.Agents;
 using Infrastructure.AI.Audit;
@@ -165,14 +166,15 @@ public static partial class DependencyInjection
         // Resolve relative paths from the exe directory (AppContext.BaseDirectory), not CWD.
         // This ensures appsettings entries like "../../../../../../.." navigate correctly
         // from bin/Debug/net10.0/ up to the repository root regardless of launch CWD.
+        // Done as text only, because nothing has checked yet where these paths lead.
         var exeDir = AppContext.BaseDirectory;
         var resolvedSandboxBasePaths = appConfig.Infrastructure.FileSystem.AllowedBasePaths
-            .Select(p => Path.IsPathRooted(p) ? p : Path.GetFullPath(p, exeDir))
+            .Select(p => Path.IsPathRooted(p) ? p : PathSyntax.GetFullPathWithoutLookup(p, exeDir))
             .Where(p => !string.IsNullOrEmpty(p))
             .Distinct()
             .ToArray();
         var resolvedLogsBasePath = appConfig.Logging.LogsBasePath is { Length: > 0 } lp
-            ? Path.GetFullPath(lp, exeDir)
+            ? PathSyntax.GetFullPathWithoutLookup(lp, exeDir)
             : string.Empty;
         var allowedBasePaths = resolvedSandboxBasePaths
             .Append(resolvedLogsBasePath)
@@ -184,6 +186,10 @@ public static partial class DependencyInjection
         // out-of-box 'workspace' directory instead of failing on a missing folder. Idempotent for
         // pre-existing paths (repo root, logs). A genuinely uncreatable path is a misconfiguration
         // and surfaces loudly at startup rather than being silently masked.
+        //
+        // Every path is checked before anything is created, because creating a directory follows the
+        // links in its path and so could contact a network place nobody listed. A path that cannot be
+        // inspected, or that leads to such a place, is skipped here and logged when the host starts.
         //
         // LogsBasePath is deliberately NOT created via the plain loop below (#672): unlike
         // AllowedBasePaths, which are genuinely agent-directed file-system-tool roots, this is
@@ -204,11 +210,21 @@ public static partial class DependencyInjection
         // loose default and the owner-only call afterward silently doing nothing — no longer applies
         // either order. Kept first anyway: it means the security-sensitive path is never momentarily
         // world-readable even between the two calls, and it's free to keep once #670's fix already exists.
-        if (!string.IsNullOrEmpty(resolvedLogsBasePath))
-            Helpers.OwnerOnlyDirectoryHelper.Create(resolvedLogsBasePath);
+        var rootDirectories = new SandboxRootDirectories(allowedBasePaths);
+        if (!string.IsNullOrEmpty(resolvedLogsBasePath)
+            && rootDirectories.TryLocate(resolvedLogsBasePath, out var logsDirectory))
+        {
+            // Off Windows, the helper refuses a path that ends in a link. It can only do that if it is
+            // given the path as configured, not the place the link leads to.
+            Helpers.OwnerOnlyDirectoryHelper.Create(
+                OperatingSystem.IsWindows() ? logsDirectory : resolvedLogsBasePath);
+        }
 
         foreach (var basePath in resolvedSandboxBasePaths)
-            Directory.CreateDirectory(basePath);
+        {
+            if (rootDirectories.TryLocate(basePath, out var directory))
+                Directory.CreateDirectory(directory);
+        }
 
         RegisterToolServices(services, appConfig, allowedBasePaths);
 

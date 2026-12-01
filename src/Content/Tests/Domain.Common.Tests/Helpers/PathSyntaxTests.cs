@@ -67,6 +67,37 @@ public sealed class PathSyntaxTests
         act.Should().Throw<ArgumentException>("swapping it back would change the name");
     }
 
+    [Theory]
+    [InlineData(@"PROGRA~1\.\x\..\y~", @"C:\", @"C:\PROGRA~1\y~")]
+    [InlineData("y", @"C:\PROGRA~1", @"C:\PROGRA~1\y")]
+    [InlineData(@"\PROGRA~1", @"C:\base", @"C:\PROGRA~1")]
+    [InlineData("C:PROGRA~1", @"C:\", @"C:\PROGRA~1")]
+    [InlineData(@"..\x", @"C:\base\y", @"C:\base\x")]
+    public void GetFullPathWithoutLookup_WithBasePath_ExpandsNoShortName(
+        string path, string basePath, string expected)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        PathSyntax.GetFullPathWithoutLookup(path, basePath).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GetFullPathWithoutLookup_WithBasePathAndReservedCharacter_IsRejected(bool inBasePath)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var reserved = "a" + (char)0xE07E;
+        var act = () => inBasePath
+            ? PathSyntax.GetFullPathWithoutLookup("x~", @"C:\" + reserved)
+            : PathSyntax.GetFullPathWithoutLookup(reserved, @"C:\x~");
+
+        act.Should().Throw<ArgumentException>("swapping it back would change the name");
+    }
+
     [Fact]
     public void TrimSeparatorsAndRestoreRoot_DriveRoot_NeverBecomesTheCurrentDirectory()
     {

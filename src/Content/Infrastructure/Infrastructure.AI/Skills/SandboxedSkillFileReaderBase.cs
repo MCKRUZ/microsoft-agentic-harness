@@ -66,10 +66,13 @@ public abstract class SandboxedSkillFileReaderBase : ISkillFileReader
             // junction planted in a skill root enumerates with a legitimate-looking literal path,
             // and a caller that recursed into it would be walking wherever it points. Logged rather
             // than silently dropped, so "why didn't this sibling skill load" is diagnosable.
-            if (guard.IsPathAllowed(subdirectory))
-                results.Add(subdirectory);
-            else
+            //
+            // One that cannot be checked right now is kept. Dropping it would make its skills look
+            // deleted, and every later question about it fails anyway.
+            if (guard.CheckEntry(subdirectory) is SandboxAccess.Refused)
                 LogSkippedSubdirectory(subdirectory);
+            else
+                results.Add(subdirectory);
         }
 
         return results;
@@ -88,20 +91,31 @@ public abstract class SandboxedSkillFileReaderBase : ISkillFileReader
 
     /// <summary>
     /// Validates a path against the current sandbox, reporting a refusal as
-    /// <see cref="SkillPathRefusedException"/>.
+    /// <see cref="SkillPathRefusedException"/>, and a path that cannot be checked right now as
+    /// <see cref="SkillPathUnavailableException"/>.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The translation is the point. Callers must be able to tell "the sandbox said no" — which is
     /// fatal, because absorbing it into an empty result would boot an agent silently missing its
     /// skills — apart from an ordinary file-permission denial on a directory that is legitimately
     /// inside the sandbox, which is not. Both arrive as <see cref="UnauthorizedAccessException"/>,
     /// so only the one raised here can be distinguished by type.
+    /// </para>
+    /// <para>
+    /// A path that cannot be checked is not a refusal. It is an availability problem with one piece
+    /// of content, so treating it as fatal would let one offline drive stop every skill from loading.
+    /// </para>
     /// </remarks>
     private string Resolve(string path)
     {
         try
         {
             return CurrentGuard().ResolveAndValidate(path);
+        }
+        catch (SandboxPathUnavailableException ex)
+        {
+            throw new SkillPathUnavailableException($"This skill content cannot be checked right now: {path}", ex);
         }
         catch (UnauthorizedAccessException ex) when (ex is not SkillPathRefusedException)
         {

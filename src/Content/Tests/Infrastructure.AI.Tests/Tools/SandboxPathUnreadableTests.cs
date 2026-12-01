@@ -250,6 +250,21 @@ public sealed class SandboxPathUnreadableTests
         probe.Asked.Should().NotContain(asked => asked.Contains("deep"));
     }
 
+    [SkippableFact]
+    public void ResolveAndValidate_UnreadableEntry_GivesTheSameMessageAsAPathOutsideTheRoots()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "The stand-in uses Windows paths.");
+        var probe = new RecordingProbe();
+        probe.Unreadable.Add(@"C:\ws\out");
+        var guard = new SandboxedPathGuard(NullLogger.Instance, [@"C:\ws"], probe: probe);
+
+        var unreadable = Record.Exception(() => guard.ResolveAndValidate(@"C:\ws\out\deep"));
+        var outside = Record.Exception(() => guard.ResolveAndValidate(@"C:\elsewhere"));
+
+        unreadable.Should().BeAssignableTo<UnauthorizedAccessException>()
+            .Which.Message.Should().Be(outside?.Message, "the message must not reveal what exists");
+    }
+
     private static bool IsResolved(string use, string path, RecordingProbe probe)
     {
         switch (use)

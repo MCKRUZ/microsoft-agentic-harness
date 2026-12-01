@@ -1,3 +1,4 @@
+using Application.AI.Common.Exceptions;
 using Application.AI.Common.Interfaces.Skills;
 using Domain.Common.Config.AI;
 using Microsoft.Extensions.Logging;
@@ -42,10 +43,29 @@ internal static class SkillSearchPathResolver
     /// <param name="logger">Logger for path-resolution diagnostics.</param>
     /// <returns>The absolute, existing directories to scan. Empty when none are configured or none exist.</returns>
     public static IReadOnlyList<string> Resolve(
-        SkillsConfig? skillsConfig, ISkillFileReader fileReader, ILogger logger)
+        SkillsConfig? skillsConfig, ISkillFileReader fileReader, ILogger logger) =>
+        Resolve(skillsConfig, fileReader, logger, out _);
+
+    /// <summary>
+    /// Does the same as the other overload, and also reports whether a root was left out because it
+    /// cannot be checked right now.
+    /// </summary>
+    /// <remarks>
+    /// The root stays out of the result because callers open what they are given, and a watcher would
+    /// contact wherever an unchecked path leads. A caller that keeps track of skills needs the flag,
+    /// because nothing under that root has been shown to be deleted.
+    /// </remarks>
+    /// <param name="skillsConfig">As for the other overload.</param>
+    /// <param name="fileReader">As for the other overload.</param>
+    /// <param name="logger">As for the other overload.</param>
+    /// <param name="hadUnavailableRoots">Whether any root was left out for that reason.</param>
+    /// <returns>As for the other overload.</returns>
+    public static IReadOnlyList<string> Resolve(
+        SkillsConfig? skillsConfig, ISkillFileReader fileReader, ILogger logger, out bool hadUnavailableRoots)
     {
         ArgumentNullException.ThrowIfNull(fileReader);
 
+        hadUnavailableRoots = false;
         var paths = skillsConfig?.AllPaths.ToList() ?? [];
         if (paths.Count == 0)
         {
@@ -85,6 +105,14 @@ internal static class SkillSearchPathResolver
                 logger.LogError(ex,
                     "Skill root {Path} contains characters the skill sandbox rejects, so no skills are loaded from it",
                     abs);
+                continue;
+            }
+            catch (SkillPathUnavailableException ex)
+            {
+                logger.LogError(ex,
+                    "Skill root {Path} cannot be checked right now, so its skills cannot be loaded or refreshed",
+                    abs);
+                hadUnavailableRoots = true;
                 continue;
             }
 

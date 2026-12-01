@@ -69,7 +69,8 @@ public static class PathSyntax
     /// </summary>
     /// <param name="path">The path to make absolute.</param>
     /// <exception cref="ArgumentException">
-    /// The path is not valid, or contains the private-use character this method reserves.
+    /// The path is not valid, or contains both <c>~</c> and the private-use character this method
+    /// reserves.
     /// </exception>
     public static string GetFullPathWithoutLookup(string path)
     {
@@ -78,20 +79,39 @@ public static class PathSyntax
         if (!OperatingSystem.IsWindows() || !path.Contains('~'))
             return Path.GetFullPath(path);
 
-        if (path.Contains(TildeStandIn))
-            throw new ArgumentException("Path contains an unsupported character.", nameof(path));
-
-        return Path.GetFullPath(path.Replace('~', TildeStandIn)).Replace(TildeStandIn, '~');
+        return Path.GetFullPath(HideTildes(path)).Replace(TildeStandIn, '~');
     }
 
     /// <summary>
-    /// True when any name in an absolute Windows path ends in a space or a dot, or contains a colon.
+    /// Returns the same result as <see cref="Path.GetFullPath(string, string)"/> except that Windows
+    /// short names are left as written, as for <see cref="GetFullPathWithoutLookup(string)"/>.
+    /// </summary>
+    /// <param name="path">The path to make absolute.</param>
+    /// <param name="basePath">The absolute directory a relative <paramref name="path"/> starts from.</param>
+    /// <exception cref="ArgumentException">
+    /// Either path is not valid, <paramref name="basePath"/> is not absolute, or one path contains
+    /// <c>~</c> and either contains the private-use character this method reserves.
+    /// </exception>
+    public static string GetFullPathWithoutLookup(string path, string basePath)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(basePath);
+
+        if (!OperatingSystem.IsWindows() || !(path.Contains('~') || basePath.Contains('~')))
+            return Path.GetFullPath(path, basePath);
+
+        return Path.GetFullPath(HideTildes(path), HideTildes(basePath)).Replace(TildeStandIn, '~');
+    }
+
+    /// <summary>
+    /// True when any name in a Windows path ends in a space or a dot, or contains a colon.
     /// Windows drops a trailing space or dot in some positions and keeps it in others, so the same
     /// text can name two entries. A colon does the reverse and gives one entry a second name:
     /// <c>folder::$INDEX_ALLOCATION</c> is <c>folder</c>.
     /// </summary>
     /// <param name="fullPath">
-    /// A path already made absolute once, for example by <see cref="GetFullPathWithoutLookup"/>.
+    /// A single name, or a path already made absolute once, for example by
+    /// <see cref="GetFullPathWithoutLookup(string)"/>.
     /// </param>
     public static bool HasAmbiguousName(string fullPath)
     {
@@ -176,6 +196,11 @@ public static class PathSyntax
             ? trimmedPath + Path.DirectorySeparatorChar
             : trimmedPath;
     }
+
+    private static string HideTildes(string path) =>
+        path.Contains(TildeStandIn)
+            ? throw new ArgumentException("Path contains an unsupported character.", nameof(path))
+            : path.Replace('~', TildeStandIn);
 
     private static bool StartsWithDrive(string path) =>
         path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':';

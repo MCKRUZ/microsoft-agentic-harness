@@ -327,8 +327,8 @@ public sealed class SkillMetadataRegistry : ISkillMetadataRegistry, ISkillRegist
 
     /// <summary>
     /// Scans every configured, existing skill path and returns the discovered skills alongside
-    /// whether any directory along the way failed to enumerate. That second flag exists solely so
-    /// <see cref="RebuildAndReconcile"/> can tell "this skill is genuinely gone" apart from "we
+    /// whether anything along the way failed to enumerate or could not be checked. That second flag
+    /// exists solely so <see cref="RebuildAndReconcile"/> can tell "this skill is genuinely gone" apart from "we
     /// failed to see it this pass" (issue #709) — a distinction the result dictionary alone cannot
     /// make.
     /// </summary>
@@ -337,11 +337,11 @@ public sealed class SkillMetadataRegistry : ISkillMetadataRegistry, ISkillRegist
         GuardPluginRegistryPresent();
 
         var skillsConfig = _appConfig.CurrentValue.AI?.Skills;
-        var resolvedPaths = SkillSearchPathResolver.Resolve(skillsConfig, _fileReader, _logger);
+        var resolvedPaths = SkillSearchPathResolver.Resolve(
+            skillsConfig, _fileReader, _logger, out var hadEnumerationErrors);
         _searchedPaths = resolvedPaths;
 
         var result = new Dictionary<string, SkillDefinition>(StringComparer.OrdinalIgnoreCase);
-        var hadEnumerationErrors = false;
 
         if (resolvedPaths.Count > 0)
         {
@@ -427,12 +427,12 @@ public sealed class SkillMetadataRegistry : ISkillMetadataRegistry, ISkillRegist
 
         var skillFile = Path.Combine(directory, "SKILL.md");
 
-        if (!TryProbeSkillFile(skillFile, directory, out var hasSkillFile))
+        if (!TryProbeSkillFile(skillFile, directory, out var hasSkillFile, ref hadEnumerationErrors))
             return;
 
         if (hasSkillFile)
         {
-            TryAddSkill(skillFile, directory, pluginPaths, result);
+            TryAddSkill(skillFile, directory, pluginPaths, result, ref hadEnumerationErrors);
 
             // A directory with SKILL.md is a skill — don't recurse into it
             return;
@@ -460,9 +460,10 @@ public sealed class SkillMetadataRegistry : ISkillMetadataRegistry, ISkillRegist
     /// <summary>
     /// Probes <paramref name="directory"/> for its <c>SKILL.md</c>. Returns <see langword="false"/> when the
     /// sandbox's input validation rejects the path (traversal sequences or shell metacharacters such as
-    /// <c>"R;D"</c> or <c>"v1..2"</c>), meaning: skip this one folder (#831).
+    /// <c>"R;D"</c> or <c>"v1..2"</c>) or cannot check it right now, meaning: skip this one folder (#831).
     /// </summary>
     /// <remarks>
+    /// <para>
     /// A rejected folder is deliberately NOT an enumeration error. The rejection is deterministic, so
     /// flagging it would mark every later scan unreliable and stop deletions elsewhere from ever being
     /// reconciled, and letting it escape would abandon the parent's remaining subfolders. A
@@ -470,8 +471,14 @@ public sealed class SkillMetadataRegistry : ISkillMetadataRegistry, ISkillRegist
     /// fail-loud refusal policy (the agent registry contains refusals per agent instead). A configured
     /// root rejected this way never reaches here: <see cref="SkillSearchPathResolver"/> drops it, with an
     /// error, before the walk starts.
+    /// </para>
+    /// <para>
+    /// A folder that cannot be checked right now IS an enumeration error. It may become available again,
+    /// so its skills have not been shown to be deleted.
+    /// </para>
     /// </remarks>
-    private bool TryProbeSkillFile(string skillFile, string directory, out bool exists)
+    private bool TryProbeSkillFile(
+        string skillFile, string directory, out bool exists, ref bool hadEnumerationErrors)
     {
         try
         {
@@ -484,13 +491,21 @@ public sealed class SkillMetadataRegistry : ISkillMetadataRegistry, ISkillRegist
             exists = false;
             return false;
         }
+        catch (SkillPathUnavailableException ex)
+        {
+            _logger.LogError(ex, "Skipping skill directory that cannot be checked right now: {Path}", directory);
+            hadEnumerationErrors = true;
+            exists = false;
+            return false;
+        }
     }
 
     private void TryAddSkill(
         string skillFile,
         string directory,
         IReadOnlyList<(string Path, string PluginName)> pluginPaths,
-        Dictionary<string, SkillDefinition> result)
+        Dictionary<string, SkillDefinition> result,
+        ref bool hadEnumerationErrors)
     {
         try
         {
@@ -517,6 +532,12 @@ public sealed class SkillMetadataRegistry : ISkillMetadataRegistry, ISkillRegist
             _logger.LogDebug(
                 "Discovered skill: {SkillId} from {Path} (source: {Source})",
                 definition.Id, directory, pluginSource ?? "built-in");
+        }
+        catch (SkillPathUnavailableException ex)
+        {
+            // It became unavailable after the probe, so it gets the same treatment as in the probe.
+            _logger.LogError(ex, "Skipping skill that cannot be checked right now: {Path}", skillFile);
+            hadEnumerationErrors = true;
         }
         catch (Exception ex) when (ex is not SkillPathRefusedException)
         {
