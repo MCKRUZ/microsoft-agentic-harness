@@ -187,7 +187,7 @@ public sealed class SkillMetadataRegistry : ISkillMetadataRegistry, ISkillRegist
 
     /// <summary>
     /// Returns the current cache, rebuilding it if it has never been loaded or has been marked stale
-    /// by <see cref="Invalidate"/>. A single local snapshot is captured and returned — every caller
+    /// by <see cref="Invalidate"/> or a failed rebuild. A single local snapshot is captured and returned — every caller
     /// reads through that one reference rather than touching the <c>_snapshot</c> field a second time,
     /// so a concurrent invalidation landing between two field reads can never null-reference a
     /// reader. The returned dictionary is never mutated after <see cref="RebuildAndReconcile"/> builds
@@ -215,8 +215,8 @@ public sealed class SkillMetadataRegistry : ISkillMetadataRegistry, ISkillRegist
                 // A rebuild failure must not strand a previously-successful load (mirrors the fix
                 // already shipped for AgentMetadataRegistry on #705): once a set has loaded it
                 // must not become permanently unreachable just because ONE later rebuild attempt
-                // failed. Serve the last known set instead; _stale stays true so the next
-                // Invalidate/Refresh still retries.
+                // failed. Serve the last known set instead; _stale stays true so the next read or
+                // Refresh still retries.
                 //
                 // SkillPathRefusedException is deliberately EXCLUDED from this tolerance — a
                 // departure from copying AgentMetadataRegistry's catch verbatim, since AgentDiscovery

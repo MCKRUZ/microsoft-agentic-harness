@@ -9,6 +9,7 @@ using Infrastructure.AI.Skills;
 using Infrastructure.AI.Tests.A2A;
 using Infrastructure.AI.Tests.Tools;
 using Infrastructure.AI.Tools;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -102,8 +103,10 @@ public abstract class SandboxedContentTestBase : IDisposable
     }
 
     private protected AgentMetadataRegistry AgentRegistry(
-        IOptionsMonitor<AppConfig> settings, ISkillFileReader reader) =>
-        new(NullLogger<AgentMetadataRegistry>.Instance,
+        IOptionsMonitor<AppConfig> settings,
+        ISkillFileReader reader,
+        ILogger<AgentMetadataRegistry>? logger = null) =>
+        new(logger ?? NullLogger<AgentMetadataRegistry>.Instance,
             settings,
             new AgentMetadataParser(
                 NullLogger<AgentMetadataParser>.Instance,

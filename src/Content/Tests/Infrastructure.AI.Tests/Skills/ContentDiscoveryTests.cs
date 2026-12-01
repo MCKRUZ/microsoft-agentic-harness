@@ -228,6 +228,8 @@ public sealed class ContentDiscoveryTests : ContentDiscoveryTestBase
             Probe.Links[place] = InTestFolder("outside");
         else if (name.EndsWith("IsAnUnsupportedLink"))
             Probe.UnsupportedLinks.Add(place);
+        else if (!name.EndsWith("Deleted"))
+            throw new ArgumentOutOfRangeException(nameof(change), change, null);
         else if (File.Exists(place))
             File.Delete(place);
         else

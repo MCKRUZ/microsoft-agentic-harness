@@ -3,6 +3,7 @@ using Application.AI.Common.Interfaces.Plugins;
 using Domain.Common.Config.AI;
 using Infrastructure.AI.Agents;
 using Infrastructure.AI.Skills;
+using Tests.Common;
 
 namespace Infrastructure.AI.Tests.Skills;
 
@@ -26,6 +27,8 @@ public abstract class ContentDiscoveryTestBase : SandboxedContentTestBase
     private protected bool IsAgents { get; set; }
 
     private protected AIConfig Settings { get; } = new();
+
+    private protected CapturingLogger<AgentMetadataRegistry> AgentLog { get; } = new();
 
     private protected SkillMetadataRegistry Skills =>
         _skills ?? throw new InvalidOperationException("The test started the agent registry.");
@@ -55,7 +58,7 @@ public abstract class ContentDiscoveryTestBase : SandboxedContentTestBase
         var reader = Reader(roots);
         ChangeSettings(roots);
         if (IsAgents)
-            _agents = AgentRegistry(Monitor(Settings), reader);
+            _agents = AgentRegistry(Monitor(Settings), reader, AgentLog);
         else
             _skills = SkillRegistry(Monitor(Settings), reader, plugins);
 

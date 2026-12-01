@@ -108,8 +108,8 @@ public sealed class FileSystemDiscoveryOverlapStartupValidator : IHostedService
     {
         // Tolerance differs by side. A content root that is not a usable path is logged, as the registries
         // skip it. An allowed base path that is not usable is a refusal, because it can never be checked.
-        var bases = ResolveAll(_allowedBasePaths, "allowed base path", skipUnusable: false);
-        var roots = ResolveAll(_rootPaths(), "skill/agent root", skipUnusable: true);
+        var bases = ResolveAll(_allowedBasePaths, "allowed base path", tolerateUnusable: false);
+        var roots = ResolveAll(_rootPaths(), "skill/agent root", tolerateUnusable: true);
 
         var overlaps = (from allowed in bases
                         from root in roots
@@ -142,7 +142,7 @@ public sealed class FileSystemDiscoveryOverlapStartupValidator : IHostedService
     /// Resolves each configured path to the directory it really names. See the class remarks for what
     /// happens to one that cannot be resolved.
     /// </summary>
-    private List<string> ResolveAll(IEnumerable<string> paths, string kind, bool skipUnusable)
+    private List<string> ResolveAll(IEnumerable<string> paths, string kind, bool tolerateUnusable)
     {
         var settings = new List<string>();
         foreach (var path in paths.Where(path => !string.IsNullOrWhiteSpace(path)))
@@ -153,14 +153,14 @@ public sealed class FileSystemDiscoveryOverlapStartupValidator : IHostedService
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
             {
-                HandleUnusable(path, kind, skipUnusable, ex);
+                HandleUnusable(path, kind, tolerateUnusable, ex);
             }
         }
 
         // One canonicalizer for each side: naming a place on one side must not let the other contact it.
         var roots = new SandboxPathCanonicalizer(settings, _probe).Roots;
         foreach (var root in roots)
-            ReportProblem(root, kind, skipUnusable);
+            ReportProblem(root, kind, tolerateUnusable);
 
         // The sandbox allows part of a root exactly when it has a location, so each of those is compared.
         return [.. roots
@@ -169,7 +169,7 @@ public sealed class FileSystemDiscoveryOverlapStartupValidator : IHostedService
             .Distinct(PathScope.Comparer)];
     }
 
-    private void ReportProblem(SandboxRoot root, string kind, bool skipUnusable)
+    private void ReportProblem(SandboxRoot root, string kind, bool tolerateUnusable)
     {
         switch (root.Status)
         {
@@ -190,7 +190,7 @@ public sealed class FileSystemDiscoveryOverlapStartupValidator : IHostedService
                 break;
 
             case SandboxPathStatus.Unusable:
-                HandleUnusable(root.Setting, kind, skipUnusable);
+                HandleUnusable(root.Setting, kind, tolerateUnusable);
                 break;
 
             case SandboxPathStatus.TooManyLinks:
@@ -208,9 +208,9 @@ public sealed class FileSystemDiscoveryOverlapStartupValidator : IHostedService
         }
     }
 
-    private void HandleUnusable(string path, string kind, bool skip, Exception? error = null)
+    private void HandleUnusable(string path, string kind, bool tolerateUnusable, Exception? error = null)
     {
-        if (!skip)
+        if (!tolerateUnusable)
         {
             throw new InvalidOperationException(
                 $"The {kind} '{path}' is not a usable path, so it cannot be shown not to overlap the " +

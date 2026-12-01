@@ -156,7 +156,7 @@ public sealed class AgentMetadataRegistry : IAgentMetadataRegistry, IAgentRegist
 
     /// <summary>
     /// Returns the current cache, rebuilding it if it has never been loaded or has been marked stale by
-    /// <see cref="Invalidate"/>. A single local snapshot is captured and returned — every caller reads
+    /// <see cref="Invalidate"/> or a failed rebuild. A single local snapshot is captured and returned — every caller reads
     /// through that one reference rather than touching the <c>_snapshot</c> field a second time, so a
     /// concurrent invalidation landing between two field reads can never null-reference a reader. The
     /// returned dictionary is never mutated after <see cref="RebuildAndReconcile"/> builds it — only
@@ -186,7 +186,7 @@ public sealed class AgentMetadataRegistry : IAgentMetadataRegistry, IAgentRegist
                 // registry. Now, ANY exception here would otherwise leave _stale permanently true —
                 // every subsequent call re-enters this branch, retries, fails, and re-throws, forever
                 // discarding perfectly good data still sitting in _snapshot. Serve the last known set
-                // instead; _stale stays true so the next Invalidate/Refresh still retries.
+                // instead; _stale stays true so the next read or Refresh still retries.
                 _logger.LogError(ex,
                     "Agent registry rebuild failed — continuing to serve the last known agent set");
                 return _snapshot.Agents;

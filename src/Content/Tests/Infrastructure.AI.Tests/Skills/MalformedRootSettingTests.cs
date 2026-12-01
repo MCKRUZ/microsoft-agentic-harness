@@ -64,13 +64,16 @@ public sealed class MalformedRootSettingTests : SandboxedContentTestBase
     public async Task AgentWatcher_SettingIsMalformed_WatchesNothing()
     {
         _config.Agents = AgentSettings(watch: true);
+        using (var control = AgentWatcher())
+        {
+            await control.StartAsync(CancellationToken.None);
+            SpinWait.SpinUntil(() => control.WatchedPaths.Count > 0, TimeSpan.FromSeconds(10))
+                .Should().BeTrue("control: without the malformed setting, the roots are watched");
+            await control.StopAsync(CancellationToken.None);
+        }
+
         _config.Agents.AdditionalPaths = [Second, Malformed];
-        using var watcher = new AgentManifestWatcherService(
-            Settings,
-            Mock.Of<IAgentRegistryRefresher>(),
-            Reader(),
-            new FakeTimeProvider(),
-            NullLogger<AgentManifestWatcherService>.Instance);
+        using var watcher = AgentWatcher();
 
         await watcher.StartAsync(CancellationToken.None);
         await Task.Delay(500);
@@ -78,6 +81,13 @@ public sealed class MalformedRootSettingTests : SandboxedContentTestBase
         watcher.WatchedPaths.Should().BeEmpty();
         await watcher.StopAsync(CancellationToken.None);
     }
+
+    private AgentManifestWatcherService AgentWatcher() =>
+        new(Settings,
+            Mock.Of<IAgentRegistryRefresher>(),
+            Reader(),
+            new FakeTimeProvider(),
+            NullLogger<AgentManifestWatcherService>.Instance);
 
     [Fact]
     public void DiscoveryRoots_SettingIsMalformed_CannotBeComparedWithTheStagingRoot()

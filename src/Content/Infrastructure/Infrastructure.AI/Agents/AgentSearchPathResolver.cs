@@ -7,8 +7,8 @@ using Microsoft.Extensions.Logging;
 namespace Infrastructure.AI.Agents;
 
 /// <summary>
-/// Resolves <see cref="AgentsConfig.AllPaths"/> into the absolute, existing directories agent
-/// discovery should actually scan.
+/// Resolves <see cref="AgentsConfig.AllPaths"/> into absolute directories, and says which of them agent
+/// discovery may scan.
 /// </summary>
 /// <remarks>
 /// Extracted from <c>AgentMetadataRegistry.Discover</c> (issue #705) so

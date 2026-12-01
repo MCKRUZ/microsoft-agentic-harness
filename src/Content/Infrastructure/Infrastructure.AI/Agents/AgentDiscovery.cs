@@ -43,7 +43,10 @@ internal sealed class AgentDiscovery : ContentDiscovery<DiscoveredAgent>
     {
         var definition = _parser.ParseFromFile(manifest, directory);
         if (string.IsNullOrWhiteSpace(definition.Id))
+        {
+            Logger.LogWarning("Skipping an agent whose id is blank: {Path}", manifest);
             return null;
+        }
 
         var ownSkills = Path.Combine(directory, OwnSkillsFolder);
         var (skills, hadScanErrors) = NestedSkillScanner.Scan(ownSkills, _skillParser, Reader, Logger);

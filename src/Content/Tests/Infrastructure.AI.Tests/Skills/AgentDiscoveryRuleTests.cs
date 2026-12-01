@@ -1,4 +1,5 @@
 using FluentAssertions;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace Infrastructure.AI.Tests.Skills;
@@ -68,13 +69,15 @@ public sealed class AgentDiscoveryRuleTests : ContentDiscoveryTestBase
     }
 
     [Fact]
-    public void Load_AgentIdIsOnlySpaces_SkipsOnlyThatAgent()
+    public void Load_AgentIdIsOnlySpaces_SkipsOnlyThatAgentWithAWarning()
     {
         Write(Second, "blank", "AGENT.md", id: "'  '");
         WriteItem(Second, "other");
         Start(Second);
 
         Load().Should().Be("other");
+        AgentLog.Logged(LogLevel.Warning, Path.Combine(Second, "blank", "AGENT.md")).Should().BeTrue(
+            "an operator must be able to see why the agent is missing");
     }
 
     [Fact]
