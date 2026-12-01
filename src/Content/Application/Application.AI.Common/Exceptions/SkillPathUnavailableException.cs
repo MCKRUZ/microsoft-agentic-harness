@@ -25,8 +25,8 @@ public sealed class SkillPathUnavailableException : IOException
     /// Initializes a new instance of the <see cref="SkillPathUnavailableException"/> class.
     /// </summary>
     /// <param name="message">A description of which content could not be checked.</param>
-    /// <param name="innerException">The refusal raised by the underlying sandbox.</param>
-    public SkillPathUnavailableException(string message, Exception innerException)
+    /// <param name="innerException">The refusal raised by the underlying sandbox, if there was one.</param>
+    public SkillPathUnavailableException(string message, Exception? innerException = null)
         : base(message, innerException)
     {
     }

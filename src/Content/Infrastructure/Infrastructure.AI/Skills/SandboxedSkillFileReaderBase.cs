@@ -45,10 +45,10 @@ public abstract class SandboxedSkillFileReaderBase : ISkillFileReader
     }
 
     /// <inheritdoc />
-    public bool FileExists(string path) => File.Exists(Resolve(path));
+    public bool FileExists(string path) => Exists(path, File.Exists);
 
     /// <inheritdoc />
-    public bool DirectoryExists(string path) => Directory.Exists(Resolve(path));
+    public bool DirectoryExists(string path) => Exists(path, Directory.Exists);
 
     /// <inheritdoc />
     public IReadOnlyList<string> EnumerateDirectories(string path)
@@ -57,7 +57,10 @@ public abstract class SandboxedSkillFileReaderBase : ISkillFileReader
         var fullPath = Resolve(path);
 
         if (!Directory.Exists(fullPath))
+        {
+            ThrowIfDriveIsMissing(path, fullPath);
             throw new DirectoryNotFoundException($"Directory not found: {path}");
+        }
 
         var results = new List<string>();
         foreach (var subdirectory in Directory.EnumerateDirectories(fullPath))
@@ -123,6 +126,26 @@ public abstract class SandboxedSkillFileReaderBase : ISkillFileReader
         }
     }
 
+    private bool Exists(string path, Func<string, bool> isThere)
+    {
+        var fullPath = Resolve(path);
+        if (isThere(fullPath))
+            return true;
+
+        ThrowIfDriveIsMissing(path, fullPath);
+        return false;
+    }
+
+    /// <summary>
+    /// Call before reporting anything as not found. Without its drive, all content looks like that,
+    /// and a caller would take it as deleted.
+    /// </summary>
+    private void ThrowIfDriveIsMissing(string path, string fullPath)
+    {
+        if (!CurrentGuard().IsDrivePresent(fullPath))
+            throw new SkillPathUnavailableException($"The drive holding this skill content is not available: {path}");
+    }
+
     /// <summary>
     /// Validates a path for reading and enforces the size limit before any content is loaded.
     /// </summary>
@@ -132,7 +155,10 @@ public abstract class SandboxedSkillFileReaderBase : ISkillFileReader
 
         var fileInfo = new FileInfo(fullPath);
         if (!fileInfo.Exists)
+        {
+            ThrowIfDriveIsMissing(path, fullPath);
             throw new FileNotFoundException($"Skill file not found: {path}");
+        }
 
         if (fileInfo.Length > MaxFileSizeBytes)
             throw new IOException($"Skill file exceeds size limit ({MaxFileSizeBytes / 1024 / 1024} MB).");

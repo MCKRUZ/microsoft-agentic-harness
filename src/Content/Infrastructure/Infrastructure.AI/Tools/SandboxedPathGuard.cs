@@ -302,6 +302,37 @@ internal sealed class SandboxedPathGuard
     }
 
     /// <summary>
+    /// Returns whether the drive holding a path is there. When it is not, Windows reports everything
+    /// on it as not found, which does not mean that anything was deleted.
+    /// </summary>
+    /// <remarks>
+    /// A drive may be asked about whenever a path on it may. A network share may not, because an
+    /// operator may have named only part of it. It needs no such question, because an offline one is
+    /// reported as an error.
+    /// </remarks>
+    /// <param name="checkedPath">A path returned by <see cref="ResolveAndValidate"/>.</param>
+    public bool IsDrivePresent(string checkedPath)
+    {
+        if (PathSyntax.IsNetwork(checkedPath))
+            return true;
+
+        try
+        {
+            _probe.GetAttributes(Path.GetPathRoot(checkedPath)!);
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Only a drive that is there can refuse to be read.
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// The sandbox decision for one path, and the location that decision was made about.
     /// </summary>
     /// <remarks>

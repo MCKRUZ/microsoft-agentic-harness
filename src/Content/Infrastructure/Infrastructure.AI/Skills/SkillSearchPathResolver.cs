@@ -17,13 +17,10 @@ namespace Infrastructure.AI.Skills;
 /// silently drifting apart.
 /// <para>
 /// <b>Deliberately routes existence checks through <see cref="ISkillFileReader"/>, not raw
-/// <see cref="Directory.Exists(string)"/>.</b> This is NOT the same shape as
-/// <c>AgentSearchPathResolver</c>, which uses raw <c>Directory.Exists</c> on purpose (issue #710;
-/// the reason is recorded there, and the agent-side walk that does need sandboxing is #822). Skill
-/// discovery has always been sandboxed (issue #247): every
-/// filesystem check confines the walk to the configured skill roots so it cannot be led outside
-/// them. Downgrading this resolver to raw <c>Directory.Exists</c> to look more like the agent
-/// side would regress that containment — do not do it.
+/// <see cref="Directory.Exists(string)"/>.</b> Skill discovery has always been sandboxed (issue
+/// #247): every filesystem check confines the walk to the configured skill roots so it cannot be
+/// led outside them. <c>AgentSearchPathResolver</c> asks the same way, but contains a root the
+/// sandbox refuses. Here, a refusal propagates and stops discovery.
 /// </para>
 /// </remarks>
 internal static class SkillSearchPathResolver

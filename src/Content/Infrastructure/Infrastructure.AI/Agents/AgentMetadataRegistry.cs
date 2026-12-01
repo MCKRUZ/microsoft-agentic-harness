@@ -3,6 +3,7 @@ using Application.AI.Common.Interfaces;
 using Application.AI.Common.Interfaces.Skills;
 using Domain.AI.Agents;
 using Domain.Common.Config;
+using Domain.Common.Helpers;
 using Infrastructure.AI.Skills;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -49,6 +50,10 @@ public sealed class AgentMetadataRegistry : IAgentMetadataRegistry, IAgentRegist
     private Dictionary<string, AgentDefinition>? _cache;
     private volatile bool _stale;
     private IReadOnlyList<string> _searchedPaths = [];
+
+    // The configured root each agent was found under. Its directory may not be under that root, because
+    // a root that is a link is walked where it leads.
+    private Dictionary<string, string> _rootsByAgentId = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _lock = new();
 
     /// <summary>Initialises the registry with its dependencies.</summary>
@@ -202,6 +207,7 @@ public sealed class AgentMetadataRegistry : IAgentMetadataRegistry, IAgentRegist
     {
         var previous = _cache ?? new Dictionary<string, AgentDefinition>(StringComparer.OrdinalIgnoreCase);
         var previousSearchedPaths = _searchedPaths;
+        var previousRoots = _rootsByAgentId;
         var (next, hadEnumerationErrors, refusedDirectories) = Discover();
 
         var added = new List<string>();
@@ -219,7 +225,7 @@ public sealed class AgentMetadataRegistry : IAgentMetadataRegistry, IAgentRegist
         // Two independent ways this scan can be too unreliable to trust for deciding what's GONE:
         //
         // (1) A directory this pass failed to ENUMERATE (permission hiccup, network share stutter, a
-        //     mid-rename) — hadEnumerationErrors.
+        //     mid-rename), or a root or folder that cannot be checked right now — hadEnumerationErrors.
         // (2) A root that resolved and was searched LAST time no longer resolves at all this time
         //     (CI correctness-review finding: a transiently-unreachable network mount, or a
         //     config/disk-readiness race, makes AgentSearchPathResolver.Resolve return fewer paths —
@@ -242,11 +248,12 @@ public sealed class AgentMetadataRegistry : IAgentMetadataRegistry, IAgentRegist
             p => !_searchedPaths.Contains(p, StringComparer.OrdinalIgnoreCase));
         var scanIsUnreliable = hadEnumerationErrors || rootsVanished;
 
-        // Carry forward only what is merely unseen. An agent whose directory the sandbox refuses THIS pass is
-        // gone for a known reason; keeping its old definition because an unrelated directory failed to
-        // enumerate would leave a path that now escapes the sandbox live.
+        // Carry forward only what is merely unseen. An agent whose root or directory the sandbox refuses THIS
+        // pass is gone for a known reason; keeping its old definition because an unrelated directory failed
+        // to enumerate would leave a path that now escapes the sandbox live.
         var carried = scanIsUnreliable
-            ? removed.Where(id => !refusedDirectories.Contains(previous[id].BaseDirectory)).ToList()
+            ? removed.Where(id => !IsInAny(refusedDirectories, previousRoots[id])
+                                  && !IsInAny(refusedDirectories, previous[id].BaseDirectory)).ToList()
             : [];
 
         if (carried.Count > 0)
@@ -260,7 +267,10 @@ public sealed class AgentMetadataRegistry : IAgentMetadataRegistry, IAgentRegist
                 carried.Count);
 
             foreach (var id in carried)
+            {
                 next[id] = previous[id];
+                _rootsByAgentId[id] = previousRoots[id];
+            }
         }
 
         removed = [.. removed.Except(carried)];
@@ -283,6 +293,11 @@ public sealed class AgentMetadataRegistry : IAgentMetadataRegistry, IAgentRegist
             SearchedPaths = _searchedPaths
         };
     }
+
+    // Compares text only. Both sides come from the configured roots, so they are already absolute.
+    private static bool IsInAny(IEnumerable<string> directories, string path) =>
+        directories.Any(directory => PathScope.IsSameOrUnderNormalized(
+            PathSyntax.TrimSeparators(path), PathSyntax.TrimSeparators(directory)));
 
     /// <summary>
     /// Compares two definitions for the same agent id for the purpose of the
@@ -317,19 +332,30 @@ public sealed class AgentMetadataRegistry : IAgentMetadataRegistry, IAgentRegist
     /// </summary>
     private (Dictionary<string, AgentDefinition> Agents, bool HadEnumerationErrors, HashSet<string> RefusedDirectories) Discover()
     {
-        var resolvedPaths = AgentSearchPathResolver.Resolve(_appConfig.CurrentValue.AI?.Agents, _logger);
-        _searchedPaths = resolvedPaths;
+        var searchPaths = AgentSearchPathResolver.Resolve(
+            _appConfig.CurrentValue.AI?.Agents, _skillFileReader, _logger);
+        _searchedPaths = searchPaths.Available;
 
         var result = new Dictionary<string, AgentDefinition>(StringComparer.OrdinalIgnoreCase);
-        var hadEnumerationErrors = false;
-        var refusedDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hadEnumerationErrors = searchPaths.HadUnavailable;
+        var refusedDirectories = new HashSet<string>(searchPaths.Refused, StringComparer.OrdinalIgnoreCase);
 
-        foreach (var rootPath in resolvedPaths)
+        var rootsByAgentId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var rootPath in searchPaths.Available)
+        {
             DiscoverInDirectory(rootPath, depth: 0, result, refusedDirectories, ref hadEnumerationErrors);
+
+            // An agent keeps the first root it was found under, as its definition does.
+            foreach (var id in result.Keys)
+                rootsByAgentId.TryAdd(id, rootPath);
+        }
+
+        _rootsByAgentId = rootsByAgentId;
 
         _logger.LogInformation(
             "Agent discovery complete: {Count} agents found across {PathCount} path(s)",
-            result.Count, resolvedPaths.Count);
+            result.Count, searchPaths.Available.Count);
 
         return (result, hadEnumerationErrors, refusedDirectories);
     }
@@ -356,20 +382,9 @@ public sealed class AgentMetadataRegistry : IAgentMetadataRegistry, IAgentRegist
             // The sandbox rejects a path with traversal sequences or shell metacharacters ("R;D", "v1..2"):
             // one unusable directory, not a reason to end discovery elsewhere. Deliberately NOT an
             // enumeration error: the rejection is deterministic, and flagging it would leave every later
-            // scan "unreliable" and stop deletions elsewhere from ever being reconciled.
-            if (depth == 0)
-            {
-                // A configured ROOT rejected this way (an administrative share like "c$") used to be
-                // discovered and now yields nothing, so it is an error rather than a warning.
-                _logger.LogError(ex,
-                    "Agent root {Path} contains characters the skill sandbox rejects, so no agents are loaded from it",
-                    directory);
-            }
-            else
-            {
-                _logger.LogWarning(ex, "Skipping agent directory the sandbox cannot validate: {Path}", directory);
-            }
-
+            // scan "unreliable" and stop deletions elsewhere from ever being reconciled. A configured ROOT
+            // rejected this way never gets here; AgentSearchPathResolver reports it as an error.
+            _logger.LogWarning(ex, "Skipping agent directory the sandbox cannot validate: {Path}", directory);
             return;
         }
         catch (SkillPathRefusedException ex)
