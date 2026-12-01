@@ -257,6 +257,8 @@ public sealed class SandboxPathIdentityTests : IDisposable
         PlantNeighbour(" ");
         Directory.CreateDirectory(Extended + _root + @" \outside-skill");
         Directory.CreateDirectory(Path.Combine(_root, "inside-skill"));
+        Directory.CreateDirectory(Extended + Path.Combine(_root, "inside-skill") + " ");
+        Directory.GetDirectories(_root).Should().HaveCount(2, "the setup must really create both");
         var reader = new MaterializedSkillDirectoryFileReader(_root, NullLogger.Instance);
 
         var enumerate = () => reader.EnumerateDirectories(_root + @" \");

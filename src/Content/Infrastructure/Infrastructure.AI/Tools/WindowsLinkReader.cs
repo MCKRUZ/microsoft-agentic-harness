@@ -133,8 +133,7 @@ internal static class WindowsLinkReader
         || new DriveInfo(Path.GetPathRoot(path)!).DriveType == DriveType.Network;
 
     /// <summary>The failure for a target that Windows and the sandbox might read differently.</summary>
-    internal static IOException Unsupported() =>
-        new("The link's target is not one the sandbox can follow safely.");
+    internal static UnsupportedLinkTargetException Unsupported() => new();
 
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

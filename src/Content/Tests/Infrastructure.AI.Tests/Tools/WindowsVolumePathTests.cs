@@ -42,20 +42,29 @@ public sealed class WindowsVolumePathTests
         asked.Should().Equal(@"\\?\Volume" + Id + @"\");
     }
 
+    [SkippableFact]
+    public void Translate_VolumeNotMounted_ThrowsAnErrorThatMayClear()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Only Windows has volume ids.");
+
+        var act = () => WindowsVolumePath.Translate(Target + "x", @"C:\link", _ => []);
+
+        act.Should().ThrowExactly<IOException>("the volume may be mounted again, unlike an unsupported target");
+    }
+
     [SkippableTheory]
-    [InlineData(Target + "x")]
     [InlineData(Target + "x ", @"D:\")]
     [InlineData(Target + @"a\..\x", @"D:\")]
     [InlineData(Target + @"\x", @"D:\")]
     [InlineData(Target + "x::$INDEX_ALLOCATION", @"D:\")]
     [InlineData(Target + "x", @"C:\mounts \data\")]
-    public void Translate_VolumeNotMountedOrPathNotExact_Throws(string target, params string[] mountPaths)
+    public void Translate_PathNotExact_Throws(string target, params string[] mountPaths)
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "Only Windows has volume ids.");
 
         var act = () => WindowsVolumePath.Translate(target, @"C:\link", _ => mountPaths);
 
-        act.Should().Throw<IOException>();
+        act.Should().Throw<UnsupportedLinkTargetException>();
         WindowsVolumePath.Translate(Target + "x", @"C:\link", _ => [@"D:\"]).Should().Be(
             @"D:\x", "this is the control");
     }

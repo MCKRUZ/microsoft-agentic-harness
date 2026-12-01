@@ -310,7 +310,7 @@ public sealed class AgentMetadataRegistry : IAgentMetadataRegistry, IAgentRegist
 
     /// <summary>
     /// Scans every configured, existing agent path and returns the discovered agents alongside
-    /// whether any directory along the way failed to enumerate. That second flag exists solely so
+    /// whether anything along the way failed to enumerate or cannot be checked right now. That second flag exists solely so
     /// <see cref="RebuildAndReconcile"/> can tell "this agent is genuinely gone" apart from "we
     /// failed to see it this pass" (issue #705 code review) — a distinction the result dictionary
     /// alone cannot make.

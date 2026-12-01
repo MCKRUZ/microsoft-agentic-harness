@@ -239,11 +239,11 @@ public sealed class SkillMetadataRegistry : ISkillMetadataRegistry, ISkillRegist
         // for the full reasoning):
         //
         // (1) A directory this pass failed to ENUMERATE (permission hiccup, network share stutter, a
-        //     mid-rename) — hadEnumerationErrors.
+        //     mid-rename), or a root or folder that cannot be checked right now — hadEnumerationErrors.
         // (2) A root that resolved and was searched LAST time no longer resolves at all this time —
         //     SkillSearchPathResolver.Resolve treats "not found" as an ORDINARY, expected condition,
         //     since a template consumer's unused AdditionalPaths entry must not break discovery of
-        //     everything else, so it never sets hadEnumerationErrors on its own.
+        //     everything else, so that alone never sets hadEnumerationErrors.
         //
         // Either way, a skill missing only because its folder (or the root above it) briefly failed
         // to resolve looks identical to one that was really deleted. Carry the previous definition

@@ -1,0 +1,17 @@
+namespace Infrastructure.AI.Tools;
+
+/// <summary>
+/// Thrown for a link that was read, but whose target Windows and the sandbox might read differently.
+/// </summary>
+/// <remarks>
+/// Separate from other read failures because trying again later cannot help. The link has to be
+/// refused, not treated as content that is unavailable for now.
+/// </remarks>
+internal sealed class UnsupportedLinkTargetException : IOException
+{
+    /// <summary>Initializes a new instance of the <see cref="UnsupportedLinkTargetException"/> class.</summary>
+    public UnsupportedLinkTargetException()
+        : base("The link's target is not one the sandbox can follow safely.")
+    {
+    }
+}

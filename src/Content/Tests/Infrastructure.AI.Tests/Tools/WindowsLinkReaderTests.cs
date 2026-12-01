@@ -75,7 +75,7 @@ public sealed class WindowsLinkReaderTests
 
         var act = () => WindowsLinkReader.ParseTarget(Build(tag, flags, stored), isOnNetwork: false);
 
-        act.Should().Throw<IOException>();
+        act.Should().Throw<UnsupportedLinkTargetException>();
     }
 
     [SkippableFact]
@@ -86,7 +86,7 @@ public sealed class WindowsLinkReaderTests
 
         var junction = () => WindowsLinkReader.ParseTarget(Build(Junction, 0, stored), isOnNetwork: true);
 
-        junction.Should().Throw<IOException>("the server follows it, to its own C: drive");
+        junction.Should().Throw<UnsupportedLinkTargetException>("the server follows it, to its own C: drive");
         WindowsLinkReader.ParseTarget(Build(SymbolicLink, 0, stored), isOnNetwork: true).Should().Be(@"C:\target");
     }
 

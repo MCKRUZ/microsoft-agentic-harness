@@ -38,9 +38,10 @@ internal static class WindowsVolumePath
     /// <param name="target">A link's stored target.</param>
     /// <param name="linkPath">The link's own path.</param>
     /// <param name="getMountPaths">Returns every path at which a volume is mounted.</param>
-    /// <exception cref="IOException">
-    /// The volume is not mounted, or Windows would not use the result exactly as written.
+    /// <exception cref="UnsupportedLinkTargetException">
+    /// Windows would not use the result exactly as written.
     /// </exception>
+    /// <exception cref="IOException">The volume is not mounted, which may change.</exception>
     public static string? Translate(
         string target, string linkPath, Func<string, IReadOnlyList<string>> getMountPaths)
     {
@@ -55,7 +56,7 @@ internal static class WindowsVolumePath
         var mountPath = getMountPaths(volumeRoot)
             .OrderBy(path => path.Length)
             .ThenBy(path => path, StringComparer.OrdinalIgnoreCase)
-            .FirstOrDefault() ?? throw WindowsLinkReader.Unsupported();
+            .FirstOrDefault() ?? throw new IOException("The volume the link leads to is not mounted.");
 
         if (rest.Length == 0 && PathScope.Comparer.Equals(PathSyntax.TrimSeparators(mountPath), linkPath))
             return null;

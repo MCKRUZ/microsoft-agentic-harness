@@ -64,6 +64,9 @@ public sealed class AgentMetadataParser
     /// <exception cref="Application.AI.Common.Exceptions.SkillPathRefusedException">
     /// The path is outside the configured skill content roots.
     /// </exception>
+    /// <exception cref="Application.AI.Common.Exceptions.SkillPathUnavailableException">
+    /// The path belongs to those roots, but cannot be checked right now.
+    /// </exception>
     public AgentDefinition ParseFromFile(string agentFilePath, string baseDirectory)
     {
         var raw = _fileReader.ReadText(agentFilePath);

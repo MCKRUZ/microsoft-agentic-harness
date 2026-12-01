@@ -428,8 +428,8 @@ internal sealed class SandboxedPathGuard
     /// </summary>
     /// <remarks>
     /// A path is unavailable when something inside an allowed root cannot be inspected, or when the
-    /// root it was requested under is itself unavailable. Anything known to lead elsewhere is refused
-    /// outright, as is anything protected, so no detail about protected state is logged.
+    /// root it was requested under is itself unavailable. Otherwise it is refused outright, such as when
+    /// it is known to lead elsewhere. So is anything protected, so no detail about protected state is logged.
     /// </remarks>
     private bool IsUnavailable(Decision decision)
     {
@@ -442,8 +442,8 @@ internal sealed class SandboxedPathGuard
     }
 
     /// <summary>
-    /// Whether a root has no known location, can no longer be inspected, or was unavailable when this
-    /// guard was built and turns out to be somewhere else.
+    /// Whether a root has no known location, can no longer be inspected, now leads to a place that may
+    /// not be touched, or was unavailable when this guard was built and turns out to be somewhere else.
     /// </summary>
     private bool IsUnavailable(SandboxRoot root)
     {
@@ -451,7 +451,7 @@ internal sealed class SandboxedPathGuard
             return true;
 
         var now = _canonicalizer.ExamineSetting(root.Setting);
-        return now.Status == SandboxPathStatus.Unreadable
+        return now.Status is SandboxPathStatus.Unreadable or SandboxPathStatus.NotNamed
             || (!root.IsResolved && !PathScope.Comparer.Equals(now.Location, root.Location));
     }
 

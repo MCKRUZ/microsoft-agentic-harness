@@ -96,6 +96,32 @@ public sealed class UnavailableSkillContentTests : IDisposable
         act.Should().Throw<SkillPathRefusedException>("the root can be checked, and it now leads elsewhere");
     }
 
+    [SkippableFact]
+    public void SkillRegistry_RootIsReplacedByALinkToAnUnlistedLocation_KeepsItsSkills()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Only Windows restricts which locations may be contacted.");
+        var registry = SkillRegistry();
+        registry.GetAll().Should().HaveCount(2, "control: both load before the root is replaced");
+        _probe.Links[_second] = @"\\unlisted\share";
+
+        registry.Refresh();
+        registry.Refresh();
+
+        registry.GetAll().Select(skill => skill.Id).Should().BeEquivalentTo(
+            ["healthy", "other"], "a root that may not be contacted affects only its own skills");
+    }
+
+    [Fact]
+    public void Resolve_RootIsUnavailable_IsLeftOutOfWhatTheWatcherOpens()
+    {
+        Block(_second, "");
+        var skills = new SkillsConfig { BasePath = _first, AdditionalPaths = [_second] };
+
+        var resolved = SkillSearchPathResolver.Resolve(skills, Reader(_first, _second), NullLogger.Instance);
+
+        resolved.Should().Equal([_first], "a watcher would contact wherever an unchecked path leads");
+    }
+
     [Fact]
     public void SkillRegistry_SkillIsDeleted_IsStillRemoved()
     {
@@ -152,6 +178,17 @@ public sealed class UnavailableSkillContentTests : IDisposable
         act.Should().Throw<SkillPathRefusedException>();
     }
 
+    [SkippableFact]
+    public void SkillRegistry_LinkWithAnUnsupportedTarget_StopsDiscovery()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Only Windows link targets are read this way.");
+        _probe.UnsupportedLinks.Add(Path.Combine(_second, "other", "SKILL.md"));
+
+        var act = () => SkillRegistry().GetAll();
+
+        act.Should().Throw<SkillPathRefusedException>("trying again later cannot make the target safe to follow");
+    }
+
     [Fact]
     public void SkillParser_ManifestIsUnavailable_DoesNotLoadTheSkillWithoutItsLimits()
     {
@@ -160,7 +197,7 @@ public sealed class UnavailableSkillContentTests : IDisposable
         var act = () => SkillParser(Reader(_first, _second)).Parse(
             "other", "description", "body", Path.Combine(_second, "other"));
 
-        act.Should().Throw<Exception>("the manifest holds the skill's tool limits");
+        act.Should().Throw<SkillPathUnavailableException>("the manifest holds the skill's tool limits");
     }
 
     [Theory]
@@ -209,7 +246,8 @@ public sealed class UnavailableSkillContentTests : IDisposable
 
         var act = () => reader.FileExists(@"C:\sandbox\SKILLS~1\SKILL.md");
 
-        act.Should().Throw<IOException>("the guard has to be rebuilt before it knows this location");
+        act.Should().Throw<SkillPathUnavailableException>(
+            "the guard has to be rebuilt before it knows this location");
     }
 
     [SkippableFact]
@@ -303,6 +341,8 @@ public sealed class UnavailableSkillContentTests : IDisposable
 
         public Dictionary<string, string> Links { get; } = [];
 
+        public HashSet<string> UnsupportedLinks { get; } = [];
+
         protected override FileAttributes ReadAttributes(string path)
         {
             if (Blocked.Contains(path))
@@ -311,11 +351,18 @@ public sealed class UnavailableSkillContentTests : IDisposable
             if (PathSyntax.IsNetwork(path))
                 throw new InvalidOperationException("A network path reached the disk.");
 
-            return Links.ContainsKey(path) ? FileAttributes.ReparsePoint : base.ReadAttributes(path);
+            return Links.ContainsKey(path) || UnsupportedLinks.Contains(path)
+                ? FileAttributes.ReparsePoint
+                : base.ReadAttributes(path);
         }
 
-        protected override string? ReadLinkTarget(string path) =>
-            Links.TryGetValue(path, out var target) ? target : base.ReadLinkTarget(path);
+        protected override string? ReadLinkTarget(string path)
+        {
+            if (UnsupportedLinks.Contains(path))
+                throw WindowsLinkReader.Unsupported();
+
+            return Links.TryGetValue(path, out var target) ? target : base.ReadLinkTarget(path);
+        }
     }
 
     private sealed class OptionsMonitorStub(AppConfig value) : IOptionsMonitor<AppConfig>

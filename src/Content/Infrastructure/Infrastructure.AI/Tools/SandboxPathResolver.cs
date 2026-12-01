@@ -113,19 +113,15 @@ internal sealed class SandboxPathResolver
                 furthest = trimmed;
                 var followedLink = TryFollowLink(fullPath, ref inspecting, out path);
                 inspecting = null;
-                if (followedLink)
-                    continue;
-
-                // Checked again because a short name can expand to one that is not used as written.
-                return PathSyntax.IsExact(path)
-                    ? new SandboxPathResolution(
-                        SandboxPathStatus.Resolved, PathSyntax.TrimSeparators(path), furthest)
-                    : new SandboxPathResolution(SandboxPathStatus.Unusable, Furthest: furthest);
+                if (!followedLink)
+                    return ToResolution(path, furthest);
             }
 
             return new SandboxPathResolution(SandboxPathStatus.TooManyLinks, Furthest: furthest);
         }
-        catch (Exception ex) when (inspecting is not null && ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (inspecting is not null
+                                   && ex is (IOException and not UnsupportedLinkTargetException)
+                                       or UnauthorizedAccessException)
         {
             // Something exists but could not be read. It cannot be ruled out as a link, so it is
             // refused rather than trusted as written. Nothing below it may be asked about.
@@ -142,6 +138,13 @@ internal sealed class SandboxPathResolver
             return new SandboxPathResolution(SandboxPathStatus.Unusable, Furthest: furthest);
         }
     }
+
+    // Checked again because a short name can expand to one that is not used as written.
+    private static SandboxPathResolution ToResolution(string linkFreePath, string furthest) =>
+        PathSyntax.IsExact(linkFreePath)
+            ? new SandboxPathResolution(
+                SandboxPathStatus.Resolved, PathSyntax.TrimSeparators(linkFreePath), furthest)
+            : new SandboxPathResolution(SandboxPathStatus.Unusable, Furthest: furthest);
 
     private static string? ToSafeFullPath(string path)
     {
