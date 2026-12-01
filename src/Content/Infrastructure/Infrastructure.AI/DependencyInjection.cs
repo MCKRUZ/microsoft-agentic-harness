@@ -169,7 +169,7 @@ public static partial class DependencyInjection
         // Done as text only, because nothing has checked yet where these paths lead.
         var exeDir = AppContext.BaseDirectory;
         var resolvedSandboxBasePaths = appConfig.Infrastructure.FileSystem.AllowedBasePaths
-            .Select(p => Path.IsPathRooted(p) ? p : PathSyntax.GetFullPathWithoutLookup(p, exeDir))
+            .Select(SkillContentRoots.Resolve)
             .Where(p => !string.IsNullOrEmpty(p))
             .Distinct()
             .ToArray();

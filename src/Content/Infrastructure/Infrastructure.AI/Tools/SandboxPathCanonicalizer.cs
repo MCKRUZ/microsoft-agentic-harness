@@ -9,8 +9,9 @@ namespace Infrastructure.AI.Tools;
 /// <remarks>
 /// <para>
 /// Shared by the guard, the permission check and everything at startup that creates or compares
-/// folders, because they all ask which entry a path really names. If their answers differed, a startup check could pass a folder layout the sandbox then treats as
-/// overlapping, or a permission check could judge a different file from the one opened.
+/// folders, because they all ask which entry a path really names. If their answers differed, a
+/// startup check could pass a folder layout the sandbox then treats as overlapping, or a permission
+/// check could judge a different file from the one opened.
 /// </para>
 /// <para>
 /// <b>Trust.</b> On Windows, a network place, or a drive Windows does not list as a local disk, is

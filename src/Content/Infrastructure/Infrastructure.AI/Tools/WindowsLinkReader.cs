@@ -122,7 +122,7 @@ internal static class WindowsLinkReader
 
         // Leaves every form except a drive or network path unchanged, so those fail the next check.
         var plainTarget = PathSyntax.RemoveExtendedPrefix(target);
-        return PathSyntax.IsExact(PathSyntax.RestoreRoot(PathSyntax.TrimSeparators(plainTarget)))
+        return PathSyntax.IsExactTrimmed(PathSyntax.TrimSeparators(plainTarget))
             ? plainTarget
             : throw Unsupported();
     }

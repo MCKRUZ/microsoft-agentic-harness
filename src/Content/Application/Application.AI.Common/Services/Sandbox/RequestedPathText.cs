@@ -29,7 +29,7 @@ internal static class RequestedPathText
             return null;
 
         var text = PathSyntax.TrimSeparators(PathSyntax.GetFullPathWithoutLookup(path));
-        if (!PathSyntax.IsExact(PathSyntax.RestoreRoot(text)))
+        if (!PathSyntax.IsExactTrimmed(text))
             return null;
 
         return PathSyntax.IsNetwork(text) && !trustedPaths.Any(trusted => IsInside(text, trusted))

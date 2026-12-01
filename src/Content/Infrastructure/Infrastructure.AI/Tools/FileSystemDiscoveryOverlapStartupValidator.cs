@@ -189,13 +189,18 @@ public sealed class FileSystemDiscoveryOverlapStartupValidator : IHostedService
                 HandleUnusable(root.Setting, kind, skipUnusable);
                 return false;
 
-            default:
+            case SandboxPathStatus.TooManyLinks:
                 // Not knowing where a path leads is a refusal: an unresolved link could point into (or out of)
                 // a content root.
                 throw new InvalidOperationException(
                     $"The {kind} '{root.Setting}' contains links that could not be fully resolved, so it cannot " +
                     "be shown not to overlap the skill/agent content roots. Point the setting at a directory " +
                     "without a long or cyclic link chain.");
+
+            default:
+                throw new InvalidOperationException(
+                    $"The {kind} '{root.Setting}' has an unknown status, {root.Status}, so it cannot be shown " +
+                    "not to overlap the skill/agent content roots.");
         }
     }
 

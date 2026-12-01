@@ -147,6 +147,13 @@ public static class PathSyntax
     }
 
     /// <summary>
+    /// Does the same as <see cref="IsExact"/> for a path whose trailing separators were removed, so a
+    /// drive root without its separator is accepted.
+    /// </summary>
+    /// <param name="trimmedPath">A path returned by <see cref="TrimSeparators"/>.</param>
+    public static bool IsExactTrimmed(string trimmedPath) => IsExact(RestoreRoot(trimmedPath));
+
+    /// <summary>
     /// Rewrites <c>\\?\C:\x</c> as <c>C:\x</c> and <c>\\?\UNC\host\share</c> as
     /// <c>\\host\share</c>, so one place has one spelling. Any other path is returned unchanged.
     /// </summary>

@@ -62,7 +62,7 @@ internal static class WindowsVolumePath
             return null;
 
         var path = Path.Join(mountPath, rest);
-        return PathSyntax.IsExact(PathSyntax.RestoreRoot(PathSyntax.TrimSeparators(path)))
+        return PathSyntax.IsExactTrimmed(PathSyntax.TrimSeparators(path))
             ? path
             : throw WindowsLinkReader.Unsupported();
     }

@@ -3,6 +3,7 @@ using Domain.Common.Config;
 using Domain.Common.Config.AI;
 using Infrastructure.AI.Agents;
 using Infrastructure.AI.Skills;
+using Infrastructure.AI.Tests.A2A;
 using Infrastructure.AI.Tests.Tools;
 using Infrastructure.AI.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -112,14 +113,5 @@ public abstract class SandboxedContentTestBase : IDisposable
             TestMcpSecurityScanner.RealEgressValidator());
 
     private protected static IOptionsMonitor<AppConfig> Monitor(AIConfig config) =>
-        new OptionsMonitorStub(new AppConfig { AI = config });
-
-    private sealed class OptionsMonitorStub(AppConfig value) : IOptionsMonitor<AppConfig>
-    {
-        public AppConfig CurrentValue => value;
-
-        public AppConfig Get(string? name) => value;
-
-        public IDisposable? OnChange(Action<AppConfig, string?> listener) => null;
-    }
+        new TestOptionsMonitor<AppConfig>(new AppConfig { AI = config });
 }

@@ -374,13 +374,6 @@ internal sealed class SandboxedPathGuard
     }
 
     /// <summary>
-    /// True when an entry is inside the sandbox. See <see cref="ResolveVerdict"/>, which also returns
-    /// the location that must be opened.
-    /// </summary>
-    /// <param name="fullPath">An absolute path.</param>
-    public bool IsPathAllowed(string fullPath) => ResolveVerdict(fullPath).IsAllowed;
-
-    /// <summary>
     /// Decides whether an existing entry, such as one found by listing a directory, is inside the
     /// sandbox, and returns the location to open.
     /// </summary>

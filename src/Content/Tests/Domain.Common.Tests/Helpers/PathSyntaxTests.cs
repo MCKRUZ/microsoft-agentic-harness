@@ -140,6 +140,19 @@ public sealed class PathSyntaxTests
     }
 
     [Theory]
+    [InlineData("C:", true)]
+    [InlineData(@"C:\root", true)]
+    [InlineData("", false)]
+    [InlineData(@"C:\root ", false)]
+    public void IsExactTrimmed_OnWindows_AcceptsADriveRootWithoutItsSeparator(string path, bool expected)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        PathSyntax.IsExactTrimmed(path).Should().Be(expected);
+    }
+
+    [Theory]
     [InlineData(@"\\?\C:\work", @"C:\work")]
     [InlineData(@"\??\C:\work", @"C:\work")]
     [InlineData(@"\\?\unc\host\share", @"\\host\share")]

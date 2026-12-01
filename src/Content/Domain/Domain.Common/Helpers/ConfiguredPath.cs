@@ -33,11 +33,11 @@ public static class ConfiguredPath
         {
             // The prefix told Windows not to clean the rest. Cleaning it now could name another entry.
             var hadPrefix = plainPath != path;
-            if (hadPrefix && !IsExact(PathSyntax.TrimSeparators(plainPath)))
+            if (hadPrefix && !PathSyntax.IsExactTrimmed(PathSyntax.TrimSeparators(plainPath)))
                 return false;
 
             var candidate = PathSyntax.TrimSeparators(PathSyntax.GetFullPathWithoutLookup(plainPath));
-            if (!IsExact(candidate))
+            if (!PathSyntax.IsExactTrimmed(candidate))
                 return false;
 
             normalizedPath = candidate;
@@ -48,7 +48,4 @@ public static class ConfiguredPath
             return false;
         }
     }
-
-    private static bool IsExact(string trimmedPath) =>
-        PathSyntax.IsExact(PathSyntax.RestoreRoot(trimmedPath));
 }
