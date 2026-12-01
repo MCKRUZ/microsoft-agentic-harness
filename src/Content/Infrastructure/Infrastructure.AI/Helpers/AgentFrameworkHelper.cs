@@ -1,7 +1,7 @@
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using Azure.Core;
-using Infrastructure.AI.Caching;
+using Infrastructure.AI.Clients;
 using OpenAI;
 using OpenAI.Responses;
 
@@ -252,19 +252,14 @@ public static class AgentFrameworkHelper
     /// <c>https://openrouter.ai/api/v1</c>). When null/blank/invalid, the SDK default
     /// (<c>https://api.openai.com/v1</c>) is used.
     /// </param>
-    /// <param name="enablePromptCaching">
-    /// When true, adds the <see cref="PromptCachingPipelinePolicy"/> so each chat-completions
-    /// request stamps an Anthropic prompt-cache breakpoint on its system prefix. Intended for
-    /// Claude-via-OpenRouter; harmless against providers that ignore <c>cache_control</c>.
-    /// </param>
     /// <param name="networkTimeoutSeconds">Network timeout in seconds. Default: 300.</param>
     /// <param name="disableProviderRetry">
     /// When true, turns off the SDK's own retry policy, leaving retry entirely to the caller.
     /// </param>
     /// <returns>Configured <see cref="OpenAIClientOptions"/>.</returns>
+    /// <remarks>For prompt caching, use <see cref="PromptCachingOpenAIClient"/> instead.</remarks>
     public static OpenAIClientOptions GetOpenAIClientOptions(
         string? endpoint = null,
-        bool enablePromptCaching = false,
         int networkTimeoutSeconds = DefaultNetworkTimeoutSeconds,
         bool disableProviderRetry = false)
     {
@@ -286,11 +281,6 @@ public static class AgentFrameworkHelper
             }
 
             options.Endpoint = endpointUri;
-        }
-
-        if (enablePromptCaching)
-        {
-            options.AddPolicy(new PromptCachingPipelinePolicy(), PipelinePosition.PerCall);
         }
 
         return options;

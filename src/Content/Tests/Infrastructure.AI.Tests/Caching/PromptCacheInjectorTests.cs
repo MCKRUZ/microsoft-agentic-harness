@@ -186,13 +186,90 @@ public sealed class PromptCacheInjectorTests
             .GetValue<string>().Should().Be("ephemeral");
     }
 
+    /// <summary>
+    /// Each system message's content, then the blocks they should become. A block that starts with * is cached,
+    /// and | separates messages. M stands for the marker.
+    /// </summary>
+    [Theory]
+    [InlineData("AMBMC", "*A,BC")]
+    [InlineData("AMM", "*A")]
+    [InlineData("AM ", "*A")]
+    [InlineData("AMB|CMD", "*A,B|CD")]
+    [InlineData("A|BMC|DM", "A|*B,C|D")]
+    [InlineData("AMB|[CM,D]", "*A,B|C,D")]
+    [InlineData("[AM,BMM]|C", "A,B|*C")]
+    [InlineData("MB", "B")]
+    [InlineData(" MB", " B")]
+    [InlineData("M", "")]
+    public void InjectSystemCacheControl_AnyMarkers_RemovesThemAll(string contents, string expected)
+    {
+        static string Text(string text) => text.Replace("M", PromptCacheInjector.CacheBoundaryMarker);
+        var messages = contents.Split('|').Select(content => new JsonObject
+        {
+            ["role"] = "system",
+            ["content"] = content.StartsWith('[')
+                ? new JsonArray([.. content.Trim('[', ']').Split(',').Select(t =>
+                    (JsonNode)new JsonObject { ["type"] = "text", ["text"] = Text(t) })])
+                : Text(content)
+        });
+        var input = new JsonObject { ["messages"] = new JsonArray([.. messages]) };
+
+        var result = Parse(PromptCacheInjector.InjectSystemCacheControl(input.ToJsonString()));
+
+        string.Join('|', result["messages"]!.AsArray().Select(m => m!["content"] switch
+        {
+            JsonArray blocks => string.Join(',', blocks.Select(
+                b => (b!["cache_control"] is null ? "" : "*") + (string)b["text"]!)),
+            var text => (string)text!
+        })).Should().Be(expected);
+    }
+
+    [Fact]
+    public void InjectSystemCacheControl_MarkerInConversation_IsLeftAlone()
+    {
+        // Someone can type the marker, or a tool can return it. That is conversation, not instructions.
+        var input = $$"""
+        {"messages":[
+            {"role":"system","content":"A{{PromptCacheInjector.CacheBoundaryMarker}}B"},
+            {"role":"user","content":"{{PromptCacheInjector.CacheBoundaryMarker}}"},
+            {"role":"assistant","content":"{{PromptCacheInjector.CacheBoundaryMarker}}"},
+            {"role":"tool","tool_call_id":"call-1","content":"{{PromptCacheInjector.CacheBoundaryMarker}}"}
+        ]}
+        """;
+
+        var result = Parse(PromptCacheInjector.InjectSystemCacheControl(input));
+
+        result["messages"]!.AsArray().Skip(1).Select(m => (string?)m!["content"])
+            .Should().HaveCount(3).And.AllBe(PromptCacheInjector.CacheBoundaryMarker);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InjectSystemCacheControl_RemovingAMarkerLeavesAnother_RemovesThatToo_AndLeavesNoBlankText(
+        bool listContent)
+    {
+        const string marker = PromptCacheInjector.CacheBoundaryMarker;
+        var nested = $"{marker[..8]}{marker}{marker[8..]}";
+        JsonNode content = listContent
+            ? new JsonArray(new JsonObject { ["type"] = "text", ["text"] = $"A{nested}B" })
+            : $"A{marker}{nested}";
+        var body = new JsonObject
+        {
+            ["messages"] = new JsonArray(new JsonObject { ["role"] = "system", ["content"] = content })
+        };
+
+        var result = Parse(PromptCacheInjector.InjectSystemCacheControl(body.ToJsonString()));
+
+        result["messages"]![0]!["content"]!.AsArray().Select(b => (string?)b!["text"])
+            .Should().Equal(listContent ? "AB" : "A");
+    }
+
     [Fact]
     public void InjectSystemCacheControl_MarkerOnlyInArrayContent_FallsBackToLastMessageBehavior()
     {
         // The marker is only ever appended to plain-string static instructions — see
-        // FindMarkedSystemMessage's remarks. A marker literally embedded in already-array-shaped
-        // content (not a real production shape) is correctly ignored by the marker scan and falls
-        // through to the existing behavior rather than throwing or silently doing nothing.
+        // FindMarkedSystemMessage's remarks. One in array content is removed, but does not split it.
         var input = $$"""
         {"messages":[
             {"role":"system","content":[{"type":"text","text":"Has {{PromptCacheInjector.CacheBoundaryMarker}} inside an array."}]}
@@ -204,8 +281,7 @@ public sealed class PromptCacheInjectorTests
         var parts = result["messages"]![0]!["content"]!.AsArray();
         parts.Should().HaveCount(1);
         parts[0]!["cache_control"]!["type"]!.GetValue<string>().Should().Be("ephemeral");
-        parts[0]!["text"]!.GetValue<string>().Should().Contain(PromptCacheInjector.CacheBoundaryMarker,
-            "the marker is only stripped from plain-string content; this documents the array case is unaffected");
+        parts[0]!["text"]!.GetValue<string>().Should().Be("Has  inside an array.");
     }
 
     private static int CountOccurrences(string haystack, string needle)

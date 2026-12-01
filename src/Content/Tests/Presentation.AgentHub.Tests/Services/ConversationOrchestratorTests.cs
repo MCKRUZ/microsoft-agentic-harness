@@ -1,3 +1,4 @@
+using Application.AI.Common.Exceptions;
 using Application.AI.Common.Interfaces;
 using Application.AI.Common.Interfaces.AI;
 using Application.AI.Common.Services;
@@ -7,6 +8,7 @@ using Application.Core.CQRS.Agents.ExecuteAgentTurn;
 using Domain.AI.Observability.Models;
 using Domain.AI.Telemetry.Conventions;
 using Domain.AI.Budget;
+using Domain.AI.Resilience;
 using FluentAssertions;
 using Infrastructure.AI.Conversations;
 using MediatR;
@@ -644,6 +646,40 @@ public class ConversationOrchestratorTests
         outcome.Success.Should().BeFalse();
         outcome.ErrorMessage.Should().NotBeNullOrEmpty();
         _healthTracker.Verify(h => h.RecordError("agent"), Times.Once);
+    }
+
+    public static TheoryData<Exception> ThrownSettingsErrors()
+    {
+        var settings = new AiProviderNotConfiguredException(SettingsMessage);
+        return new TheoryData<Exception>
+        {
+            settings,
+            new InvalidOperationException("wrapped", settings),
+            new ProviderExhaustedException(["claude"], TimeSpan.FromSeconds(60), settings)
+        };
+    }
+
+    private const string SettingsMessage = "Set AppConfig:AI:AgentFramework:ApiKey.";
+
+    [Theory]
+    [MemberData(nameof(ThrownSettingsErrors), DisableDiscoveryEnumeration = true)]
+    public async Task SendMessage_MediatorThrowsASettingsError_InDevelopment_SaysWhichSettingToFix(Exception thrown)
+    {
+        // A fallback chain wraps the error when every model fails.
+        var record = new ConversationRecord("c1", "agent", "user1", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, []);
+        _store.Setup(s => s.GetAsync("c1", "user1", It.IsAny<CancellationToken>())).ReturnsAsync(record);
+        _store.Setup(s => s.GetHistoryForDispatch("c1", "user1", It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ConversationMessage>());
+        _obsStore.Setup(s => s.StartSessionAsync("c1", "agent", null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Guid.NewGuid());
+        _mediator.Setup(m => m.Send(It.IsAny<ExecuteAgentTurnCommand>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(thrown);
+
+        var outcome = await CreateOrchestrator(environmentName: "Development").SendMessageAsync(
+            "conn1", "c1", Guid.NewGuid(), "Hello", "user1", null, CancellationToken.None);
+
+        outcome.Success.Should().BeFalse();
+        outcome.ErrorMessage.Should().Be(SettingsMessage);
     }
 
     [Fact]

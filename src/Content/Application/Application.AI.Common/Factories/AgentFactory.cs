@@ -1,3 +1,4 @@
+using Application.AI.Common.Exceptions;
 using Application.AI.Common.Interfaces;
 using Application.AI.Common.Interfaces.Routing;
 using Application.AI.Common.Interfaces.Skills;
@@ -127,23 +128,22 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
     {
         var clientType = agentContext.AIAgentFrameworkType;
 
-        if (!_chatClientFactory.IsAvailable(clientType))
-        {
-            var available = _chatClientFactory.GetAvailableProviders()
-                .Where(p => p.Value).Select(p => p.Key.ToString()).ToList();
-            var availableStr = available.Count == 0 ? "none" : string.Join(", ", available);
-            throw new InvalidOperationException(
-                $"The '{clientType}' AI provider is not configured. Available providers: [{availableStr}]. " +
-                "Set AppConfig.AI.AgentFramework (ClientType, Endpoint, ApiKey, DefaultDeployment) via appsettings.json, " +
-                "user-secrets, or environment variables. For Azure AI Foundry with Claude/Anthropic, use ClientType=Anthropic.");
-        }
-
         var deploymentOrAgentId = clientType == AIAgentFrameworkClientType.PersistentAgents
-            ? agentContext.AgentId ?? throw new ArgumentException(
-                "AgentId is required when using PersistentAgents framework type.", nameof(agentContext))
+            ? agentContext.AgentId
             : agentContext.DeploymentName
                 ?? _appConfig.CurrentValue.AI?.AgentFramework?.DefaultDeployment
                 ?? "default";
+
+        // With a fallback chain, another model can answer even when this provider is not available.
+        var resilientClient = ResolveStashedResilientClient(agentContext, clientType, deploymentOrAgentId);
+        if (resilientClient is null && !_chatClientFactory.IsAvailable(clientType))
+            throw CreateNotConfiguredError(clientType);
+
+        if (deploymentOrAgentId is null)
+        {
+            throw new ArgumentException(
+                "AgentId is required when using PersistentAgents framework type.", nameof(agentContext));
+        }
 
         _logger.LogInformation("Creating agent {AgentName} using {ClientType} with {Deployment}",
             agentContext.Name, clientType, deploymentOrAgentId);
@@ -154,22 +154,7 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
                 agentContext.Name, agentContext.Tools.Count);
         }
 
-        // Build agent options, wiring any AIContextProviders for progressive skill disclosure.
-        // Shared by every provider path.
-        var agentOptions = new ChatClientAgentOptions
-        {
-            Name = agentContext.Name,
-            Description = agentContext.Description,
-            ChatOptions = new ChatOptions
-            {
-                Instructions = agentContext.Instruction,
-                Tools = agentContext.Tools,
-                Temperature = agentContext.Temperature
-            },
-            AIContextProviders = agentContext.AIContextProviders?.Count > 0
-                ? agentContext.AIContextProviders
-                : null
-        };
+        var agentOptions = CreateAgentOptions(agentContext);
 
         // The Foundry Responses provider yields an AIAgent directly (no IChatClient surface), so it
         // is built via IFoundryAgentProvider with the harness middleware injected through the
@@ -177,7 +162,8 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
         // ChatClientAgent. Both paths share the agent-level OpenTelemetry wrap below.
         var agent = clientType == AIAgentFrameworkClientType.FoundryResponses
             ? await CreateFoundryResponsesAgentAsync(agentContext, deploymentOrAgentId, agentOptions, cancellationToken)
-            : await CreateChatClientAgentAsync(agentContext, clientType, deploymentOrAgentId, agentOptions, cancellationToken);
+            : await CreateChatClientAgentAsync(
+                agentContext, resilientClient, clientType, deploymentOrAgentId, agentOptions, cancellationToken);
 
         // Wrap with agent-level OpenTelemetry. Sensitive-data capture is gated by the
         // configured content-capture policy (default off) — never hardcoded on.
@@ -187,6 +173,47 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
             .UseOpenTelemetry(configure: c => c.EnableSensitiveData = captureSensitive)
             .Build();
     }
+
+    /// <summary>
+    /// Builds the error for a provider that is not available. It names the settings to fix for that provider,
+    /// when they are known, and never includes their values. The message can be shown outside Development, so the
+    /// providers that are available are logged instead.
+    /// </summary>
+    private AiProviderNotConfiguredException CreateNotConfiguredError(AIAgentFrameworkClientType clientType)
+    {
+        var available = _chatClientFactory.GetAvailableProviders()
+            .Where(p => p.Value).Select(p => p.Key.ToString()).ToList();
+        _logger.LogError(
+            "The {ClientType} provider is not available. Available providers: [{AvailableProviders}]",
+            clientType, available.Count == 0 ? "none" : string.Join(", ", available));
+        var settingsToFix = _chatClientFactory.GetMissingSettings(clientType) is { Count: > 0 } settings
+            ? $"Settings to fix: [{string.Join(", ", settings)}]. "
+            : string.Empty;
+
+        return new AiProviderNotConfiguredException(
+            $"The '{clientType}' AI provider is not configured. {settingsToFix}" +
+            "Set AppConfig.AI.AgentFramework (ClientType, Endpoint, ApiKey, DefaultDeployment) via appsettings.json, " +
+            "user-secrets, or environment variables. For Azure AI Foundry with Claude/Anthropic, use ClientType=Anthropic.");
+    }
+
+    /// <summary>
+    /// Builds the agent options every provider path shares, including any context providers for progressive
+    /// skill disclosure.
+    /// </summary>
+    private static ChatClientAgentOptions CreateAgentOptions(AgentExecutionContext agentContext) => new()
+    {
+        Name = agentContext.Name,
+        Description = agentContext.Description,
+        ChatOptions = new ChatOptions
+        {
+            Instructions = agentContext.Instruction,
+            Tools = agentContext.Tools,
+            Temperature = agentContext.Temperature
+        },
+        AIContextProviders = agentContext.AIContextProviders?.Count > 0
+            ? agentContext.AIContextProviders
+            : null
+    };
 
     /// <inheritdoc />
     public async Task<IChatClient> GetRoutedChatClientAsync(

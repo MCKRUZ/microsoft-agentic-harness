@@ -1,5 +1,8 @@
-using Anthropic.SDK;
-using Anthropic.SDK.Messaging;
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Headers;
+using Anthropic;
+using Anthropic.Core;
 using Application.AI.Common.Exceptions;
 using Azure.AI.Agents.Persistent;
 using Azure.AI.Inference;
@@ -18,6 +21,31 @@ namespace Infrastructure.AI.Factories;
 
 public sealed partial class ChatClientFactory
 {
+    /// <summary>
+    /// The output limit for a Claude request that does not set one. Claude requires a limit, and the SDK's own
+    /// default of 1024 cuts ordinary agent replies short without an error.
+    /// </summary>
+    private const int DefaultAnthropicMaxOutputTokens = 4096;
+
+    private const string ApiKeySetting = "AppConfig:AI:AgentFramework:ApiKey";
+
+    private const string EndpointSetting = "AppConfig:AI:AgentFramework:Endpoint";
+
+    private const string UnusableClaudeKeyMessage =
+        $"The Claude API key contains an unsupported character. Check {ApiKeySetting}.";
+
+    private const string UnusableFoundryClaudeAddressMessage =
+        "The Azure Foundry address for Claude must be a full https address (http is allowed only for this " +
+        "machine), without a user name, password, query string or fragment. " +
+        $"Check {EndpointSetting}.";
+
+    private const string ClaudeCustomHeadersMessage =
+        $"Claude calls are blocked because {ClaudeCustomHeaders.Setting} was set when this app checked it. The " +
+        "Claude SDK can add its headers to every request until the app stops, and one can be another login. " +
+        "Remove it from this app's environment if it is still there, then restart the app.";
+
+    private readonly ConcurrentDictionary<string, byte> _warnedAnthropicSettings = new();
+
     private Task<IChatClient> GetAzureOpenAIChatClientAsync(
         string deploymentName, bool disableProviderRetry, CancellationToken cancellationToken)
     {
@@ -132,8 +160,8 @@ public sealed partial class ChatClientFactory
 
             if (!Uri.TryCreate(config.Endpoint, UriKind.Absolute, out var endpointUri))
             {
-                throw new InvalidOperationException(
-                    $"Invalid Azure AI Inference endpoint URI: '{config.Endpoint}'");
+                throw new AiProviderNotConfiguredException(
+                    $"Invalid Azure AI Inference endpoint: it must be a full address. Check {EndpointSetting}.");
             }
 
             endpointUri = NormalizeAzureAIInferenceEndpoint(endpointUri);
@@ -178,8 +206,12 @@ public sealed partial class ChatClientFactory
         var client = ResolveSdkClient<OpenAIClient>(disableProviderRetry)
             ?? throw new AiProviderNotConfiguredException(
                 "OpenAI is not configured. Set AppConfig:AI:AgentFramework:ApiKey.");
+        var chat = client.GetChatClient(deploymentName).AsIChatClient();
 
-        return Task.FromResult(client.GetChatClient(deploymentName).AsIChatClient());
+        // Checks the client being used, because an app can replace it. Only this type uses the cache marker and
+        // then removes it.
+        return Task.FromResult(
+            client is PromptCachingOpenAIClient ? chat : new CacheMarkerRemovingChatClient(chat));
     }
 
     /// <summary>
@@ -223,7 +255,16 @@ public sealed partial class ChatClientFactory
     /// instead this method targets the native Anthropic Messages API at <c>/anthropic/v1/messages</c>
     /// under the configured Foundry resource endpoint.
     /// </summary>
-    private IChatClient GetAnthropicChatClient(string modelId)
+    /// <remarks>
+    /// Foundry takes the key as <c>x-api-key</c>, not Azure APIM's <c>api-key</c>, but the SDK sends its own
+    /// key setting as a Bearer token, so the key goes in as a header.
+    /// Both of the SDK's credentials are set to null because leaving either unset makes the SDK read it from
+    /// the environment, and a key meant for Anthropic would be sent to Azure.
+    /// A missing address or key fails here. One that is set but cannot be used fails on each call instead, for
+    /// the reason given on <see cref="UnusableChatClient"/>. Only a checked address is logged, because a
+    /// refused one can contain a password.
+    /// </remarks>
+    private IChatClient GetAnthropicChatClient(string modelId, bool disableProviderRetry)
     {
         var config = _appConfig.CurrentValue.AI.AgentFramework;
 
@@ -234,23 +275,25 @@ public sealed partial class ChatClientFactory
                 "Set AppConfig:AI:AgentFramework:Endpoint and ApiKey.");
         }
 
-        // Anthropic.SDK builds absolute URLs to api.anthropic.com — BaseAddress is ignored.
-        // AzureFoundryRewritingHandler intercepts each request and rewrites the URL to Azure.
-        // The x-api-key header is kept as-is: Azure AI Foundry Anthropic endpoint accepts
-        // x-api-key (Anthropic convention), NOT api-key (Azure APIM convention).
-        var handler = new AzureFoundryRewritingHandler(config.Endpoint!)
-        {
-            InnerHandler = new HttpClientHandler()
-        };
-        var anthropicClient = new AnthropicClient(config.ApiKey, new HttpClient(handler));
+        if (!TryGetFoundryClaudeAddress(config.Endpoint, out var address))
+            return new UnusableChatClient(UnusableFoundryClaudeAddressMessage);
 
         _logger?.LogInformation(
             "Creating Anthropic client for model {Model} via Azure Foundry at {Endpoint}",
-            modelId, config.Endpoint);
+            modelId, address);
 
-        // MessagesEndpoint directly implements IChatClient.
-        // Wrap to bake in the model ID for all calls, consistent with other providers.
-        return new ModelBoundChatClient(anthropicClient.Messages, modelId);
+        if (!TryGetUsableClaudeKey(config.ApiKey, out var key))
+            return new UnusableChatClient(UnusableClaudeKeyMessage);
+
+        var options = CreateAnthropicOptions(address, disableProviderRetry) with
+        {
+            ApiKey = null,
+            AuthToken = null,
+            ExtraHeaders = new Dictionary<string, string> { ["x-api-key"] = key }
+        };
+
+        return new AnthropicHarnessChatClient(
+            CreateAnthropicSdkClient(options, modelId), _warnedAnthropicSettings, _logger);
     }
 
     /// <summary>
@@ -259,9 +302,10 @@ public sealed partial class ChatClientFactory
     /// this client IS cached, matching the other providers in this file; the non-cached Foundry
     /// path is a pre-existing wart this method deliberately does not copy.
     /// </summary>
-    private Task<IChatClient> GetAnthropicDirectChatClientAsync(string modelId, CancellationToken cancellationToken)
+    private Task<IChatClient> GetAnthropicDirectChatClientAsync(
+        string modelId, bool disableProviderRetry, CancellationToken cancellationToken)
     {
-        var cacheKey = CacheKey("anthropic_direct", modelId, disableProviderRetry: false);
+        var cacheKey = CacheKey("anthropic_direct", modelId, disableProviderRetry);
 
         return GetOrCreateCachedClientAsync(cacheKey, TimeSpan.FromHours(1), _ =>
         {
@@ -275,138 +319,128 @@ public sealed partial class ChatClientFactory
             _logger?.LogInformation(
                 "Creating AnthropicDirect client for model {Model} against api.anthropic.com", modelId);
 
-            // No endpoint override and no rewriting handler — AnthropicClient's own default
-            // (https://api.anthropic.com) is exactly what this client type is for. The x-api-key
-            // header the SDK sets is already correct for the real API.
-            var anthropicClient = new AnthropicClient(config.ApiKey);
+            if (!TryGetUsableClaudeKey(config.ApiKey, out var key))
+                return Task.FromResult<IChatClient>(new UnusableChatClient(UnusableClaudeKeyMessage));
 
-            IChatClient chatClient = new AnthropicPromptCachingChatClient(anthropicClient.Messages, _appConfig);
-            chatClient = new ModelBoundChatClient(chatClient, modelId);
+            // Setting the key is also what stops the SDK from looking for a credential in the environment.
+            var options = CreateAnthropicOptions(AnthropicDirectBaseUrl, disableProviderRetry) with
+            {
+                ApiKey = key
+            };
 
-            return Task.FromResult(chatClient);
+            // Caching goes inside: it marks the end of the single system prompt the outer client builds.
+            return Task.FromResult<IChatClient>(new AnthropicHarnessChatClient(
+                new AnthropicPromptCachingChatClient(CreateAnthropicSdkClient(options, modelId), _appConfig),
+                _warnedAnthropicSettings,
+                _logger));
         }, cancellationToken);
     }
 
     /// <summary>
-    /// Wraps an <see cref="IChatClient"/> to inject a fixed <c>ModelId</c> into every
-    /// <see cref="ChatOptions"/> before delegating to the inner client. This ensures the
-    /// Anthropic <see cref="Anthropic.SDK.Messaging.MessagesEndpoint"/> always receives
-    /// the model specified at factory construction time, matching the behaviour of
-    /// <c>AsIChatClient(deploymentName)</c> used by the Azure OpenAI and Inference providers.
-    /// </summary>
-    private sealed class ModelBoundChatClient(IChatClient inner, string modelId)
-        : DelegatingChatClient(inner)
-    {
-        public override Task<ChatResponse> GetResponseAsync(
-            IEnumerable<ChatMessage> messages,
-            ChatOptions? options = null,
-            CancellationToken cancellationToken = default)
-        {
-            options ??= new ChatOptions();
-            options.ModelId ??= modelId;
-            return base.GetResponseAsync(messages, options, cancellationToken);
-        }
-
-        public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
-            IEnumerable<ChatMessage> messages,
-            ChatOptions? options = null,
-            CancellationToken cancellationToken = default)
-        {
-            options ??= new ChatOptions();
-            options.ModelId ??= modelId;
-            return base.GetStreamingResponseAsync(messages, options, cancellationToken);
-        }
-    }
-
-    /// <summary>
-    /// Enables Anthropic's native prompt caching (issue #592) by supplying a
-    /// <see cref="ChatOptions.RawRepresentationFactory"/> that pre-populates
-    /// <see cref="MessageParameters.PromptCaching"/> before the SDK's own
-    /// <c>ChatClientHelper.CreateMessageParameters</c> builds the request from it. The SDK then
-    /// automatically cache-tags the last system message and last tool on every call — this
-    /// decorator only has to ask for that once per call, not implement it.
+    /// Trims the key, and returns false if it contains a character neither Claude client type should send.
     /// </summary>
     /// <remarks>
-    /// Reads <c>EnablePromptCaching</c> from <see cref="IOptionsMonitor{TOptions}"/> on every call
-    /// rather than once at construction, so a live config reload takes effect immediately instead
-    /// of only after this factory's client cache entry expires. Never overwrites a
-    /// <c>RawRepresentationFactory</c> the caller already set — this is additive, not a policy
-    /// override.
+    /// Keys loaded from a file often end in a line break. Left to the SDK, a key .NET cannot parse as a Bearer
+    /// value appears in full in the error, which callers log. The SDK does not check the <c>x-api-key</c>
+    /// header, and a line break in it can leave the call waiting for a reply until it times out. Both client
+    /// types use the stricter Bearer rule.
     /// </remarks>
-    private sealed class AnthropicPromptCachingChatClient(IChatClient inner, IOptionsMonitor<AppConfig> appConfig)
-        : DelegatingChatClient(inner)
+    private static bool TryGetUsableClaudeKey(string apiKey, out string key)
     {
-        public override Task<ChatResponse> GetResponseAsync(
-            IEnumerable<ChatMessage> messages,
-            ChatOptions? options = null,
-            CancellationToken cancellationToken = default)
-        {
-            options = ApplyCachingIfEnabled(options);
-            return base.GetResponseAsync(messages, options, cancellationToken);
-        }
+        key = apiKey.Trim();
 
-        public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
-            IEnumerable<ChatMessage> messages,
-            ChatOptions? options = null,
-            CancellationToken cancellationToken = default)
-        {
-            options = ApplyCachingIfEnabled(options);
-            return base.GetStreamingResponseAsync(messages, options, cancellationToken);
-        }
-
-        /// <summary>
-        /// Returns a copy of <paramref name="options"/> with caching applied or cleared to match
-        /// the current <c>AI:AgentFramework:EnablePromptCaching</c> config value.
-        /// </summary>
-        /// <remarks>
-        /// Clones rather than mutating the caller's instance (matching the clone-before-mutate
-        /// idiom used elsewhere in this codebase for a shared <see cref="ChatOptions"/>): the
-        /// caller's instance is typically built once per agent and reused across every turn of
-        /// its conversation, so mutating it in place would leak this decorator's caching state
-        /// onto every other consumer of that instance and could only ever turn caching on, never
-        /// off, once a live config reload changed the setting.
-        /// </remarks>
-        private ChatOptions ApplyCachingIfEnabled(ChatOptions? options)
-        {
-            var clone = options?.Clone() ?? new ChatOptions();
-
-            // Only touch a factory this decorator itself previously set — never overwrite one the
-            // caller supplied for another purpose.
-            if (clone.RawRepresentationFactory is null || clone.RawRepresentationFactory == _cachingFactory)
-            {
-                clone.RawRepresentationFactory = appConfig.CurrentValue.AI.AgentFramework.EnablePromptCaching
-                    ? _cachingFactory
-                    : null;
-            }
-
-            return clone;
-        }
-
-        private static readonly Func<IChatClient, object?> _cachingFactory =
-            _ => new MessageParameters { PromptCaching = PromptCacheType.AutomaticToolsAndSystem };
+        return key.All(c => c is > ' ' and <= '~') && AuthenticationHeaderValue.TryParse($"Bearer {key}", out _);
     }
 
     /// <summary>
-    /// Intercepts every request from <see cref="AnthropicClient"/> and rewrites the URL
-    /// from <c>https://api.anthropic.com/v1/...</c> to <c>{foundryEndpoint}/anthropic/v1/...</c>.
-    /// The <c>x-api-key</c> header set by the SDK is preserved — Azure AI Foundry's Anthropic
-    /// endpoint uses the Anthropic auth convention, not the Azure APIM <c>api-key</c> convention.
+    /// Builds the address Claude is called at under a Foundry endpoint, and returns false if the endpoint is
+    /// malformed or not safe to send the key and prompt to.
     /// </summary>
-    private sealed class AzureFoundryRewritingHandler(string foundryEndpoint) : DelegatingHandler
+    /// <remarks>
+    /// Plain http can be read on the way, so it is allowed only when it stays on this machine. User info, a
+    /// query string and a fragment have no use here and can contain a password.
+    /// The result is built from the parsed address that was checked, not from the setting's text, so a part that
+    /// was refused cannot come back. That also drops an <c>@</c> with nothing before it.
+    /// </remarks>
+    private static bool TryGetFoundryClaudeAddress(string endpoint, out string address)
     {
-        private readonly string _foundryBase = foundryEndpoint.TrimEnd('/');
+        address = string.Empty;
 
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            if (request.RequestUri is not null)
-            {
-                // e.g. /v1/messages → https://<resource>.services.ai.azure.com/anthropic/v1/messages
-                var path = request.RequestUri.PathAndQuery;
-                request.RequestUri = new Uri(_foundryBase + "/anthropic" + path);
-            }
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri))
+            return false;
 
-            return base.SendAsync(request, cancellationToken);
-        }
+        var isEncryptedOrLocal =
+            uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && IsThisMachine(uri));
+
+        if (!isEncryptedOrLocal || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
+            return false;
+
+        address = uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped)
+            .TrimEnd('/') + "/anthropic";
+
+        // .NET accepts some hosts, then rewrites them into ones it cannot read again.
+        return Uri.TryCreate(address, UriKind.Absolute, out _);
     }
+
+    /// <summary>
+    /// <see cref="Uri.IsLoopback"/> also accepts old-style addresses such as <c>[::127.0.0.1]</c>, which are sent
+    /// out over the network, so an IP address must pass <see cref="IPAddress.IsLoopback"/> too.
+    /// </summary>
+    private static bool IsThisMachine(Uri uri) =>
+        uri.IsLoopback && (!IPAddress.TryParse(uri.DnsSafeHost, out var ip) || IPAddress.IsLoopback(ip));
+
+    /// <summary>
+    /// The SDK settings both Claude client types share. The caller adds the credential.
+    /// </summary>
+    /// <remarks>
+    /// Every value is explicit because the SDK's own choice is wrong here, or comes from the environment:
+    /// <list type="bullet">
+    ///   <item>The SDK's own connection follows redirects, which carry the <c>x-api-key</c> header and can
+    ///   carry the prompt to another address, so it is replaced with one that does not. The replacement keeps
+    ///   the SDK's other choices, except that plain http, which is allowed only on this machine, never uses a
+    ///   proxy that could read it. It has no time limit of its own, because .NET's default of 100 seconds would
+    ///   end a call before the SDK's timeout does. It also accepts gzip replies.</item>
+    ///   <item>An unset base address comes from <c>ANTHROPIC_BASE_URL</c>.</item>
+    ///   <item>An unset timeout depends on the output limit: as little as 30 seconds without streaming, however
+    ///   long the model thinks.</item>
+    ///   <item>Unset telemetry writes the SDK's own traces, and an environment variable can add message text
+    ///   to them.</item>
+    /// </list>
+    /// Before a retry, the SDK waits as long as the server asks. <see cref="ClaudeRetryWaitLimitHandler"/> limits
+    /// that wait. It is left out when the SDK's retries are off, because a fallback chain has its own retry rules.
+    /// </remarks>
+    private ClientOptions CreateAnthropicOptions(string baseUrl, bool disableProviderRetry)
+    {
+        HttpMessageHandler handler = new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            UseProxy = new Uri(baseUrl).Scheme == Uri.UriSchemeHttps,
+            AutomaticDecompression = DecompressionMethods.GZip
+        };
+
+        if (!disableProviderRetry)
+            handler = new ClaudeRetryWaitLimitHandler(handler, _logger);
+
+        return new ClientOptions
+        {
+            BaseUrl = baseUrl,
+            MaxRetries = disableProviderRetry ? 0 : ClientOptions.DefaultMaxRetries,
+            Timeout = ClientOptions.DefaultTimeout,
+            OpenTelemetry = false,
+            HttpClient = new HttpClient(handler)
+            {
+                Timeout = Timeout.InfiniteTimeSpan
+            }
+        };
+    }
+
+    /// <summary>
+    /// Creates the SDK client for both Claude client types, or an <see cref="UnusableChatClient"/> when
+    /// <see cref="ClaudeCustomHeaders"/> blocks Claude calls. Every SDK client must be created here, so that none
+    /// skips that check.
+    /// </summary>
+    private static IChatClient CreateAnthropicSdkClient(ClientOptions options, string modelId) =>
+        ClaudeCustomHeaders.BlockCalls
+            ? new UnusableChatClient(ClaudeCustomHeadersMessage)
+            : new AnthropicClient(options).AsIChatClient(modelId, DefaultAnthropicMaxOutputTokens);
 }

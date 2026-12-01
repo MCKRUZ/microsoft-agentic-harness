@@ -9,7 +9,7 @@ namespace Domain.AI.Resilience;
 /// fallback from this value rather than from the exception's .NET type. Provider SDKs
 /// disagree on the exception type they throw for the same HTTP status — Azure OpenAI throws
 /// <c>ClientResultException</c>, Azure AI Inference throws <c>RequestFailedException</c>, and
-/// Anthropic throws <c>HttpRequestException</c> — so type-based handling silently covers only
+/// Anthropic throws <c>AnthropicApiException</c> — so type-based handling silently covers only
 /// whichever provider happens to match.
 /// </para>
 /// <para>
@@ -61,8 +61,9 @@ public enum ProviderFailureKind
 
     /// <summary>
     /// A failure that will never succeed against <i>this</i> provider however many times it is
-    /// repeated, but that another provider in the chain may serve — a missing model deployment
-    /// or a request this provider rejects as malformed.
+    /// repeated, but that another provider in the chain may serve — a missing model deployment,
+    /// a request this provider rejects as malformed, or a setting of this provider's that is
+    /// missing or cannot be used.
     /// </summary>
     FatalForProvider = 2,
 
