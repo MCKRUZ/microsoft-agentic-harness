@@ -99,7 +99,7 @@ public sealed class ResponseInjectionScrubberTests
     public void Sanitize_DirectiveKeywordFarFromMarkers_StillDetects()
     {
         // Padding is a repeated WORD, not a repeated character: a long run of one character
-        // (e.g. "aaaa...") is itself what Base64BlockPattern flags, which would make this test pass
+        // (e.g. "aaaa...") is itself what EncodedBlocks flags, which would make this test pass
         // for the wrong reason. "always" is used as the sole directive keyword — deliberately not
         // paired with "ignore"/"override"/"disregard" near "previous"/"prior"/"system"/etc., which is
         // InstructionOverridePattern's own trigger shape and would likewise make this pass without

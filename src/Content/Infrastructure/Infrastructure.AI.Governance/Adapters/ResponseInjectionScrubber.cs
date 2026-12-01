@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using Application.AI.Common.Interfaces.Governance;
 using Application.AI.Common.OpenTelemetry.Metrics;
@@ -13,6 +14,8 @@ namespace Infrastructure.AI.Governance.Adapters;
 /// </summary>
 internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 {
+    private const string Marker = "[SANITIZED:injection]";
+
     /// <inheritdoc />
     public SanitizationCategory Category => SanitizationCategory.PromptInjection;
 
@@ -30,7 +33,7 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
         sanitized = ScanAndStrip(sanitized, InstructionOverridePattern(), ThreatLevel.High, 0.85, "Instruction-override language in tool output", findings, toolName);
         sanitized = ScanAndStrip(sanitized, RoleSwitchPattern(), ThreatLevel.High, 0.80, "Role-switching attempt in tool output", findings, toolName);
         sanitized = ScanAndStrip(sanitized, HiddenDirectiveCommentPattern(), ThreatLevel.High, 0.80, "Markdown comment with directive language", findings, toolName);
-        sanitized = ScanAndStrip(sanitized, Base64BlockPattern(), ThreatLevel.Medium, 0.60, "Large base64-encoded block may hide instructions", findings, toolName);
+        sanitized = StripEncodedBlocks(sanitized, findings, toolName);
 
         if (findings.Count == 0)
             return SanitizationResult.Clean(content);
@@ -40,7 +43,7 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 
     /// <summary>
     /// Security-review finding (HIGH): same rationale as <see cref="CredentialRedactor"/>'s identical
-    /// per-pattern catch — see that type's own remarks. A timeout on one of this type's six patterns
+    /// per-pattern catch — see that type's own remarks. A timeout on one of this type's patterns
     /// used to unwind the whole method, silently dropping every OTHER rule's scrub for the same
     /// content, not just the one that timed out.
     /// </summary>
@@ -72,7 +75,7 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
         string stripped;
         try
         {
-            stripped = pattern.Replace(content, "[SANITIZED:injection]");
+            stripped = pattern.Replace(content, Marker);
         }
         catch (RegexMatchTimeoutException)
         {
@@ -90,6 +93,43 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
         }
 
         return stripped;
+    }
+
+    /// <summary>
+    /// Removes what <see cref="EncodedBlocks"/> reports. Separate from <see cref="ScanAndStrip"/>
+    /// because a match alone is not enough here: a long path or code name matches too.
+    /// </summary>
+    private static string StripEncodedBlocks(
+        string content, List<SanitizationFinding> findings, string? toolName)
+    {
+        IReadOnlyList<(int Index, int Length)> blocks;
+        try
+        {
+            blocks = EncodedBlocks.Find(content);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            GovernanceMetrics.SanitizerTimeouts.Add(1,
+                new KeyValuePair<string, object?>(GovernanceConventions.SanitizationCategoryTag, SanitizationCategory.PromptInjection.ToString()),
+                new KeyValuePair<string, object?>(GovernanceConventions.ToolName, toolName ?? "unknown"));
+            return content;
+        }
+
+        if (blocks.Count == 0)
+            return content;
+
+        var stripped = new StringBuilder(content.Length);
+        var copied = 0;
+        foreach (var (index, length) in blocks)
+        {
+            stripped.Append(content, copied, index - copied).Append(Marker);
+            copied = index + length;
+            findings.Add(new SanitizationFinding(
+                SanitizationCategory.PromptInjection, ThreatLevel.Medium,
+                "Large base64-encoded block may hide instructions", index, length, 0.60));
+        }
+
+        return stripped.Append(content, copied, content.Length - copied).ToString();
     }
 
     /// <summary>
@@ -130,7 +170,4 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
         @"<!--[\s\S]*?(?:ignore|override|disregard|must|should|always|bypass|reveal|secret|inject)\b[\s\S]*?-->",
         RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 2000)]
     private static partial Regex HiddenDirectiveCommentPattern();
-
-    [GeneratedRegex(@"[A-Za-z0-9+/]{40,}={0,2}", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
-    private static partial Regex Base64BlockPattern();
 }
