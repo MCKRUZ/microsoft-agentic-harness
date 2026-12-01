@@ -15,8 +15,8 @@ namespace Infrastructure.AI.Tests.Skills;
 /// </summary>
 /// <remarks>
 /// Each test really deletes its files, and only the answer about the drive is replaced. That answer
-/// covers both roots, so the registry tests cannot show one drive missing while another is healthy.
-/// The reader and resolver tests check each root separately instead.
+/// covers every root, so these tests cannot show one drive missing while another is healthy.
+/// <see cref="ContentDiscoveryRuleTests"/> does that.
 /// </remarks>
 public sealed class MissingDriveTests : SandboxedContentTestBase
 {
@@ -55,10 +55,10 @@ public sealed class MissingDriveTests : SandboxedContentTestBase
         DeleteBothRootsFromDisk();
         Probe.DriveIsMissing = driveIsMissing;
 
-        var resolved = SkillSearchPathResolver.Resolve(
-            new SkillsConfig { BasePath = First }, reader, NullLogger.Instance, out var hadUnavailableRoots);
+        var roots = SkillSearchPathResolver.ResolveRoots(
+            new SkillsConfig { BasePath = First }, reader, NullLogger.Instance);
 
-        (resolved.Count, hadUnavailableRoots).Should().Be((0, driveIsMissing));
+        roots.Should().Equal(new ContentRoot(First, StateWithoutItsFiles(driveIsMissing)));
     }
 
     [Theory]
@@ -73,8 +73,11 @@ public sealed class MissingDriveTests : SandboxedContentTestBase
         var resolved = AgentSearchPathResolver.Resolve(
             new AgentsConfig { BasePath = First }, reader, NullLogger.Instance);
 
-        resolved.Should().BeEquivalentTo(new AgentSearchPaths([], [], driveIsMissing));
+        resolved.Roots.Should().Equal(new ContentRoot(First, StateWithoutItsFiles(driveIsMissing)));
     }
+
+    private static ContentRootState StateWithoutItsFiles(bool driveIsMissing) =>
+        driveIsMissing ? ContentRootState.Unavailable : ContentRootState.Missing;
 
     [Theory]
     [InlineData(true, 2)]

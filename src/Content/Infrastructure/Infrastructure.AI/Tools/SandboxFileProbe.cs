@@ -56,6 +56,43 @@ internal class SandboxFileProbe
         PathSyntax.IsExact(path) ? ReadLinkCount(path) : HardLinkInspector.LinkCount.Unknown;
 
     /// <summary>
+    /// Returns whether the drive that holds a path is there, or the share when the path is a whole share.
+    /// When it is not, what is on it can be reported as not found, which does not mean it was deleted.
+    /// </summary>
+    /// <remarks>
+    /// A drive may be asked about whenever a path on it may. A share may not, because an operator may
+    /// have named only part of it. So it is asked about only when the path is the whole share, exactly as
+    /// written. Below that no question is needed, because an offline share is reported as an error.
+    /// </remarks>
+    /// <param name="checkedPath">A path that may be asked about.</param>
+    /// <param name="error">What the operating system reported. Set only when the drive is not there.</param>
+    public bool IsDrivePresent(string checkedPath, out IOException? error)
+    {
+        error = null;
+        var path = PathSyntax.RestoreRoot(checkedPath);
+        var root = Path.GetPathRoot(path)!;
+        var isNetwork = PathSyntax.IsNetwork(path);
+        if (isNetwork && PathSyntax.TrimSeparators(path) != PathSyntax.TrimSeparators(root))
+            return true;
+
+        try
+        {
+            GetAttributes(isNetwork ? path : root);
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Only a drive that is there can refuse to be read.
+            return true;
+        }
+        catch (IOException ex)
+        {
+            error = ex;
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Returns the device a Windows drive letter stands for, or <see langword="null"/> when there is
     /// none. Asks nothing of the drive, so it is safe for one mapped to another machine.
     /// </summary>

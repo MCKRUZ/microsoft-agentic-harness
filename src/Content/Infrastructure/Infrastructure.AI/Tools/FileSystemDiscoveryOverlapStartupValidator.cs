@@ -37,8 +37,9 @@ namespace Infrastructure.AI.Tools;
 /// <para>
 /// <b>When a path cannot be resolved.</b> A loop of links, or too many, is a refusal on either side. A path
 /// that cannot be inspected is logged and compared as far as it is known. One that leads to a place nobody
-/// named is logged and skipped, because nothing in it is allowed. A content root that is not a usable path is
-/// skipped with a warning, as the registries skip it, but an allowed base path like that is a refusal.
+/// named is logged and skipped, because nothing in it is allowed. An allowed base path that is not usable is a
+/// refusal. A content root like that is logged, as the registries skip it. If that is because of a link that
+/// cannot be followed, it is still compared as far as it is known. Otherwise there is nothing to compare.
 /// </para>
 /// <para>
 /// <b>Roots are read when the host starts, and this validator is registered after
@@ -105,7 +106,7 @@ public sealed class FileSystemDiscoveryOverlapStartupValidator : IHostedService
     /// </exception>
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        // Tolerance differs by side. A content root that is not a usable path is skipped, as the registries
+        // Tolerance differs by side. A content root that is not a usable path is logged, as the registries
         // skip it. An allowed base path that is not usable is a refusal, because it can never be checked.
         var bases = ResolveAll(_allowedBasePaths, "allowed base path", skipUnusable: false);
         var roots = ResolveAll(_rootPaths(), "skill/agent root", skipUnusable: true);
@@ -186,8 +187,9 @@ public sealed class FileSystemDiscoveryOverlapStartupValidator : IHostedService
                 return false;
 
             case SandboxPathStatus.Unusable:
+                // The part before an unsupported link is still allowed, so it is still compared.
                 HandleUnusable(root.Setting, kind, skipUnusable);
-                return false;
+                return root.Location is not null;
 
             case SandboxPathStatus.TooManyLinks:
                 // Not knowing where a path leads is a refusal: an unresolved link could point into (or out of)
@@ -213,9 +215,13 @@ public sealed class FileSystemDiscoveryOverlapStartupValidator : IHostedService
                 "skill/agent content roots.", error);
         }
 
-        // The registries skip a path they cannot use; so does this, rather than turning a tolerated bad
-        // entry into a failed boot with an unrelated stack trace.
-        _logger.LogWarning(error, "Skipping unusable {Kind} '{Path}' in the discovery-overlap check", kind, path);
+        // Tolerated here as it is by the registries, rather than turned into a failed boot with an
+        // unrelated stack trace.
+        _logger.LogWarning(
+            error,
+            "The {Kind} '{Path}' is not a usable path, so only a part of it that is known, if any, is checked " +
+            "for overlap",
+            kind, path);
     }
 
     private static string BuildFailureMessage(IReadOnlyList<Overlap> overlaps)

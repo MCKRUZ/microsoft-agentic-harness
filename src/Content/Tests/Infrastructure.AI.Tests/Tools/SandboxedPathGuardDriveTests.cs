@@ -16,7 +16,7 @@ public sealed class SandboxedPathGuardDriveTests
     [SkippableFact]
     public void IsDrivePresent_DriveIsThere_AsksOnlyAboutTheDrive()
     {
-        var isPresent = Guard().IsDrivePresent(@"E:\skills\x");
+        var isPresent = Guard().IsDrivePresent(@"E:\skills\x", out _);
 
         isPresent.Should().BeTrue();
         _disk.Asked.Should().Equal(@"attributes E:\");
@@ -28,7 +28,7 @@ public sealed class SandboxedPathGuardDriveTests
         var guard = Guard();
         _disk.Missing.Add(@"E:\");
 
-        guard.IsDrivePresent(@"E:\skills\x").Should().BeFalse();
+        guard.IsDrivePresent(@"E:\skills\x", out _).Should().BeFalse();
     }
 
     [SkippableFact]
@@ -37,7 +37,7 @@ public sealed class SandboxedPathGuardDriveTests
         var guard = Guard();
         _disk.Offline.Add(@"E:\");
 
-        guard.IsDrivePresent(@"E:\skills\x").Should().BeFalse();
+        guard.IsDrivePresent(@"E:\skills\x", out _).Should().BeFalse();
     }
 
     [SkippableFact]
@@ -46,17 +46,33 @@ public sealed class SandboxedPathGuardDriveTests
         var guard = Guard();
         _disk.Unreadable.Add(@"E:\");
 
-        guard.IsDrivePresent(@"E:\skills\x").Should().BeTrue(
+        guard.IsDrivePresent(@"E:\skills\x", out _).Should().BeTrue(
             "a refusal to read the drive shows that it is there, and deleted content must still be removed");
     }
 
     [SkippableFact]
-    public void IsDrivePresent_NetworkPath_AsksNothing()
+    public void IsDrivePresent_FolderOnAShare_AsksNothing()
     {
-        var isPresent = Guard().IsDrivePresent(@"\\trusted\share\team\skills");
+        var isPresent = Guard().IsDrivePresent(@"\\trusted\share\team\skills", out _);
 
         isPresent.Should().BeTrue();
         _disk.Asked.Should().BeEmpty("an operator may have named only part of the share");
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IsDrivePresent_WholeShare_AsksAboutExactlyThatPath(bool isOffline)
+    {
+        var guard = Guard();
+        if (isOffline)
+            _disk.Offline.Add(@"\\trusted\share");
+
+        var isPresent = guard.IsDrivePresent(@"\\trusted\share", out var error);
+
+        (isPresent, error is not null).Should().Be((!isOffline, isOffline));
+        _disk.Asked.Should().Equal(
+            [@"attributes \\trusted\share"], "another spelling could make a share that is there look missing");
     }
 
     private SandboxedPathGuard Guard()

@@ -34,14 +34,14 @@ public abstract class SandboxedSkillFileReaderBase : ISkillFileReader
     public string ReadText(string path)
     {
         var fullPath = ValidateForRead(path);
-        return File.ReadAllText(fullPath);
+        return File.ReadAllText(ToDiskPath(fullPath));
     }
 
     /// <inheritdoc />
     public async Task<string> ReadTextAsync(string path, CancellationToken cancellationToken = default)
     {
         var fullPath = ValidateForRead(path);
-        return await File.ReadAllTextAsync(fullPath, System.Text.Encoding.UTF8, cancellationToken);
+        return await File.ReadAllTextAsync(ToDiskPath(fullPath), System.Text.Encoding.UTF8, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -56,14 +56,14 @@ public abstract class SandboxedSkillFileReaderBase : ISkillFileReader
         var guard = CurrentGuard();
         var fullPath = Resolve(path);
 
-        if (!Directory.Exists(fullPath))
+        if (!Directory.Exists(ToDiskPath(fullPath)))
         {
             ThrowIfDriveIsMissing(path, fullPath);
             throw new DirectoryNotFoundException($"Directory not found: {path}");
         }
 
         var results = new List<string>();
-        foreach (var subdirectory in Directory.EnumerateDirectories(fullPath))
+        foreach (var subdirectory in ListDirectories(fullPath))
         {
             // Re-checked rather than trusted because it was enumerated from inside the sandbox: a
             // junction planted in a skill root enumerates with a legitimate-looking literal path,
@@ -83,6 +83,18 @@ public abstract class SandboxedSkillFileReaderBase : ISkillFileReader
 
     /// <summary>The guard that confines reads right now.</summary>
     private protected abstract SandboxedPathGuard CurrentGuard();
+
+    /// <summary>
+    /// Returns where a checked path is read from, which is always that same path. Only a test replaces
+    /// this, so that a made-up drive or share never reaches the operating system.
+    /// </summary>
+    /// <param name="checkedPath">A path the guard has allowed.</param>
+    private protected virtual string ToDiskPath(string checkedPath) => checkedPath;
+
+    /// <summary>Lists a checked directory. Only a test replaces this, for the same reason.</summary>
+    /// <param name="checkedPath">A path the guard has allowed.</param>
+    private protected virtual IEnumerable<string> ListDirectories(string checkedPath) =>
+        Directory.EnumerateDirectories(checkedPath);
 
     /// <summary>The refusal text for a path outside this reader's sandbox.</summary>
     /// <param name="path">The path that was refused, as the caller supplied it.</param>
@@ -129,7 +141,7 @@ public abstract class SandboxedSkillFileReaderBase : ISkillFileReader
     private bool Exists(string path, Func<string, bool> isThere)
     {
         var fullPath = Resolve(path);
-        if (isThere(fullPath))
+        if (isThere(ToDiskPath(fullPath)))
             return true;
 
         ThrowIfDriveIsMissing(path, fullPath);
@@ -142,8 +154,11 @@ public abstract class SandboxedSkillFileReaderBase : ISkillFileReader
     /// </summary>
     private void ThrowIfDriveIsMissing(string path, string fullPath)
     {
-        if (!CurrentGuard().IsDrivePresent(fullPath))
-            throw new SkillPathUnavailableException($"The drive holding this skill content is not available: {path}");
+        if (!CurrentGuard().IsDrivePresent(fullPath, out var error))
+        {
+            throw new SkillPathUnavailableException(
+                $"The drive holding this skill content is not available: {path}", error);
+        }
     }
 
     /// <summary>
@@ -153,7 +168,7 @@ public abstract class SandboxedSkillFileReaderBase : ISkillFileReader
     {
         var fullPath = Resolve(path);
 
-        var fileInfo = new FileInfo(fullPath);
+        var fileInfo = new FileInfo(ToDiskPath(fullPath));
         if (!fileInfo.Exists)
         {
             ThrowIfDriveIsMissing(path, fullPath);

@@ -8,8 +8,8 @@ namespace Infrastructure.AI.Tools;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Shared by the guard, the permission check and everything at startup that creates or compares
-/// folders, because they all ask which entry a path really names. If their answers differed, a
+/// Shared by the guard, the permission check, the sandbox's startup checks and the code that creates
+/// missing roots, because they all ask which entry a path really names. If their answers differed, a
 /// startup check could pass a folder layout the sandbox then treats as overlapping, or a permission
 /// check could judge a different file from the one opened.
 /// </para>
@@ -115,16 +115,14 @@ internal sealed class SandboxPathCanonicalizer
     public SandboxPathResolution ExamineSetting(string setting) =>
         NormalizeOrNull(setting) is { } normalized
             ? _resolver.ResolveConfigured(normalized, _policy.With([normalized]))
-            : new SandboxPathResolution(SandboxPathStatus.Unusable);
+            : new SandboxPathResolution(SandboxPathStatus.Unusable, []);
 
-    private SandboxRoot ToRoot(string setting, string? normalizedPath, SandboxTouchPolicy namedPlaces)
-    {
-        if (normalizedPath is null)
-            return new SandboxRoot(setting, null, SandboxPathStatus.Unusable);
-
-        var resolution = _resolver.ResolveConfigured(normalizedPath, namedPlaces);
-        return new SandboxRoot(setting, resolution.Location ?? resolution.Furthest, resolution.Status);
-    }
+    private SandboxRoot ToRoot(string setting, string? normalizedPath, SandboxTouchPolicy namedPlaces) =>
+        new(
+            setting,
+            normalizedPath is null
+                ? new SandboxPathResolution(SandboxPathStatus.Unusable, [])
+                : _resolver.ResolveConfigured(normalizedPath, namedPlaces));
 
     private static string? NormalizeOrNull(string setting) =>
         ConfiguredPath.TryNormalize(setting, out var normalized) ? normalized : null;

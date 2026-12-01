@@ -33,7 +33,8 @@ internal static class SkillSearchPathResolver
     /// filters to directories that actually exist, checked through <paramref name="fileReader"/> so
     /// the sandbox boundary is preserved. A configured path that does not exist is logged and
     /// skipped, never treated as an error — a template consumer's unused <c>AdditionalPaths</c> entry
-    /// must not break discovery of everything else.
+    /// must not break discovery of everything else. Only these directories may be opened or watched. Even
+    /// opening another root could contact wherever it leads.
     /// </summary>
     /// <param name="skillsConfig">The configured skill search paths, or <see langword="null"/>.</param>
     /// <param name="fileReader">Sandboxed reader used for the existence check (issue #247).</param>
@@ -41,36 +42,30 @@ internal static class SkillSearchPathResolver
     /// <returns>The absolute, existing directories to scan. Empty when none are configured or none exist.</returns>
     public static IReadOnlyList<string> Resolve(
         SkillsConfig? skillsConfig, ISkillFileReader fileReader, ILogger logger) =>
-        Resolve(skillsConfig, fileReader, logger, out _);
+        ContentRoot.AvailablePaths(ResolveRoots(skillsConfig, fileReader, logger));
 
     /// <summary>
-    /// Does the same as the other overload, and also reports whether a root was left out because it
-    /// cannot be checked right now.
+    /// Returns every root that can be resolved, in order, and whether it may be scanned. A caller that
+    /// keeps track of skills needs them all, because what it may keep depends on why a root cannot be
+    /// used. A blank entry is skipped, and a malformed one is logged and skipped.
     /// </summary>
-    /// <remarks>
-    /// The root stays out of the result because callers open what they are given, and a watcher would
-    /// contact wherever an unchecked path leads. A caller that keeps track of skills needs the flag,
-    /// because nothing under that root has been shown to be deleted.
-    /// </remarks>
-    /// <param name="skillsConfig">As for the other overload.</param>
-    /// <param name="fileReader">As for the other overload.</param>
-    /// <param name="logger">As for the other overload.</param>
-    /// <param name="hadUnavailableRoots">Whether any root was left out for that reason.</param>
-    /// <returns>As for the other overload.</returns>
-    public static IReadOnlyList<string> Resolve(
-        SkillsConfig? skillsConfig, ISkillFileReader fileReader, ILogger logger, out bool hadUnavailableRoots)
+    /// <param name="skillsConfig">As for <see cref="Resolve"/>.</param>
+    /// <param name="fileReader">As for <see cref="Resolve"/>.</param>
+    /// <param name="logger">As for <see cref="Resolve"/>.</param>
+    /// <exception cref="SkillPathRefusedException">A root leads outside the sandbox.</exception>
+    public static IReadOnlyList<ContentRoot> ResolveRoots(
+        SkillsConfig? skillsConfig, ISkillFileReader fileReader, ILogger logger)
     {
         ArgumentNullException.ThrowIfNull(fileReader);
 
-        hadUnavailableRoots = false;
-        var paths = skillsConfig?.AllPaths.ToList() ?? [];
+        var paths = skillsConfig?.AllPaths.Where(path => !string.IsNullOrWhiteSpace(path)).ToList() ?? [];
         if (paths.Count == 0)
         {
             logger.LogInformation("No skill paths configured in AppConfig.AI.Skills — skipping skill discovery");
             return [];
         }
 
-        var resolved = new List<string>();
+        var roots = new List<ContentRoot>();
         foreach (var p in paths)
         {
             string abs;
@@ -88,40 +83,44 @@ internal static class SkillSearchPathResolver
                 continue;
             }
 
-            bool exists;
-            try
-            {
-                exists = fileReader.DirectoryExists(abs);
-            }
-            catch (ArgumentException ex)
-            {
-                // The sandbox's input validation rejects the path (shell metacharacters such as "R;D",
-                // or traversal sequences). Skip this root rather than end discovery of the others (#831).
-                // An error, not a warning: no skills at all are loaded from a root configured this way.
-                // A SkillPathRefusedException is not caught and still propagates.
-                logger.LogError(ex,
-                    "Skill root {Path} contains characters the skill sandbox rejects, so no skills are loaded from it",
-                    abs);
-                continue;
-            }
-            catch (SkillPathUnavailableException ex)
-            {
-                logger.LogError(ex,
-                    "Skill root {Path} cannot be checked right now, so its skills cannot be loaded or refreshed",
-                    abs);
-                hadUnavailableRoots = true;
-                continue;
-            }
-
-            if (exists)
-                resolved.Add(abs);
-            else
-                logger.LogWarning("Skill path not found, skipping: {Path}", abs);
+            roots.Add(new ContentRoot(abs, Check(abs, fileReader, logger)));
         }
 
-        if (resolved.Count == 0)
+        if (ContentRoot.AvailablePaths(roots).Count == 0)
             logger.LogWarning("No valid skill paths found — skill discovery produced no results");
 
-        return resolved;
+        return roots;
+    }
+
+    // A SkillPathRefusedException is not caught, so it stops discovery.
+    private static ContentRootState Check(string root, ISkillFileReader fileReader, ILogger logger)
+    {
+        try
+        {
+            if (fileReader.DirectoryExists(root))
+                return ContentRootState.Available;
+
+            logger.LogWarning("Skill path not found, skipping: {Path}", root);
+            return ContentRootState.Missing;
+        }
+        catch (ArgumentException ex)
+        {
+            // The sandbox's input validation rejects the path (shell metacharacters such as "R;D",
+            // or traversal sequences). Skip this root rather than end discovery of the others (#831).
+            // An error, not a warning: no skills at all are loaded from a root configured this way.
+            // Counts as missing, not unavailable: its skills get one refresh for a bad setting to be
+            // fixed. Any longer, and real deletions might never be recorded.
+            logger.LogError(ex,
+                "Skill root {Path} contains characters the skill sandbox rejects, so no skills are loaded from it",
+                root);
+            return ContentRootState.Missing;
+        }
+        catch (SkillPathUnavailableException ex)
+        {
+            logger.LogError(ex,
+                "Skill root {Path} cannot be checked right now, so its skills cannot be loaded or refreshed",
+                root);
+            return ContentRootState.Unavailable;
+        }
     }
 }

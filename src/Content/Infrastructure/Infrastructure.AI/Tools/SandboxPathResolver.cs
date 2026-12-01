@@ -89,12 +89,12 @@ internal sealed class SandboxPathResolver
         var path = PathSyntax.RestoreRoot(normalizedPath);
         return PathSyntax.IsExact(path)
             ? Walk(path, policy)
-            : new SandboxPathResolution(SandboxPathStatus.Unusable);
+            : new SandboxPathResolution(SandboxPathStatus.Unusable, []);
     }
 
     private SandboxPathResolution Walk(string path, SandboxTouchPolicy policy)
     {
-        string? furthest = null;
+        var steps = new List<string>();
 
         // The path being asked about. Null while only text is being examined, because an error about
         // text says nothing about what is on disk.
@@ -104,20 +104,20 @@ internal sealed class SandboxPathResolver
             for (var followed = 0; followed <= MaxLinksFollowed; followed++)
             {
                 if (ToSafeFullPath(path) is not { } fullPath)
-                    return new SandboxPathResolution(SandboxPathStatus.Unusable, Furthest: furthest);
+                    return new SandboxPathResolution(SandboxPathStatus.Unusable, steps);
 
                 var trimmed = PathSyntax.TrimSeparators(fullPath);
                 if (!policy.MayTouch(trimmed))
-                    return new SandboxPathResolution(SandboxPathStatus.NotNamed);
+                    return new SandboxPathResolution(SandboxPathStatus.NotNamed, steps) { Rejected = trimmed };
 
-                furthest = trimmed;
-                var followedLink = TryFollowLink(fullPath, ref inspecting, out path);
+                steps.Add(trimmed);
+                var followedLink = TryFollowLink(fullPath, ref inspecting, out path, out var endsAtMissingName);
                 inspecting = null;
                 if (!followedLink)
-                    return ToResolution(path, furthest);
+                    return ToResolution(path, steps, endsAtMissingName);
             }
 
-            return new SandboxPathResolution(SandboxPathStatus.TooManyLinks, Furthest: furthest);
+            return new SandboxPathResolution(SandboxPathStatus.TooManyLinks, steps);
         }
         catch (Exception ex) when (inspecting is not null
                                    && ex is (IOException and not UnsupportedLinkTargetException)
@@ -125,26 +125,30 @@ internal sealed class SandboxPathResolver
         {
             // Something exists but could not be read. It cannot be ruled out as a link, so it is
             // refused rather than trusted as written. Nothing below it may be asked about.
-            return new SandboxPathResolution(
-                SandboxPathStatus.Unreadable,
-                Furthest: furthest,
-                Obstacle: new SandboxPathObstacle(PathSyntax.TrimSeparators(inspecting), ex));
+            return new SandboxPathResolution(SandboxPathStatus.Unreadable, steps)
+            {
+                Obstacle = new SandboxPathObstacle(PathSyntax.TrimSeparators(inspecting), ex),
+            };
         }
         catch (Exception ex) when (ex is IOException
                                       or UnauthorizedAccessException
                                       or ArgumentException
                                       or NotSupportedException)
         {
-            return new SandboxPathResolution(SandboxPathStatus.Unusable, Furthest: furthest);
+            return new SandboxPathResolution(SandboxPathStatus.Unusable, steps);
         }
     }
 
     // Checked again because a short name can expand to one that is not used as written.
-    private static SandboxPathResolution ToResolution(string linkFreePath, string furthest) =>
+    private static SandboxPathResolution ToResolution(
+        string linkFreePath, IReadOnlyList<string> steps, bool endsAtMissingName) =>
         PathSyntax.IsExact(linkFreePath)
-            ? new SandboxPathResolution(
-                SandboxPathStatus.Resolved, PathSyntax.TrimSeparators(linkFreePath), furthest)
-            : new SandboxPathResolution(SandboxPathStatus.Unusable, Furthest: furthest);
+            ? new SandboxPathResolution(SandboxPathStatus.Resolved, steps)
+            {
+                Location = PathSyntax.TrimSeparators(linkFreePath),
+                EndsAtMissingName = endsAtMissingName,
+            }
+            : new SandboxPathResolution(SandboxPathStatus.Unusable, steps);
 
     private static string? ToSafeFullPath(string path)
     {
@@ -160,11 +164,14 @@ internal sealed class SandboxPathResolver
 
     /// <summary>
     /// Returns whether <paramref name="fullPath"/> contains a link. If so, <paramref name="result"/>
-    /// is the whole path rewritten through the first one. Otherwise, it is the link-free path.
+    /// is the whole path rewritten through the first one. Otherwise, it is the link-free path, and
+    /// <paramref name="endsAtMissingName"/> is whether a name in it does not exist.
     /// <paramref name="inspecting"/> is set before each question, so it names the one that failed.
     /// </summary>
-    private bool TryFollowLink(string fullPath, ref string? inspecting, out string result)
+    private bool TryFollowLink(
+        string fullPath, ref string? inspecting, out string result, out bool endsAtMissingName)
     {
+        endsAtMissingName = false;
         result = Path.GetPathRoot(fullPath)!;
         var names = fullPath[result.Length..].Split(
             Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
@@ -177,6 +184,7 @@ internal sealed class SandboxPathResolver
             switch (Inspect(entry))
             {
                 case EntryKind.Missing:
+                    endsAtMissingName = true;
                     result = Path.Join(entry, rest);
                     return false;
 

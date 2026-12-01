@@ -132,7 +132,7 @@ internal static class WindowsLinkReader
         PathSyntax.IsNetwork(path)
         || new DriveInfo(Path.GetPathRoot(path)!).DriveType == DriveType.Network;
 
-    /// <summary>The failure for a target that Windows and the sandbox might read differently.</summary>
+    /// <summary>The failure for a link the sandbox cannot be sure it would follow the way Windows does.</summary>
     internal static UnsupportedLinkTargetException Unsupported() => new();
 
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]

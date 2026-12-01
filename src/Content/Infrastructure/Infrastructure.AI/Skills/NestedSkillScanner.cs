@@ -51,11 +51,9 @@ internal static class NestedSkillScanner
     /// The discovered skills, alongside whether an ordinary (non-sandbox-refusal) enumeration failure
     /// occurred. That second value exists so a caller that RECONCILES this result against a previous
     /// one (agent discovery, on a reload) can tell "this directory genuinely holds no skills" apart
-    /// from "we failed to see them this pass" — a distinction the skill list alone cannot make, and
-    /// the same distinction <c>AgentMetadataRegistry.Discover</c> already makes for agent-level
-    /// enumeration failures (issue #705: the two were not previously symmetric,
-    /// see <see cref="Infrastructure.AI.Agents.AgentMetadataRegistry"/>'s remarks on
-    /// <c>SyncAgentOwnedSkills</c>).
+    /// from "we failed to see them this pass" — a distinction the skill list alone cannot make
+    /// (issue #705). <see cref="Infrastructure.AI.Agents.AgentDiscovery"/> treats such an agent as
+    /// unavailable, and keeps its last good version.
     /// </returns>
     public static (IReadOnlyList<SkillDefinition> Skills, bool HadScanErrors) Scan(
         string skillsRoot, SkillMetadataParser parser, ISkillFileReader fileReader, ILogger logger)

@@ -27,6 +27,9 @@ internal sealed class RecordingProbe : SandboxFileProbe
     /// <summary>Entries that do not exist.</summary>
     public HashSet<string> Missing { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The letters of drives that are not there. Windows reports every path on one as not found.</summary>
+    public HashSet<char> MissingDrives { get; } = [];
+
     /// <summary>What each drive letter stands for. Any other letter stands for nothing.</summary>
     public Dictionary<char, string> Drives { get; } = new()
     {
@@ -67,6 +70,8 @@ internal sealed class RecordingProbe : SandboxFileProbe
         Note("attributes", path);
         if (Offline.Contains(path))
             throw new IOException("The network location cannot be reached.");
+        if (MissingDrives.Contains(path[0]))
+            throw new DirectoryNotFoundException();
         if (Missing.Contains(path))
             throw new FileNotFoundException();
         if (Unreadable.Contains(path))

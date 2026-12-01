@@ -1,7 +1,8 @@
 namespace Infrastructure.AI.Tools;
 
 /// <summary>
-/// Thrown for a link that was read, but whose target Windows and the sandbox might read differently.
+/// Thrown for a link that was read, but that the sandbox cannot be sure it would follow the way Windows
+/// does: its kind is not supported, its data is malformed, or its target could be read in two ways.
 /// </summary>
 /// <remarks>
 /// Separate from other read failures because trying again later cannot help. The link has to be

@@ -69,6 +69,7 @@ internal sealed class SandboxedPathGuard
     private readonly ILogger _logger;
     private readonly SandboxFileProbe _probe;
     private readonly SandboxPathCanonicalizer _canonicalizer;
+    private readonly SandboxRootAvailability _availability;
     private readonly HashSet<string> _allowedBasePaths;
 
     /// <summary>
@@ -86,6 +87,10 @@ internal sealed class SandboxedPathGuard
     /// The deny check wins over the allowlist. Optional; omit for callers with no protected state.
     /// </param>
     /// <param name="probe">Answers every path question. Optional; tests replace it.</param>
+    /// <param name="previous">
+    /// The guard this one replaces after a settings change. Optional. What it knew about where a root leads
+    /// is used only to explain a refusal, and only while that root cannot be found. It never allows access.
+    /// </param>
     /// <exception cref="ArgumentException">
     /// A protected path is not a usable path, or cannot be resolved to its real location. Leaving it
     /// out would leave that location open, so nothing is allowed until it is corrected.
@@ -94,7 +99,8 @@ internal sealed class SandboxedPathGuard
         ILogger logger,
         IEnumerable<string> allowedBasePaths,
         IEnumerable<string>? protectedPaths = null,
-        SandboxFileProbe? probe = null)
+        SandboxFileProbe? probe = null,
+        SandboxedPathGuard? previous = null)
     {
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(allowedBasePaths);
@@ -102,6 +108,7 @@ internal sealed class SandboxedPathGuard
         _logger = logger;
         _probe = probe ?? SandboxFileProbe.Default;
         _canonicalizer = new SandboxPathCanonicalizer(allowedBasePaths, _probe);
+        _availability = new SandboxRootAvailability(_canonicalizer, _probe, previous?._availability);
 
         // PathScope.Comparer, never a hardcoded StringComparer.OrdinalIgnoreCase: on Linux
         // "/srv/state" and "/srv/State" are two different directories, and case-insensitive
@@ -301,36 +308,11 @@ internal sealed class SandboxedPathGuard
         }
     }
 
-    /// <summary>
-    /// Returns whether the drive holding a path is there. When it is not, Windows reports everything
-    /// on it as not found, which does not mean that anything was deleted.
-    /// </summary>
-    /// <remarks>
-    /// A drive may be asked about whenever a path on it may. A network share may not, because an
-    /// operator may have named only part of it. It needs no such question, because an offline one is
-    /// reported as an error.
-    /// </remarks>
+    /// <inheritdoc cref="SandboxFileProbe.IsDrivePresent"/>
     /// <param name="checkedPath">A path returned by <see cref="ResolveAndValidate"/>.</param>
-    public bool IsDrivePresent(string checkedPath)
-    {
-        if (PathSyntax.IsNetwork(checkedPath))
-            return true;
-
-        try
-        {
-            _probe.GetAttributes(Path.GetPathRoot(checkedPath)!);
-            return true;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            // Only a drive that is there can refuse to be read.
-            return true;
-        }
-        catch (IOException)
-        {
-            return false;
-        }
-    }
+    /// <param name="error">What the operating system reported. Set only when the drive is not there.</param>
+    public bool IsDrivePresent(string checkedPath, out IOException? error) =>
+        _probe.IsDrivePresent(checkedPath, out error);
 
     /// <summary>
     /// The sandbox decision for one path, and the location that decision was made about.
@@ -451,40 +433,19 @@ internal sealed class SandboxedPathGuard
     /// to decide how serious a refusal is, never to allow access.
     /// </summary>
     /// <remarks>
-    /// A path is unavailable when something inside an allowed root cannot be inspected, or when the
-    /// root it was requested under is itself unavailable. Otherwise it is refused outright, such as when
-    /// it is known to lead elsewhere. So is anything protected, so no detail about protected state is logged.
+    /// A path is unavailable when something inside an allowed root cannot be inspected, or when the path
+    /// belongs to a root that is itself unavailable. Otherwise it is refused outright, such as when it is
+    /// known to lead elsewhere. So is anything protected, so no detail about protected state is logged.
     /// </remarks>
     private bool IsUnavailable(Decision decision)
     {
-        var stoppedAt = decision.Resolution.Location ?? decision.Resolution.Obstacle?.Path;
-        if (stoppedAt is not null && IsProtected(stoppedAt))
+        var resolution = decision.Resolution;
+        if (resolution.StoppedAt is { } stoppedAt && IsProtected(stoppedAt))
             return false;
 
-        return (decision.Resolution.Obstacle is { } obstacle && IsInsideBase(obstacle.Path))
-            || _canonicalizer.Roots.Any(root => IsRequestedUnder(root, decision.Requested) && IsUnavailable(root));
+        return (resolution.Obstacle is { } obstacle && IsInsideBase(obstacle.Path))
+            || _availability.BelongsToUnavailableRoot(decision.Requested, resolution);
     }
-
-    /// <summary>
-    /// Whether a root has no known location, can no longer be inspected, now leads to a place that may
-    /// not be touched, or was unavailable when this guard was built and turns out to be somewhere else.
-    /// </summary>
-    private bool IsUnavailable(SandboxRoot root)
-    {
-        if (root.Location is null)
-            return true;
-
-        var now = _canonicalizer.ExamineSetting(root.Setting);
-        return now.Status is SandboxPathStatus.Unreadable or SandboxPathStatus.NotNamed
-            || (!root.IsResolved && !PathScope.Comparer.Equals(now.Location, root.Location));
-    }
-
-    // Compares text only, because a root that is unavailable has no real location to compare with.
-    private static bool IsRequestedUnder(SandboxRoot root, string path) =>
-        PathScope.IsSameOrUnderNormalized(ToComparableText(path), ToComparableText(root.Setting));
-
-    private static string ToComparableText(string path) =>
-        PathSyntax.TrimSeparators(path).Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
 
     /// <summary>
     /// Decides about a plain file from its already-resolved parent directory, avoiding a walk of the

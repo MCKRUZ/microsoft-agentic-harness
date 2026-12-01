@@ -17,6 +17,9 @@ namespace Infrastructure.AI.Tests.Tools;
 /// </remarks>
 public sealed class FileSystemDiscoveryOverlapStartupValidatorTests : IDisposable
 {
+    // A volume rather than a drive or share. The fake disk never follows it.
+    private const string UnsupportedTarget = @"\\?\Volume{00000000-0000-0000-0000-000000000000}\x";
+
     private readonly string _root;
 
     public FileSystemDiscoveryOverlapStartupValidatorTests()
@@ -250,6 +253,35 @@ public sealed class FileSystemDiscoveryOverlapStartupValidatorTests : IDisposabl
             () => NewSut([allowed], () => [content], probe).StartAsync(CancellationToken.None));
 
         (failure is InvalidOperationException, probe.Asked.Count > 0).Should().Be((overlaps, true));
+    }
+
+    [SkippableTheory]
+    [InlineData(@"C:\sandbox\work", @"C:\sandbox\work\link", true)]
+    [InlineData(@"C:\sandbox\work", @"C:\sandbox\work\link\agents", true)]
+    [InlineData(@"C:\sandbox\work", @"C:\sandbox\agents\link", false)]
+    public async Task StartAsync_ContentRootThroughAnUnsupportedLink_IsComparedAsFarAsItIsKnown(
+        string allowed, string content, bool overlaps)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "The fake disk uses Windows paths.");
+        var probe = new RecordingProbe();
+        probe.Links[content.Replace(@"link\agents", "link")] = UnsupportedTarget;
+
+        var failure = await Record.ExceptionAsync(
+            () => NewSut([allowed], () => [content], probe).StartAsync(CancellationToken.None));
+
+        (failure is InvalidOperationException).Should().Be(
+            overlaps, "the sandbox allows a root as far as it is known, so an overlap there matters too");
+    }
+
+    [SkippableFact]
+    public async Task StartAsync_AllowedPathThroughAnUnsupportedLink_RefusesEvenWithoutAnOverlap()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "The fake disk uses Windows paths.");
+        var probe = new RecordingProbe();
+        probe.Links[@"C:\sandbox\link"] = UnsupportedTarget;
+        var sut = NewSut([@"C:\sandbox\link"], () => [@"C:\elsewhere\agents"], probe);
+
+        await sut.Invoking(s => s.StartAsync(CancellationToken.None)).Should().ThrowAsync<InvalidOperationException>();
     }
 
     [Fact]

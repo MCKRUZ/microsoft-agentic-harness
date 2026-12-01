@@ -3,6 +3,7 @@ using Domain.Common.Config.AI;
 using FluentAssertions;
 using Infrastructure.AI.Agents;
 using Infrastructure.AI.BackgroundServices;
+using Infrastructure.AI.Skills;
 using Infrastructure.AI.Tests.Skills;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -22,7 +23,7 @@ public sealed class UnavailableAgentRootTests : SandboxedContentTestBase
     {
         Block(Second, "");
 
-        Resolve().Should().BeEquivalentTo(new AgentSearchPaths([First], [], HadUnavailable: true));
+        Resolve().Roots.Should().Equal(Roots(second: ContentRootState.Unavailable));
     }
 
     [SkippableFact]
@@ -31,7 +32,7 @@ public sealed class UnavailableAgentRootTests : SandboxedContentTestBase
         Skip.IfNot(OperatingSystem.IsWindows(), "Only Windows restricts which locations may be contacted.");
         Probe.Links[Second] = @"\\unlisted\share";
 
-        Resolve().Should().BeEquivalentTo(new AgentSearchPaths([First], [], HadUnavailable: true));
+        Resolve().Roots.Should().Equal(Roots(second: ContentRootState.Unavailable));
     }
 
     [Fact]
@@ -41,7 +42,7 @@ public sealed class UnavailableAgentRootTests : SandboxedContentTestBase
         Probe.Links[Second] = Outside;
 
         AgentSearchPathResolver.Resolve(AgentSettings(), reader, NullLogger.Instance)
-            .Should().BeEquivalentTo(new AgentSearchPaths([First], [Second], HadUnavailable: false));
+            .Roots.Should().Equal(Roots(second: ContentRootState.Refused));
     }
 
     [Fact]
@@ -51,9 +52,9 @@ public sealed class UnavailableAgentRootTests : SandboxedContentTestBase
         var settings = new AgentsConfig { BasePath = First, AdditionalPaths = [rejected] };
 
         AgentSearchPathResolver.Resolve(settings, Reader(First, Second), NullLogger.Instance)
-            .Should().BeEquivalentTo(
-                new AgentSearchPaths([First], [], HadUnavailable: false),
-                "it will never be accepted, so it must not stop real deletions from being recorded");
+            .Roots.Should().Equal(
+                [new ContentRoot(First, ContentRootState.Available), new ContentRoot(rejected, ContentRootState.Missing)],
+                "it may never be accepted, so its agents get only one refresh before they count as deleted");
     }
 
     [Fact]
@@ -155,6 +156,9 @@ public sealed class UnavailableAgentRootTests : SandboxedContentTestBase
     }
 
     private string Outside => Path.Combine(Path.GetDirectoryName(First)!, "outside");
+
+    private ContentRoot[] Roots(ContentRootState second) =>
+        [new(First, ContentRootState.Available), new(Second, second)];
 
     private AgentSearchPaths Resolve() =>
         AgentSearchPathResolver.Resolve(AgentSettings(), Reader(First, Second), NullLogger.Instance);

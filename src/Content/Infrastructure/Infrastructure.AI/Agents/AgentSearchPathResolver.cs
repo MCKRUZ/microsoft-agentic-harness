@@ -32,29 +32,28 @@ internal static class AgentSearchPathResolver
     /// <see cref="AppContext.BaseDirectory"/> (relative paths are resolved from the bin folder so
     /// they match where csproj Content Include copies agents at build time, rather than coupling to
     /// the process CWD, which differs between <c>dotnet run</c> and a published deployment) and
-    /// sorts them by what <paramref name="fileReader"/> says about each one. A configured path that
-    /// does not exist is logged and skipped, never treated as an error — a template consumer's unused
-    /// <c>AdditionalPaths</c> entry must not break discovery of everything else.
+    /// says what <paramref name="fileReader"/> knows about each one. A configured path that
+    /// does not exist is logged, never treated as an error — a template consumer's unused
+    /// <c>AdditionalPaths</c> entry must not break discovery of everything else. A blank entry is
+    /// skipped, and a malformed one is logged and skipped.
     /// </summary>
     /// <param name="agentsConfig">The configured agent search paths, or <see langword="null"/>.</param>
     /// <param name="fileReader">Sandboxed reader that decides whether each root may be used.</param>
     /// <param name="logger">Logger for path-resolution diagnostics.</param>
-    /// <returns>The directories to scan, and what is known about the roots that were left out.</returns>
+    /// <returns>Every root that can be resolved, in order, and whether it may be scanned.</returns>
     public static AgentSearchPaths Resolve(
         AgentsConfig? agentsConfig, ISkillFileReader fileReader, ILogger logger)
     {
         ArgumentNullException.ThrowIfNull(fileReader);
 
-        var paths = agentsConfig?.AllPaths.ToList() ?? [];
+        var paths = agentsConfig?.AllPaths.Where(path => !string.IsNullOrWhiteSpace(path)).ToList() ?? [];
         if (paths.Count == 0)
         {
             logger.LogInformation("No agent paths configured in AppConfig.AI.Agents — skipping agent discovery");
-            return new AgentSearchPaths([], [], false);
+            return new AgentSearchPaths([]);
         }
 
-        var available = new List<string>();
-        var refused = new List<string>();
-        var hadUnavailable = false;
+        var roots = new List<ContentRoot>();
         foreach (var p in paths)
         {
             string abs;
@@ -76,64 +75,46 @@ internal static class AgentSearchPathResolver
                 continue;
             }
 
-            switch (Check(abs, fileReader, logger))
-            {
-                case RootState.Available:
-                    available.Add(abs);
-                    break;
-                case RootState.Refused:
-                    refused.Add(abs);
-                    break;
-                case RootState.Unavailable:
-                    hadUnavailable = true;
-                    break;
-            }
+            roots.Add(new ContentRoot(abs, Check(abs, fileReader, logger)));
         }
 
-        if (available.Count == 0)
+        var searchPaths = new AgentSearchPaths(roots);
+        if (searchPaths.Available.Count == 0)
             logger.LogWarning("No valid agent paths found — agent discovery produced no results");
 
-        return new AgentSearchPaths(available, refused, hadUnavailable);
+        return searchPaths;
     }
 
-    private static RootState Check(string root, ISkillFileReader fileReader, ILogger logger)
+    private static ContentRootState Check(string root, ISkillFileReader fileReader, ILogger logger)
     {
         try
         {
             if (fileReader.DirectoryExists(root))
-                return RootState.Available;
+                return ContentRootState.Available;
 
             logger.LogWarning("Agent path not found, skipping: {Path}", root);
-            return RootState.Skipped;
+            return ContentRootState.Missing;
         }
         catch (ArgumentException ex)
         {
-            // This answer never changes, so it must not count as unavailable. That would stop real
-            // deletions from ever being recorded.
+            // Counts as missing, not unavailable: its agents get one refresh for a bad setting to be
+            // fixed. Any longer, and real deletions might never be recorded.
             logger.LogError(ex,
                 "Agent root {Path} contains characters the skill sandbox rejects, so no agents are loaded from it",
                 root);
-            return RootState.Skipped;
+            return ContentRootState.Missing;
         }
         catch (SkillPathRefusedException ex)
         {
             logger.LogError(ex,
                 "Agent root {Path} leads outside the skill content roots, so no agents are loaded from it", root);
-            return RootState.Refused;
+            return ContentRootState.Refused;
         }
         catch (SkillPathUnavailableException ex)
         {
             logger.LogError(ex,
                 "Agent root {Path} cannot be checked right now, so its agents cannot be loaded or refreshed", root);
-            return RootState.Unavailable;
+            return ContentRootState.Unavailable;
         }
-    }
-
-    private enum RootState
-    {
-        Available,
-        Skipped,
-        Refused,
-        Unavailable,
     }
 }

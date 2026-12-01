@@ -43,8 +43,11 @@ public sealed class SandboxPathConfiguredTests
         var relative = () => guard.ResolveAndValidate("x.txt");
 
         absolute.Should().Throw<UnauthorizedAccessException>("the control must really be unavailable");
-        new SandboxPathCanonicalizer([@"C:\link", @"\\trusted\share\work"], probe).Roots[0].Should().Be(
-            new SandboxRoot(@"C:\link", @"\\trusted\share\work", SandboxPathStatus.Unreadable), "the link itself was already followed");
+        var root = new SandboxPathCanonicalizer([@"C:\link", @"\\trusted\share\work"], probe).Roots[0];
+        (root.Setting, root.Location, root.Status).Should().Be(
+            (@"C:\link", @"\\trusted\share\work", SandboxPathStatus.Unreadable), "the link itself was already followed");
+        root.Resolution.Steps.Should().Equal(@"C:\link", @"\\trusted\share\work");
+        root.Resolution.StoppedAt.Should().Be(@"\\trusted\share\work");
         probe.Offline.Clear();
 
         absolute().Should().Be(@"\\trusted\share\work\x.txt");
@@ -148,16 +151,20 @@ public sealed class SandboxPathConfiguredTests
         if (next is not null)
             probe.Links[next] = target;
         string[] settings = [root, @"C:\ws", @"\\trusted\share"];
+        string[] steps = next is null ? [root] : [root, next];
 
         var sut = new SandboxPathCanonicalizer(settings, probe);
 
-        sut.Roots[0].Should().Be(new SandboxRoot(root, null, SandboxPathStatus.NotNamed));
+        sut.Roots[0].Should().BeEquivalentTo(new SandboxRoot(
+            root, new SandboxPathResolution(SandboxPathStatus.NotNamed, steps) { Rejected = target }));
         sut.ResolveRequest(root + @"\x").Should().BeNull();
         sut.ResolveRequest(target + @"\x").Should().BeNull("a link earns no trust for the place it leads to");
         probe.Asked.Should().NotContain(asked => asked.Contains("second"));
 
-        new SandboxPathCanonicalizer([.. settings, target], probe).Roots[0].Should().Be(
-            new SandboxRoot(root, target, SandboxPathStatus.Resolved), "the control must show that naming it works");
+        new SandboxPathCanonicalizer([.. settings, target], probe).Roots[0].Should().BeEquivalentTo(
+            new SandboxRoot(
+                root, new SandboxPathResolution(SandboxPathStatus.Resolved, [.. steps, target]) { Location = target }),
+            "the control must show that naming it works");
     }
 
     [SkippableTheory]
