@@ -159,7 +159,7 @@ public sealed class FileSystemService : IFileSystemService
         // become process-wide.
         var directoryVerdicts = new Dictionary<string, SandboxedPathGuard.DirectoryVerdict>(PathScope.Comparer);
 
-        foreach (var file in EnumerateFilesSkippingIgnored(
+        foreach (var (file, displayPath) in EnumerateFilesSkippingIgnored(
             fullPath, searchPattern, directoryVerdicts, cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -173,7 +173,7 @@ public sealed class FileSystemService : IFileSystemService
             if (results.Count >= MaxSearchResults)
                 break;
 
-            await SearchFileAsync(file, fullPath, searchTerm, results, directoryVerdicts, cancellationToken);
+            await SearchFileAsync(file, displayPath, searchTerm, results, directoryVerdicts, cancellationToken);
         }
 
         _logger.LogDebug("Search complete: {ResultCount} results from {ScannedCount} files scanned", results.Count, filesScanned);
@@ -204,14 +204,11 @@ public sealed class FileSystemService : IFileSystemService
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Both arms of the sandbox decision prune, not just the deny arm. A junction or symlink
+    /// Every refusal prunes, not only a protected directory. A junction or symlink
     /// planted in the workspace is not <em>protected</em> — its target is somewhere else entirely —
     /// so a deny-only check descends into it happily, and every file it then yields carries a
     /// literal, workspace-shaped path that satisfies a workspace-rooted allowlist. Pruning on the
-    /// canonical target is what keeps the walk inside the sandbox, and it has to happen here:
-    /// canonicalization resolves an entry's own link, not links in its parent components, so a
-    /// directory reached <em>below</em> an unpruned link would canonicalize to its literal path and
-    /// look legitimate.
+    /// canonical target is what keeps the walk inside the sandbox.
     /// </para>
     /// <para>
     /// Directory verdicts are resolved without the memo. Parent-verdict inheritance is sound for
@@ -226,22 +223,23 @@ public sealed class FileSystemService : IFileSystemService
     /// Per-operation verdict memo; see <see cref="SandboxedPathGuard.ResolveVerdict"/>.
     /// </param>
     /// <param name="cancellationToken">Token to observe while walking.</param>
-    private IEnumerable<string> EnumerateFilesSkippingIgnored(
+    private IEnumerable<(string FilePath, string DisplayPath)> EnumerateFilesSkippingIgnored(
         string root, string pattern, Dictionary<string, SandboxedPathGuard.DirectoryVerdict> directoryVerdicts,
         CancellationToken cancellationToken)
     {
-        var queue = new Queue<string>();
-        queue.Enqueue(root);
+        // The display path keeps the names the caller would use, including a link's own name. Only
+        // the canonical directory is ever opened.
+        var queue = new Queue<(string Directory, string DisplayPath)>();
+        queue.Enqueue((root, string.Empty));
 
-        // Normalized before the verdict call, not only to key the memo: Canonicalize documents a
-        // normalized input as a precondition and returns its argument unchanged on the error path.
-        var normalizedRoot = PathScope.Normalize(root);
-        directoryVerdicts[normalizedRoot] = _guard.ResolveVerdict(normalizedRoot);
+        // Already validated, so it is canonical. Every directory below is queued under its canonical
+        // path too, so what gets listed is what was checked and no entry is reached through a link.
+        directoryVerdicts[PathSyntax.TrimSeparators(root)] = new(true, PathSyntax.TrimSeparators(root));
 
         while (queue.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var dir = queue.Dequeue();
+            var (dir, displayDirectory) = queue.Dequeue();
 
             IEnumerable<string> files;
             try { files = Directory.EnumerateFiles(dir, pattern); }
@@ -249,7 +247,7 @@ public sealed class FileSystemService : IFileSystemService
             catch (IOException) { continue; }
 
             foreach (var file in files)
-                yield return file;
+                yield return (file, Path.Join(displayDirectory, Path.GetFileName(file)));
 
             IEnumerable<string> subdirs;
             try { subdirs = Directory.EnumerateDirectories(dir); }
@@ -263,19 +261,22 @@ public sealed class FileSystemService : IFileSystemService
                 if (SearchSkipDirectories.Contains(Path.GetFileName(sub)))
                     continue;
 
-                // No memo here, and both arms prune — see this method's remarks for why.
-                var normalizedSub = PathScope.Normalize(sub);
-                var verdict = _guard.ResolveVerdict(normalizedSub);
-                directoryVerdicts[normalizedSub] = verdict;
-
-                if (!verdict.IsProtected && _guard.IsUnderAllowedBase(verdict.CanonicalPath))
-                    queue.Enqueue(sub);
+                // No memo here, and every refusal prunes — see this method's remarks for why. A
+                // directory reached twice, for example through a link, is listed once, which also
+                // stops a link to a parent directory from repeating the walk forever.
+                var verdict = _guard.ResolveVerdict(sub);
+                if (verdict.IsAllowed && directoryVerdicts.TryAdd(verdict.CanonicalPath, verdict))
+                {
+                    queue.Enqueue((
+                        PathSyntax.RestoreRoot(verdict.CanonicalPath),
+                        Path.Join(displayDirectory, Path.GetFileName(sub))));
+                }
             }
         }
     }
 
     private async Task SearchFileAsync(
-        string filePath, string basePath, string searchTerm,
+        string filePath, string displayPath, string searchTerm,
         List<FileSearchResult> results, Dictionary<string, SandboxedPathGuard.DirectoryVerdict> directoryVerdicts,
         CancellationToken cancellationToken)
     {
@@ -283,10 +284,9 @@ public sealed class FileSystemService : IFileSystemService
         // already prunes protected and out-of-sandbox subtrees; this catches a file reached any
         // other way (a file directly under an allowed root, a file that is itself a link, a future
         // enumeration change) so no content leaves this method without having passed the same gate
-        // a direct read does. "The same gate" is load-bearing and was previously untrue: the
-        // direct-read gate resolves links before comparing, and this one compared the literal
-        // enumerated path, so a link inside the workspace read through it whatever it pointed at.
-        if (!_guard.IsPathAllowed(filePath, directoryVerdicts))
+        // a direct read does. As there, the path opened below is the one the gate checked.
+        var verdict = _guard.ResolveVerdict(filePath, directoryVerdicts);
+        if (!verdict.IsAllowed)
         {
             _logger.LogWarning("Skipped search of disallowed path: {Path}", filePath);
             return;
@@ -300,13 +300,13 @@ public sealed class FileSystemService : IFileSystemService
         // opens and reads every one of those files line by line. It is not the per-file link
         // RESOLUTION the directory-verdict memo exists to avoid — that walks parent components and
         // is paid per enumerated entry; this is a single stat-and-open on files already being read.
-        if (!_guard.IsSingleLinked(filePath))
+        if (!_guard.IsSingleLinked(verdict.CanonicalPath))
             return;
 
         try
         {
             var lineNumber = 0;
-            await foreach (var line in File.ReadLinesAsync(filePath, cancellationToken))
+            await foreach (var line in File.ReadLinesAsync(verdict.CanonicalPath, cancellationToken))
             {
                 lineNumber++;
 
@@ -317,7 +317,7 @@ public sealed class FileSystemService : IFileSystemService
                 {
                     results.Add(new FileSearchResult
                     {
-                        FilePath = Path.GetRelativePath(basePath, filePath).Replace('\\', '/'),
+                        FilePath = displayPath.Replace('\\', '/'),
                         Snippet = line.Trim().Truncate(SnippetMaxLength),
                         LineNumber = lineNumber
                     });
