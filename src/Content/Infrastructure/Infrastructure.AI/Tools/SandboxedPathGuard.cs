@@ -507,7 +507,7 @@ internal sealed class SandboxedPathGuard
         }
 
         verdict = new DirectoryVerdict(
-            true, Path.Join(parentVerdict.CanonicalPath, Path.GetFileName(entryPath)));
+            true, Path.Join(PathSyntax.RestoreRoot(parentVerdict.CanonicalPath), Path.GetFileName(entryPath)));
         return true;
     }
 
