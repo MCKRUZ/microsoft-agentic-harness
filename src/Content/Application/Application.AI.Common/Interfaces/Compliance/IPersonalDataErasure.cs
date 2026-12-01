@@ -6,6 +6,12 @@ namespace Application.AI.Common.Interfaces.Compliance;
 /// Erases one person's data from every store that can find it — the knowledge graph and every registered
 /// <see cref="IPersonalDataEraser"/> — and returns the receipt (#900).
 /// </summary>
+/// <remarks>
+/// To change how erasure works, decorate the registered implementation or replace individual stores. Do not rebuild it
+/// from the registered <see cref="IPersonalDataEraser"/> list: a store added with <c>AddPersonalDataEraser</c> appears
+/// there as a holder with only that interface's members, so a check for <see cref="IPersonalDataScrubber"/> fails and
+/// the scrub is skipped without an error.
+/// </remarks>
 public interface IPersonalDataErasure
 {
     /// <summary>Erases everything the harness can link to <paramref name="ownerId"/>.</summary>
