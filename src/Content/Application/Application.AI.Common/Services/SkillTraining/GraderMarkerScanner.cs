@@ -17,7 +17,7 @@ namespace Application.AI.Common.Services.SkillTraining;
 /// <para>
 /// <b>Specific on purpose.</b> Trajectories are tool output, so some of it is attacker-influenced, and a
 /// refusal triggered by a common string is a lever to abort training runs. The markers are therefore JSON
-/// keys unique to <c>EvalRunReport</c> (<see cref="VerdictKeys"/>), plus the <c>Hard</c> and <c>Soft</c>
+/// keys distinctive of <c>EvalRunReport</c> (<see cref="VerdictKeys"/>), plus the <c>Hard</c> and <c>Soft</c>
 /// pair of <c>RolloutResult</c> only when BOTH appear (<see cref="ScoreKeys"/>): either alone is an
 /// ordinary key. Matching tolerates whitespace before the colon and a JSON-escaped quote, written as
 /// <c>\"</c> or as <c>\u0022</c> (the .NET default, which recorded tool calls use) under any number of JSON
@@ -38,7 +38,7 @@ public static class GraderMarkerScanner
     /// <summary>The stable failure code a handler returns when a scan leaves nothing safe to show.</summary>
     public const string EvidenceLeakCode = "skill_training.evidence_leak";
 
-    /// <summary>JSON keys specific to <c>EvalRunReport</c>; any one of them is a leak.</summary>
+    /// <summary>JSON keys distinctive of <c>EvalRunReport</c>; any one of them is a leak.</summary>
     public static IReadOnlyList<string> VerdictKeys { get; } =
         ["OverallVerdict", "PassedCount", "FailedCount", "WarnedCount", "ErroredCount"];
 

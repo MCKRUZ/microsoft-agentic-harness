@@ -123,7 +123,7 @@ public sealed class JsonEvalReporterLeakScanTests
         object? argument = shape switch
         {
             "text argument" => report,
-            "argument parsed from the model's JSON" => JsonDocument.Parse(Wrap(report, "R")).RootElement,
+            "argument parsed from the model's JSON" => JsonSerializer.Deserialize<JsonElement>(Wrap(report, "R")),
             _ => null
         };
         object result = shape == "object result" ? new { content = report } : "ok";
