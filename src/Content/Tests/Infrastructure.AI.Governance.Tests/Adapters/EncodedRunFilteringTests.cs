@@ -144,7 +144,7 @@ public sealed class EncodedRunFilteringTests
     /// </summary>
     public static TheoryData<int, int> AddedSlashSpacings => new()
     {
-        { 2, 1 }, { 3, 2 }, { 4, 1 }, { 13, 5 }, { 16, 2 }, { 22, 3 }, { 28, 25 },
+        { 2, 1 }, { 2, 2 }, { 3, 2 }, { 4, 1 }, { 13, 5 }, { 16, 2 }, { 22, 3 }, { 28, 25 },
     };
 
     [Theory]
