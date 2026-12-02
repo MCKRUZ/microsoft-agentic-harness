@@ -45,12 +45,22 @@ internal static class UnknownNumbers
     private const string SecretWord = "(?i:pin|otp|passcode|password|passwd|pwd|secret|token|key|cvv|cvc|code)";
 
     /// <summary>
-    /// The end of a name whose last word is <see cref="SecretWord"/>: the whole name, or the word after a mark that is not a
-    /// letter, after a small letter followed by a capital, or as the capitalised word after a run of capitals
-    /// (<c>pin</c>, <c>access_token</c>, <c>apiKey</c>, <c>SMSCode</c>). In JSON stored inside a string, backslashes come
-    /// before the closing quote.
+    /// A word that names a secret when joined to <see cref="SecretWord"/> with no mark or case change, in any case
+    /// (<c>apikey</c>, <c>otpcode</c>, <c>ACCESSTOKEN</c>). A list, because a joined name has no word boundary to find:
+    /// <c>zipcode</c>, <c>barcode</c> and <c>monkey</c> end the same way and are kept.
     /// </summary>
-    private const string SecretName = $@"(?:[^A-Za-z]|[a-z](?=[A-Z])|[A-Z](?=[A-Z][a-z])){SecretWord}\\*""";
+    private const string JoinedPrefix =
+        "(?i:api|app|auth|access|otp|sms|mfa|totp|secret|private|client|session|refresh|security|verification|verify" +
+        "|login|reset|pin|master|bearer|signing|encryption|recovery|backup|unlock|confirmation|card|atm|onetime|device)";
+
+    /// <summary>
+    /// The end of a name whose last word is <see cref="SecretWord"/>, alone or joined to <see cref="JoinedPrefix"/>: the
+    /// whole name, or the word after a mark that is not a letter, after a small letter followed by a capital, or as the
+    /// capitalised word after a run of capitals (<c>pin</c>, <c>access_token</c>, <c>apiKey</c>, <c>SMSCode</c>,
+    /// <c>otpcode</c>, <c>userApikey</c>). In JSON stored inside a string, backslashes come before the closing quote.
+    /// </summary>
+    private const string SecretName =
+        $@"(?:[^A-Za-z]|[a-z](?=[A-Z])|[A-Z](?=[A-Z][a-z])){JoinedPrefix}?{SecretWord}\\*""";
 
     /// <summary>A plain number in JSON with four or more digits, after a name that marks it as a secret.</summary>
     private const string SecretJsonNumber =

@@ -101,6 +101,7 @@ public sealed class UnknownNumberRedactionTests
     [InlineData("""{"keyCount":1234,"shipping":5678,"token_cost":0.0012}""")]
     [InlineData("""{"monkey":1234,"pinned":5678}""")]
     [InlineData("""{"barcode":12345678,"Turkey":1234}""")]
+    [InlineData("""{"zipcode":12345,"keycode":4821,"statuscode":5000,"hockey":1234}""")]
     public void Redact_PlainJsonNumberDateTimeVersionOrHexId_IsKept(string text) => AssertKept(text);
 
     /// <summary>Indented JSON puts many spaces and a line break before each value in a list.</summary>
@@ -173,6 +174,11 @@ public sealed class UnknownNumberRedactionTests
     [InlineData("""{"APIKey":219099999}""", """{"APIKey":null}""")]
     [InlineData("""{"ATMPin":4821,"MFAToken":56781234}""", """{"ATMPin":null,"MFAToken":null}""")]
     [InlineData("""{"oauth/token":87654321,"auth:pin":4821}""", """{"oauth/token":null,"auth:pin":null}""")]
+    [InlineData("""{"apikey":12345678,"APIKEY":56781234}""", """{"apikey":null,"APIKEY":null}""")]
+    [InlineData("""{"otpcode":482913,"smscode":4829}""", """{"otpcode":null,"smscode":null}""")]
+    [InlineData("""{"authcode":123456,"pincode":4821}""", """{"authcode":null,"pincode":null}""")]
+    [InlineData("""{"x.accesstoken":87654321,"userApikey":12345678}""", """{"x.accesstoken":null,"userApikey":null}""")]
+    [InlineData("""{"refreshtoken":87654321,"privatekey":12345678}""", """{"refreshtoken":null,"privatekey":null}""")]
     public void Redact_SecretNumberInJson_BecomesNull(string text, string expected)
     {
         foreach (var form in Forms(text))
