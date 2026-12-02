@@ -15,7 +15,7 @@ namespace Infrastructure.AI.Governance.Adapters;
 /// piece between slashes is under <see cref="MinimumLength"/> characters (the length at which the
 /// same piece written with spaces would itself be a run), and
 /// <see cref="ReadableDecodeCheck.DecodesToReadableText"/> finds no readable decoding. A run ending
-/// in <c>=</c> padding is never kept.
+/// in <c>=</c> padding, or longer than <see cref="MaximumPathLength"/>, is never kept.
 /// </para>
 /// <para>
 /// A kept run is then judged as the same text written with spaces: each filter runs its phrase rules
@@ -27,6 +27,13 @@ internal static class EncodedRuns
 {
     /// <summary>The run length, excluding <c>=</c> padding, at which the rule applies.</summary>
     internal const int MinimumLength = 40;
+
+    /// <summary>
+    /// The longest run that can be kept, matching Linux's path-length limit (<c>PATH_MAX</c>). A
+    /// longer run is not an ordinary path, and judging it would cost time and memory in proportion
+    /// to its length.
+    /// </summary>
+    internal const int MaximumPathLength = 4096;
 
     /// <summary>A run's position in the text it was found in.</summary>
     /// <param name="Index">Zero-based index of the run's first character.</param>
@@ -63,7 +70,7 @@ internal static class EncodedRuns
 
     private static bool IsPathShaped(ReadOnlySpan<char> run)
     {
-        if (run[^1] == '=' || !run.Contains('/'))
+        if (run.Length > MaximumPathLength || run[^1] == '=' || !run.Contains('/'))
             return false;
 
         var piece = 0;
