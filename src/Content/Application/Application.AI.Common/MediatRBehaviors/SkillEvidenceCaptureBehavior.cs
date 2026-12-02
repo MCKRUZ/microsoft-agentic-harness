@@ -35,8 +35,9 @@ namespace Application.AI.Common.MediatRBehaviors;
 /// <see cref="RedactionCategory"/> (<see cref="RedactionCategories.All"/>) and then shortened. Redaction runs before shortening, so a secret cut
 /// in half at the boundary cannot slip past a pattern that needs the whole value. If no redaction filter is
 /// registered the record is not stored at all. The request is also screened for prompt injection; a
-/// flagged record is kept for counting but marked so a proposer never sees it, and a host with no scanner
-/// marks every record flagged rather than vouching for text nothing checked.
+/// flagged record is kept for counting but marked so a proposer never sees it, and a host with no scanner,
+/// or whose scanner does not inspect input (detection switched off), marks every record flagged rather than
+/// vouching for text nothing checked. Each record expires <see cref="SkillEvidenceConfig.RetentionDays"/> after the turn.
 /// </para>
 /// <para>
 /// Mirrors <see cref="SkillEffectivenessTrackingBehavior{TRequest, TResponse}"/>: the response returns
@@ -101,6 +102,16 @@ public sealed class SkillEvidenceCaptureBehavior<TRequest, TResponse>
         if (!IsContributing(config, tenantId))
             return response;
 
+        if (!LimitsInRange(config))
+        {
+            // Startup validation never sees a value reloaded while the host runs.
+            _logger.LogWarning(
+                "Skill evidence not captured: TaskGistMaxChars {GistMax} or RetentionDays {RetentionDays} is out of range",
+                config.TaskGistMaxChars, config.RetentionDays);
+            return response;
+        }
+
+        var now = _timeProvider.GetUtcNow();
         var capture = new PendingCapture(
             turnRequest.AgentId,
             turnRequest.ConversationId,
@@ -110,7 +121,8 @@ public sealed class SkillEvidenceCaptureBehavior<TRequest, TResponse>
             turnResult.SkillActivity,
             turnResult.InputTokens,
             turnResult.OutputTokens,
-            _timeProvider.GetUtcNow(),
+            now,
+            now.AddDays(config.RetentionDays),
             config.TaskGistMaxChars);
 
         _ = Task.Run(() => PersistAsync(capture));
@@ -126,6 +138,13 @@ public sealed class SkillEvidenceCaptureBehavior<TRequest, TResponse>
         tenantId is null
             ? config.IncludeUntenantedTurns
             : config.ContributingTenants.Any(t => ScopeIdentity.AreSame(t, tenantId));
+
+    /// <summary>
+    /// Whether the gist cap and retention period are inside the bounds startup validation enforces.
+    /// </summary>
+    internal static bool LimitsInRange(SkillEvidenceConfig config) =>
+        config.TaskGistMaxChars is >= 1 and <= SkillEvidenceConfig.MaxTaskGistChars
+        && config.RetentionDays is >= 1 and <= SkillEvidenceConfig.MaxRetentionDays;
 
     /// <summary>
     /// Builds the per-skill attribution: every skill the turn declared, with the version the registry
@@ -158,8 +177,10 @@ public sealed class SkillEvidenceCaptureBehavior<TRequest, TResponse>
     /// </summary>
     internal static string BuildTaskGist(string userMessage, int maxChars, IContentRedactionFilter redactor)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxChars);
+
         var redacted = redactor.Redact(userMessage, RedactionCategories.All);
-        if (maxChars <= 0 || redacted.Length <= maxChars)
+        if (redacted.Length <= maxChars)
             return redacted;
 
         var cut = maxChars;
@@ -220,16 +241,25 @@ public sealed class SkillEvidenceCaptureBehavior<TRequest, TResponse>
             ConversationId = capture.ConversationId,
             TurnNumber = capture.TurnNumber,
             CreatedAt = capture.CreatedAt,
+            ExpiresAt = capture.ExpiresAt,
             Skills = BuildSkills(capture.SkillIds, capture.Activity.LoadedSkillNames, registry),
             ToolUses = capture.Activity.ToolUses,
             DeniedToolNames = capture.Activity.DeniedToolNames,
             Outcome = capture.Activity.Outcome,
             TaskGist = BuildTaskGist(capture.UserMessage, capture.TaskGistMaxChars, redactor),
-            // No scanner means nothing checked the text, so it must not be vouched for.
-            TaskGistFlagged = scanner?.Scan(capture.UserMessage).IsInjection ?? true,
+            TaskGistFlagged = IsFlagged(capture, scanner),
             InputTokens = capture.InputTokens,
             OutputTokens = capture.OutputTokens
         };
+
+    /// <summary>
+    /// Whether the gist must be kept from a proposer. Text nothing really checked is never vouched for: with
+    /// no scanner registered nothing looked at all, and a scanner that does not inspect its input (the
+    /// stand-in registered when detection is off) reports every input clean. The scanner itself is asked
+    /// rather than the detection setting, which can be reloaded after the scanner was chosen at startup.
+    /// </summary>
+    private static bool IsFlagged(PendingCapture capture, IPromptInjectionScanner? scanner) =>
+        scanner is null || !scanner.InspectsInput || scanner.Scan(capture.UserMessage).IsInjection;
 
     /// <summary>The values the background write needs, snapshotted on the request thread.</summary>
     private sealed record PendingCapture(
@@ -242,5 +272,6 @@ public sealed class SkillEvidenceCaptureBehavior<TRequest, TResponse>
         int InputTokens,
         int OutputTokens,
         DateTimeOffset CreatedAt,
+        DateTimeOffset ExpiresAt,
         int TaskGistMaxChars);
 }

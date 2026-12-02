@@ -39,6 +39,12 @@ public sealed record SkillTurnEvidence
     /// <summary>When the turn completed.</summary>
     public required DateTimeOffset CreatedAt { get; init; }
 
+    /// <summary>
+    /// When the record expires: <see cref="CreatedAt"/> plus <c>SkillEvidenceConfig.RetentionDays</c>. A
+    /// store stops returning the record after this and its retention sweep deletes it.
+    /// </summary>
+    public required DateTimeOffset ExpiresAt { get; init; }
+
     /// <summary>Every skill declared on the agent for this turn, with version and exposure.</summary>
     public required IReadOnlyList<SkillEvidenceSkill> Skills { get; init; }
 

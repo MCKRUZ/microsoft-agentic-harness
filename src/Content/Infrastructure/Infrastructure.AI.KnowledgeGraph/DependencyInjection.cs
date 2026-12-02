@@ -351,11 +351,13 @@ public static partial class DependencyInjection
             new SkillEvidence.GraphSkillEvidenceStore(
                 sp.GetRequiredService<IKnowledgeGraphStore>(),
                 sp.GetRequiredService<Application.AI.Common.Interfaces.IAmbientRequestScope>(),
+                sp.GetService<TimeProvider>() ?? TimeProvider.System,
                 sp.GetRequiredService<ILogger<SkillEvidence.GraphSkillEvidenceStore>>()));
 
         services.AddKeyedSingleton<ISkillEvidenceStore>("in_memory", (sp, _) =>
             new SkillEvidence.InMemorySkillEvidenceStore(
-                sp.GetRequiredService<Application.AI.Common.Interfaces.IAmbientRequestScope>()));
+                sp.GetRequiredService<Application.AI.Common.Interfaces.IAmbientRequestScope>(),
+                sp.GetService<TimeProvider>() ?? TimeProvider.System));
 
         var skillEvidenceProvider = appConfig.AI.SkillEvidence.StoreProvider;
         // Fail loud at startup on a misconfigured provider key, for the reason given for the work-episode store:

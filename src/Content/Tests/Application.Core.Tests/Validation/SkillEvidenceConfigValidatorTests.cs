@@ -50,7 +50,7 @@ public sealed class SkillEvidenceConfigValidatorTests
 
     [Theory]
     [InlineData(1)]
-    [InlineData(SkillEvidenceConfigValidator.MaxTaskGistChars)]
+    [InlineData(SkillEvidenceConfig.MaxTaskGistChars)]
     public void Validate_GistCapAtBoundary_Passes(int maxChars)
     {
         var result = _sut.Validate(new SkillEvidenceConfig { TaskGistMaxChars = maxChars });
@@ -61,12 +61,39 @@ public sealed class SkillEvidenceConfigValidatorTests
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]
-    [InlineData(SkillEvidenceConfigValidator.MaxTaskGistChars + 1)]
+    [InlineData(SkillEvidenceConfig.MaxTaskGistChars + 1)]
     public void Validate_GistCapOutOfRange_Fails(int maxChars)
     {
         var result = _sut.Validate(new SkillEvidenceConfig { TaskGistMaxChars = maxChars });
 
         result.Errors.Should().Contain(e => e.PropertyName == nameof(SkillEvidenceConfig.TaskGistMaxChars));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(SkillEvidenceConfig.MaxRetentionDays)]
+    public void Validate_RetentionAtBoundary_Passes(int days)
+    {
+        var result = _sut.Validate(new SkillEvidenceConfig { RetentionDays = days });
+
+        result.IsValid.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(SkillEvidenceConfig.MaxRetentionDays + 1)]
+    public void Validate_RetentionOutOfRange_Fails(int days)
+    {
+        var result = _sut.Validate(new SkillEvidenceConfig { RetentionDays = days });
+
+        result.Errors.Should().Contain(e => e.PropertyName == nameof(SkillEvidenceConfig.RetentionDays));
+    }
+
+    [Fact]
+    public void Defaults_KeepEvidenceForThirtyDays()
+    {
+        new SkillEvidenceConfig().RetentionDays.Should().Be(30);
     }
 
     [Theory]

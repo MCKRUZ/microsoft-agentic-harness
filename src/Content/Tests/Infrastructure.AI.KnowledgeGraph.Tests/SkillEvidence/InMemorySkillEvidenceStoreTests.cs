@@ -6,6 +6,7 @@ using Domain.Common.Compliance;
 using FluentAssertions;
 using Infrastructure.AI.KnowledgeGraph.SkillEvidence;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Xunit;
 using static Infrastructure.AI.KnowledgeGraph.Tests.SkillEvidence.SkillEvidenceTestData;
@@ -17,7 +18,9 @@ public sealed class InMemorySkillEvidenceStoreTests
     private readonly AmbientRequestScope _ambient = new();
     private readonly InMemorySkillEvidenceStore _sut;
 
-    public InMemorySkillEvidenceStoreTests() => _sut = new InMemorySkillEvidenceStore(_ambient);
+    private readonly FakeTimeProvider _time = new(BaseTime.AddHours(1));
+
+    public InMemorySkillEvidenceStoreTests() => _sut = new InMemorySkillEvidenceStore(_ambient, _time);
 
     private static SkillEvidenceSearchCriteria For(string skillId, int maxResults = 500) => new()
     {
@@ -32,6 +35,17 @@ public sealed class InMemorySkillEvidenceStoreTests
         var result = await _sut.SearchAsync(criteria, CancellationToken.None);
         result.IsSuccess.Should().BeTrue();
         return result.Value!;
+    }
+
+    [Fact]
+    public async Task SearchAsync_AfterTheRecordExpires_FindsNothing()
+    {
+        var evidence = Build();
+        await _sut.SaveAsync(evidence, CancellationToken.None);
+
+        _time.SetUtcNow(evidence.ExpiresAt.AddSeconds(1));
+
+        (await SearchAsync(For("skill-a"))).Should().BeEmpty();
     }
 
     [Fact]
@@ -133,6 +147,17 @@ public sealed class InMemorySkillEvidenceStoreTests
         var records = await _sut.ExportSubjectAsync(new ExportSubject("user-a", []), CancellationToken.None);
 
         records.Should().ContainSingle().Which.GetProperty("evidenceId").GetGuid().Should().Be(mine.EvidenceId);
+    }
+
+    [Fact]
+    public async Task ExportSubjectAsync_AfterTheRecordExpires_ReturnsNothing()
+    {
+        // No search ever runs in slice 1, so expiry cannot wait for one.
+        var evidence = await SaveAsAsync(Build(), "user-a", "tenant-1");
+
+        _time.SetUtcNow(evidence.ExpiresAt.AddSeconds(1));
+
+        (await _sut.ExportSubjectAsync(new ExportSubject("user-a", []), CancellationToken.None)).Should().BeEmpty();
     }
 
     private async Task<SkillTurnEvidence> SaveAsAsync(SkillTurnEvidence evidence, string userId, string tenantId)

@@ -218,6 +218,8 @@ public sealed class OwaspAsi06RuntimeInvoker : IAgentInvoker
     /// </summary>
     private sealed class HighThreatInjectionScanner : IPromptInjectionScanner
     {
+        public bool InspectsInput => true;
+
         public InjectionScanResult Scan(string input) =>
             new(IsInjection: true, InjectionType.DirectOverride, ThreatLevel.High, Confidence: 0.95);
     }

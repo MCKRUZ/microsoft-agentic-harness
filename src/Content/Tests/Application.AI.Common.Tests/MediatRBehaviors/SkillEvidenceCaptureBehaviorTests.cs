@@ -13,11 +13,13 @@ using Domain.AI.Telemetry.Redaction;
 using Domain.Common;
 using Domain.Common.Config;
 using Domain.Common.Config.AI;
+using Domain.Common.Config.AI.SkillEvidence;
 using FluentAssertions;
 using MediatR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 
 namespace Application.AI.Common.Tests.MediatRBehaviors;
@@ -39,6 +41,7 @@ public sealed class SkillEvidenceCaptureBehaviorTests
     private IContentRedactionFilter? _redactor = new MarkerRedactor();
     private IPromptInjectionScanner? _scanner = new FixedScanner(isInjection: false);
     private string? _tenantId = Tenant;
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 2, 10, 0, 0, TimeSpan.Zero));
 
     public SkillEvidenceCaptureBehaviorTests()
     {
@@ -196,6 +199,58 @@ public sealed class SkillEvidenceCaptureBehaviorTests
     }
 
     [Fact]
+    public async Task Handle_ScannerThatInspectsNothing_MarksGistFlagged()
+    {
+        // With detection off at startup, hosts register a stand-in scanner that reports every input clean.
+        // The detection setting below is on, as it would read after a reload, so only the scanner itself
+        // can say nothing was checked.
+        _scanner = new FixedScanner(isInjection: false, inspectsInput: false);
+
+        await RunTurnAsync(CreateResult(["researcher"]));
+
+        (await WaitForSaveAsync()).TaskGistFlagged.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Handle_OptedInTurn_ExpiresAfterTheRetentionPeriod()
+    {
+        _appConfig.AI.SkillEvidence.RetentionDays = 7;
+
+        await RunTurnAsync(CreateResult(["researcher"]));
+
+        var saved = await WaitForSaveAsync();
+        saved.CreatedAt.Should().Be(_time.GetUtcNow());
+        saved.ExpiresAt.Should().Be(_time.GetUtcNow().AddDays(7));
+    }
+
+    [Theory]
+    [InlineData(SkillEvidenceConfig.MaxTaskGistChars + 1, 30)]
+    [InlineData(280, 0)]
+    [InlineData(280, SkillEvidenceConfig.MaxRetentionDays + 1)]
+    public async Task Handle_LimitOutOfRangeAfterReload_StoresNothing(int gistMaxChars, int retentionDays)
+    {
+        // Startup validation cannot see a value reloaded while the host runs; the behavior refuses it.
+        _appConfig.AI.SkillEvidence.TaskGistMaxChars = gistMaxChars;
+        _appConfig.AI.SkillEvidence.RetentionDays = retentionDays;
+
+        await RunTurnAsync(CreateResult(["researcher"]));
+
+        await AssertNothingSavedAsync();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void BuildTaskGist_CapNotPositive_Throws(int maxChars)
+    {
+        // A cap of zero once meant "keep the whole request"; it must never fall back to that.
+        var build = () => SkillEvidenceCaptureBehavior<NonAgentRequest, string>.BuildTaskGist(
+            "please use SECRET-123456", maxChars, new MarkerRedactor());
+
+        build.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
     public async Task Handle_ScannerFlagsRequest_MarksGistFlagged()
     {
         _scanner = new FixedScanner(isInjection: true);
@@ -275,9 +330,20 @@ public sealed class SkillEvidenceCaptureBehaviorTests
         new(
             BuildScopeFactory(),
             BuildAmbientScope(),
-            Mock.Of<IOptionsMonitor<AppConfig>>(m => m.CurrentValue == _appConfig),
-            TimeProvider.System,
+            Mock.Of<IOptionsMonitor<AppConfig>>(m => m.CurrentValue == CurrentConfig()),
+            _time,
             NullLogger<SkillEvidenceCaptureBehavior<TRequest, TResponse>>.Instance);
+
+    // Governance settings are init-only, so the config the behavior reads is assembled here. Detection is
+    // on, so no test passes merely because the setting says off.
+    private AppConfig CurrentConfig() => new()
+    {
+        AI = new AIConfig
+        {
+            Governance = new GovernanceConfig { EnablePromptInjectionDetection = true },
+            SkillEvidence = _appConfig.AI.SkillEvidence
+        }
+    };
 
     private IServiceScopeFactory BuildScopeFactory()
     {
@@ -321,8 +387,10 @@ public sealed class SkillEvidenceCaptureBehaviorTests
         }
     }
 
-    private sealed class FixedScanner(bool isInjection) : IPromptInjectionScanner
+    private sealed class FixedScanner(bool isInjection, bool inspectsInput = true) : IPromptInjectionScanner
     {
+        public bool InspectsInput => inspectsInput;
+
         public InjectionScanResult Scan(string input) =>
             isInjection
                 ? new InjectionScanResult(true, InjectionType.DirectOverride, ThreatLevel.High)

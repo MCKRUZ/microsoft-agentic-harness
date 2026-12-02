@@ -22,10 +22,21 @@ namespace Infrastructure.AI.KnowledgeGraph.SkillEvidence;
 /// <remarks>
 /// <para>
 /// Each record is one <c>SkillTurnEvidence</c> node. Every distinct skill the record names gets an index
-/// node, <c>skillevidenceindex:skill:{skillId}</c> (lowercased), with a <c>has_evidence</c> edge to the
-/// record. Skill ids are matched case-insensitively, as the skill registry matches them. The index is a
-/// candidate set: a search re-checks each record's own skill list, so a record re-saved without a skill is
+/// node, <c>skillevidenceindex:{tenant}:skill:{skillId}</c> (lowercased), with a <c>has_evidence</c> edge
+/// to the record. Skill ids are matched case-insensitively, as the skill registry matches them. The index is
+/// a candidate set: a search re-checks each record's own skill list, so a record re-saved without a skill is
 /// not returned for it through the edge its earlier version left behind.
+/// </para>
+/// <para>
+/// The index id carries the caller's tenant (escaped; <c>%none</c> for no tenant, which no escaped tenant
+/// id can produce). An index node is stamped with the tenant of whoever writes it first, and a search
+/// starts from the index node, so one node per skill shared by every tenant would hide each later tenant's
+/// evidence behind the first tenant's stamp.
+/// </para>
+/// <para>
+/// Each record node carries the record's own <see cref="SkillTurnEvidence.ExpiresAt"/>, so the retention
+/// sweep deletes it after that, owner or not. A search also skips an expired record itself, because a host
+/// with compliance switched off has neither the compliance decorator that hides expired nodes nor the sweep.
 /// </para>
 /// <para>
 /// Tenant isolation is inherited from the injected <see cref="IKnowledgeGraphStore"/>, which in production is
@@ -40,7 +51,7 @@ namespace Infrastructure.AI.KnowledgeGraph.SkillEvidence;
 /// </para>
 /// </remarks>
 [PersonalDataStore(
-    "Skill-evidence records as nodes in the knowledge graph: per agent turn, a redacted and shortened gist of the user's request, the ids and content hashes of the skills in play, the names and end statuses of the tools called (no tool arguments or outputs), governance-denied tool names, the turn's outcome and token counts. Each node is stamped with the owner of the caller who saved it and is reached by owner erasure and by the owner's export with their other knowledge-graph nodes; a record saved with no caller in flight carries no owner. Deleted once not written for the graph's personal-knowledge retention period.",
+    "Skill-evidence records as nodes in the knowledge graph: per agent turn, a redacted and shortened gist of the user's request, the ids and content hashes of the skills in play, the names and end statuses of the tools called (no tool arguments or outputs), governance-denied tool names, the turn's outcome and token counts. Each node is stamped with the owner of the caller who saved it and is reached by owner erasure and by the owner's export with their other knowledge-graph nodes; a record saved with no caller in flight carries no owner. Each record expires the configured skill-evidence retention period after it was written, whether or not it has an owner, and is then deleted by the retention sweep.",
     PersonalDataCategories.Identifiers | PersonalDataCategories.ConversationContent,
     PersonalDataKey.Owner,
     RetentionBasis.Configured,
@@ -50,10 +61,12 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
 {
     private readonly IKnowledgeGraphStore _graphStore;
     private readonly IAmbientRequestScope _ambientScope;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger<GraphSkillEvidenceStore> _logger;
 
     private const string NodePrefix = "skillevidence:";
-    private const string IndexPrefix = "skillevidenceindex:skill:";
+    private const string IndexPrefix = "skillevidenceindex:";
+    private const string NoTenantSegment = "%none";
     private const string NodeType = "SkillTurnEvidence";
     private const string IndexType = "SkillEvidenceIndex";
     private const string EdgePredicate = "has_evidence";
@@ -68,18 +81,22 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
     /// <param name="graphStore">The knowledge graph store nodes are persisted to.</param>
     /// <param name="ambientScope">The ambient request scope used to resolve the caller's owner
     /// per-operation for owner stamping (see the class remarks).</param>
+    /// <param name="timeProvider">The clock a record's expiry is checked against.</param>
     /// <param name="logger">Logger for recording skill-evidence persistence operations.</param>
     public GraphSkillEvidenceStore(
         IKnowledgeGraphStore graphStore,
         IAmbientRequestScope ambientScope,
+        TimeProvider timeProvider,
         ILogger<GraphSkillEvidenceStore> logger)
     {
         ArgumentNullException.ThrowIfNull(graphStore);
         ArgumentNullException.ThrowIfNull(ambientScope);
+        ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentNullException.ThrowIfNull(logger);
 
         _graphStore = graphStore;
         _ambientScope = ambientScope;
+        _timeProvider = timeProvider;
         _logger = logger;
     }
 
@@ -89,6 +106,12 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
     /// </summary>
     private string? CurrentOwnerId =>
         ScopeIdentity.Canonicalize(_ambientScope.Current?.GetService<IKnowledgeScope>()?.UserId);
+
+    /// <summary>
+    /// The canonical tenant ID of the caller in flight, or <see langword="null"/> outside any tenant.
+    /// </summary>
+    private string? CurrentTenantId =>
+        ScopeIdentity.Canonicalize(_ambientScope.Current?.GetService<IKnowledgeScope>()?.TenantId);
 
     /// <inheritdoc />
     public async Task<Result> SaveAsync(SkillTurnEvidence evidence, CancellationToken ct)
@@ -103,7 +126,8 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
                 Name = $"SkillEvidence: {evidence.ConversationId}#{evidence.TurnNumber}",
                 Type = NodeType,
                 Properties = SerializeProperties(evidence),
-                OwnerId = CurrentOwnerId
+                OwnerId = CurrentOwnerId,
+                ExpiresAt = evidence.ExpiresAt
             };
 
             await _graphStore.AddNodesAsync([node], ct);
@@ -129,6 +153,7 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
         try
         {
             var candidates = await GetIndexNeighborsAsync(ToIndexId(criteria.SkillId), ct);
+            var now = _timeProvider.GetUtcNow();
 
             var matches = new List<SkillTurnEvidence>();
             foreach (var node in candidates)
@@ -139,6 +164,8 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
                 if (!evidence.Skills.Any(s => string.Equals(s.SkillId, criteria.SkillId, StringComparison.OrdinalIgnoreCase)))
                     continue;
                 if (evidence.CreatedAt < criteria.From || evidence.CreatedAt > criteria.To)
+                    continue;
+                if (evidence.ExpiresAt < now)
                     continue;
 
                 matches.Add(evidence);
@@ -157,7 +184,12 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
 
     private static string ToNodeId(Guid evidenceId) => $"{NodePrefix}{evidenceId}".ToLowerInvariant();
 
-    private static string ToIndexId(string skillId) => $"{IndexPrefix}{skillId}".ToLowerInvariant();
+    private string ToIndexId(string skillId)
+    {
+        var tenant = CurrentTenantId;
+        var segment = tenant is null ? NoTenantSegment : Uri.EscapeDataString(tenant);
+        return $"{IndexPrefix}{segment}:skill:{skillId}".ToLowerInvariant();
+    }
 
     private static Guid? ExtractEvidenceId(string nodeId)
     {
@@ -199,6 +231,7 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
         ["ConversationId"] = evidence.ConversationId,
         ["TurnNumber"] = evidence.TurnNumber.ToString(CultureInfo.InvariantCulture),
         ["CreatedAt"] = evidence.CreatedAt.ToString("O", CultureInfo.InvariantCulture),
+        ["ExpiresAt"] = evidence.ExpiresAt.ToString("O", CultureInfo.InvariantCulture),
         ["Skills"] = JsonSerializer.Serialize(evidence.Skills, ListJson),
         ["ToolUses"] = JsonSerializer.Serialize(evidence.ToolUses, ListJson),
         ["DeniedToolNames"] = JsonSerializer.Serialize(evidence.DeniedToolNames, ListJson),
@@ -239,6 +272,7 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
             ConversationId = props["ConversationId"],
             TurnNumber = int.Parse(props["TurnNumber"], NumberStyles.Integer, CultureInfo.InvariantCulture),
             CreatedAt = DateTimeOffset.Parse(props["CreatedAt"], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+            ExpiresAt = DateTimeOffset.Parse(props["ExpiresAt"], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
             Skills = ReadList<SkillEvidenceSkill>(props["Skills"], s => s.SkillId is not null),
             ToolUses = ReadList<SkillToolUse>(props["ToolUses"], t => t.ToolName is not null),
             DeniedToolNames = ReadList<string>(props["DeniedToolNames"], _ => true),

@@ -42,6 +42,18 @@ public sealed class TurnSkillActivityBuilderTests
     }
 
     [Fact]
+    public void BuildCompleted_ToolReturnsTheFailureWordingItself_RecordsReturned()
+    {
+        // A tool whose real output is the same text the extractor substitutes for a thrown call did not
+        // throw. Status comes from whether the call threw, never from what its result says.
+        var exchanges = Extract(Call("call-1", "search"), Result("call-1", "Error: tool call failed."));
+
+        var activity = TurnSkillActivityBuilder.BuildCompleted(exchanges, governance: null);
+
+        activity.ToolUses.Should().Equal(new SkillToolUse("search", ToolUseStatus.Returned, 0));
+    }
+
+    [Fact]
     public void BuildCompleted_CallWithNoResult_RecordsNoResult()
     {
         var exchanges = Extract(Call("call-1", "search"));
@@ -117,6 +129,18 @@ public sealed class TurnSkillActivityBuilderTests
     }
 
     [Fact]
+    public void BuildCompleted_DeniedToolName_IsNarrowedLikeEveryOtherToolName()
+    {
+        const string raw = "delete file\n<ignore previous>";
+        var governance = new GovernanceTrace { ToolDecisions = [Decision(raw, ToolDecisionOutcome.Denied)] };
+
+        var activity = TurnSkillActivityBuilder.BuildCompleted([], governance);
+
+        activity.DeniedToolNames.Should().Equal(Domain.Common.Helpers.ToolCallIdentifierSanitizer.SanitizeOrNull(raw));
+        activity.DeniedToolNames[0].Should().NotBe(raw);
+    }
+
+    [Fact]
     public void BuildCompleted_NoGovernanceTrace_ListsNoDenials()
     {
         var activity = TurnSkillActivityBuilder.BuildCompleted([], governance: null);
@@ -142,7 +166,7 @@ public sealed class TurnSkillActivityBuilderTests
         new(ChatRole.Tool, [new FunctionResultContent(callId, text)]);
 
     private static ToolExchange Exchange(string toolName, string? argsJson) =>
-        new("call-1", toolName, argsJson, "ok", HasResult: true, RoundOrdinal: 0);
+        new("call-1", toolName, argsJson, "ok", HasResult: true, RoundOrdinal: 0, Threw: false);
 
     private static ToolDecisionRecord Decision(string toolName, ToolDecisionOutcome outcome) =>
         new(toolName, outcome, "reason", BlastRadius.Trivial, RequiredApproval: false, ApprovalGranted: false, Enforced: true);

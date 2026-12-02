@@ -25,6 +25,7 @@ internal static class SkillEvidenceTestData
             ConversationId = "conv-1",
             TurnNumber = 3,
             CreatedAt = createdAt ?? BaseTime,
+            ExpiresAt = (createdAt ?? BaseTime).AddDays(30),
             Skills =
             [
                 .. skills.Select((s, i) => new SkillEvidenceSkill(

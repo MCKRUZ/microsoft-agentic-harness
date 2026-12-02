@@ -15,6 +15,7 @@ internal sealed class NoOpPolicyEngine : IGovernancePolicyEngine
 /// <summary>No-op injection scanner used when governance is disabled.</summary>
 internal sealed class NoOpInjectionScanner : IPromptInjectionScanner
 {
+    public bool InspectsInput => false;
     public InjectionScanResult Scan(string input) => InjectionScanResult.Clean();
 }
 

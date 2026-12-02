@@ -12,12 +12,22 @@ namespace Domain.Common.Config.AI.SkillEvidence;
 /// once that tenant has been opted in.
 /// </para>
 /// <para>
-/// Capture makes no model call. Stored records are erased with the rest of a user's data and expire with
-/// the knowledge graph's personal-knowledge retention period.
+/// Capture makes no model call. Stored records are erased with the rest of a user's data, and each one
+/// expires <see cref="RetentionDays"/> after it was written, including a record saved with no owner.
 /// </para>
 /// </remarks>
 public class SkillEvidenceConfig
 {
+    /// <summary>The largest task gist a deployment may configure.</summary>
+    /// <remarks>
+    /// The gist is the one piece of user text a record keeps, so raising the cap far enough would turn a
+    /// short, redacted summary back into a transcript.
+    /// </remarks>
+    public const int MaxTaskGistChars = 1000;
+
+    /// <summary>The longest retention period, in days, a deployment may configure.</summary>
+    public const int MaxRetentionDays = 365;
+
     /// <summary>Whether skill-evidence capture runs at all. Default <see langword="false"/>.</summary>
     public bool Enabled { get; set; }
 
@@ -37,8 +47,15 @@ public class SkillEvidenceConfig
     public string StoreProvider { get; set; } = "graph";
 
     /// <summary>
-    /// The most characters of the user's request kept, before redaction, as the record's task gist.
-    /// Default 280.
+    /// The most characters of the user's request kept as the record's task gist. The text is redacted
+    /// first and shortened after, so a redaction marker never reaches past the cap. Default 280, at most
+    /// <see cref="MaxTaskGistChars"/>.
     /// </summary>
     public int TaskGistMaxChars { get; set; } = 280;
+
+    /// <summary>
+    /// How many days a record is kept after it was written; the store expires it after that. Default 30,
+    /// at most <see cref="MaxRetentionDays"/>.
+    /// </summary>
+    public int RetentionDays { get; set; } = 30;
 }

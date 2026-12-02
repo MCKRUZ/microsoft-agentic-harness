@@ -31,13 +31,19 @@ namespace Application.AI.Common.Helpers;
 /// calls appear. Preserves genuine sequencing — a turn that called A, read A's result, then called
 /// B must not replay as though A and B were issued in parallel.
 /// </param>
+/// <param name="Threw">
+/// Whether the tool threw. A thrown call's <see cref="ResultText"/> is a fixed substitute so the raw
+/// exception never reaches the model; read this flag, not that text, to tell a thrown call from a tool
+/// that returned the same words. Always <see langword="false"/> when <see cref="HasResult"/> is.
+/// </param>
 public readonly record struct ToolExchange(
     string CallId,
     string ToolName,
     string? ArgsJson,
     string? ResultText,
     bool HasResult,
-    int RoundOrdinal);
+    int RoundOrdinal,
+    bool Threw);
 
 /// <summary>
 /// Extracts paired tool-call/tool-result exchanges from a turn's message sequence, for persisting
@@ -123,12 +129,13 @@ public static class ToolCallTranscriptExtractor
             if (resultsByCallId.TryGetValue(call.CallId, out var result))
             {
                 exchanges.Add(new ToolExchange(
-                    safeCallId, safeName, argsJson, ResultText(result, safeCallId), HasResult: true, RoundOrdinal: i));
+                    safeCallId, safeName, argsJson, ResultText(result, safeCallId), HasResult: true, RoundOrdinal: i,
+                    Threw: result.Exception is not null));
             }
             else
             {
                 exchanges.Add(new ToolExchange(
-                    safeCallId, safeName, argsJson, ResultText: null, HasResult: false, RoundOrdinal: i));
+                    safeCallId, safeName, argsJson, ResultText: null, HasResult: false, RoundOrdinal: i, Threw: false));
             }
         }
 
@@ -137,10 +144,9 @@ public static class ToolCallTranscriptExtractor
 
     /// <summary>
     /// The result text substituted for a call whose tool threw, so the raw exception text never reaches
-    /// the model. Named so <see cref="TurnSkillActivityBuilder"/> can recognise a thrown call from the
-    /// extracted exchange instead of repeating the literal.
+    /// the model. <see cref="ToolExchange.Threw"/>, not this text, records that the call threw.
     /// </summary>
-    internal const string FailedCallResultText = "Error: tool call failed.";
+    private const string FailedCallResultText = "Error: tool call failed.";
 
     /// <summary>
     /// Narrows a tool name or call id to the shape both are supposed to have, before either is ever

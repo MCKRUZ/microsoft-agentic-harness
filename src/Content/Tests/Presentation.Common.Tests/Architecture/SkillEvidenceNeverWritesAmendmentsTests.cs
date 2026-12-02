@@ -37,6 +37,7 @@ public sealed class SkillEvidenceNeverWritesAmendmentsTests
             "SkillEvidenceCaptureBehavior.cs",
             "GraphSkillEvidenceStore.cs",
             "SkillTurnEvidence.cs",
+            "TurnSkillActivityBuilder.cs",
         ]);
     }
 
@@ -53,5 +54,6 @@ public sealed class SkillEvidenceNeverWritesAmendmentsTests
 
     private static IEnumerable<(string Path, string Code)> SkillEvidenceSources() =>
         SourceScan.ReadProductionSources(Path.Combine(RepoRoot.Path, "src", "Content"))
-            .Where(s => s.Path.Contains("SkillEvidence", StringComparison.OrdinalIgnoreCase));
+            .Where(s => s.Path.Contains("SkillEvidence", StringComparison.OrdinalIgnoreCase)
+                || s.Path.Contains("TurnSkillActivity", StringComparison.OrdinalIgnoreCase));
 }

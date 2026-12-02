@@ -45,6 +45,7 @@ public sealed partial class InMemorySkillEvidenceStore : IPersonalDataEraser, IP
     public Task<IReadOnlyList<JsonElement>> ExportSubjectAsync(ExportSubject subject, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(subject);
+        RemoveExpired();
         IReadOnlyList<JsonElement> records =
             [.. OwnedBy(subject.OwnerId).Select(e => JsonSerializer.SerializeToElement(e, ExportJson))];
         return Task.FromResult(records);

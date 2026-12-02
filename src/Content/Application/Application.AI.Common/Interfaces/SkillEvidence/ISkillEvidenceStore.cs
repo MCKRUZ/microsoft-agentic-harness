@@ -17,7 +17,7 @@ namespace Application.AI.Common.Interfaces.SkillEvidence;
 /// An implementation stamps each saved record with the caller's owner and tenant and fills
 /// <see cref="SkillTurnEvidence.OwnerId"/> and <see cref="SkillTurnEvidence.TenantId"/> on read; a value
 /// the caller set is ignored. Records are personal data: an implementation must be reachable by owner
-/// erasure and export.
+/// erasure and export, and must stop returning a record after its <see cref="SkillTurnEvidence.ExpiresAt"/>.
 /// </para>
 /// </remarks>
 public interface ISkillEvidenceStore
@@ -27,8 +27,9 @@ public interface ISkillEvidenceStore
 
     /// <summary>
     /// Returns the records that name <see cref="SkillEvidenceSearchCriteria.SkillId"/> among their skills
-    /// and were created inside the window, newest first, up to the criteria's limit. Visibility follows the
-    /// caller's tenant and owner scope.
+    /// and were created inside the window and have not expired, newest first, up to the criteria's limit.
+    /// The graph store limits results to the caller's tenant and owner scope; the in-memory store, a
+    /// development store, does not filter by tenant or owner.
     /// </summary>
     Task<Result<IReadOnlyList<SkillTurnEvidence>>> SearchAsync(SkillEvidenceSearchCriteria criteria, CancellationToken ct);
 }

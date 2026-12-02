@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Domain.AI.Governance;
 using Domain.AI.SkillEvidence;
+using Domain.Common.Helpers;
 using Microsoft.Agents.AI;
 
 namespace Application.AI.Common.Helpers;
@@ -11,11 +12,12 @@ namespace Application.AI.Common.Helpers;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Works from the <see cref="ToolExchange"/>s the turn handler already extracted, before replay treatment,
-/// so a thrown call is still recognisable by <see cref="ToolCallTranscriptExtractor.FailedCallResultText"/>.
+/// Works from the <see cref="ToolExchange"/>s the turn handler already extracted; a thrown call is the one
+/// whose <see cref="ToolExchange.Threw"/> is set, never one whose result merely reads like a failure.
 /// Nothing here guesses: a denial or a tool's own reported failure reaches the model as ordinary text, so
 /// both record <see cref="ToolUseStatus.Returned"/>, and denials are listed separately from the governance
-/// trace.
+/// trace. A denied tool's name is narrowed to an identifier shape, as the extractor narrows every other
+/// tool name, because the trace keeps the name exactly as the model sent it.
 /// </para>
 /// <para>
 /// A <c>load_skill</c> call's <c>skillName</c> argument is the one argument read, because it names
@@ -48,18 +50,17 @@ public static class TurnSkillActivityBuilder
                 .ToList(),
             DeniedToolNames = governance?.ToolDecisions
                 .Where(d => d.Outcome == ToolDecisionOutcome.Denied)
-                .Select(d => d.ToolName)
+                .Select(d => ToolCallIdentifierSanitizer.SanitizeOrNull(d.ToolName))
+                .OfType<string>()
                 .ToList() ?? [],
             Outcome = SkillEvidenceOutcome.Succeeded
         };
     }
 
     private static ToolUseStatus StatusOf(ToolExchange exchange) =>
-        !exchange.HasResult
-            ? ToolUseStatus.NoResult
-            : exchange.ResultText == ToolCallTranscriptExtractor.FailedCallResultText
-                ? ToolUseStatus.Threw
-                : ToolUseStatus.Returned;
+        !exchange.HasResult ? ToolUseStatus.NoResult
+        : exchange.Threw ? ToolUseStatus.Threw
+        : ToolUseStatus.Returned;
 
     private static string? ReadSkillName(string? argsJson)
     {

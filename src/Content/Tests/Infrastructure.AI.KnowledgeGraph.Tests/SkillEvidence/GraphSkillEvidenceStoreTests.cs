@@ -6,6 +6,7 @@ using Infrastructure.AI.KnowledgeGraph.InMemory;
 using Infrastructure.AI.KnowledgeGraph.SkillEvidence;
 using Infrastructure.AI.KnowledgeGraph.Tests.TestSupport;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Xunit;
 using static Infrastructure.AI.KnowledgeGraph.Tests.SkillEvidence.SkillEvidenceTestData;
@@ -15,6 +16,7 @@ namespace Infrastructure.AI.KnowledgeGraph.Tests.SkillEvidence;
 public sealed class GraphSkillEvidenceStoreTests
 {
     private readonly InMemoryGraphStore _graphStore;
+    private readonly FakeTimeProvider _time = new(BaseTime.AddHours(1));
     private readonly GraphSkillEvidenceStore _sut;
 
     public GraphSkillEvidenceStoreTests()
@@ -24,7 +26,7 @@ public sealed class GraphSkillEvidenceStoreTests
     }
 
     private GraphSkillEvidenceStore NewStore(StubAmbientRequestScope ambient) =>
-        new(_graphStore, ambient, Mock.Of<ILogger<GraphSkillEvidenceStore>>());
+        new(_graphStore, ambient, _time, Mock.Of<ILogger<GraphSkillEvidenceStore>>());
 
     private static SkillEvidenceSearchCriteria For(string skillId, int maxResults = 500) => new()
     {
@@ -122,6 +124,7 @@ public sealed class GraphSkillEvidenceStoreTests
     {
         var good = Build();
         await _sut.SaveAsync(good, CancellationToken.None);
+        var indexId = (await _graphStore.GetAllNodesAsync()).Single(n => n.Type == "SkillEvidenceIndex" && n.Name == "Skill:skill-a").Id;
         var corruptId = $"skillevidence:{Guid.NewGuid()}";
         await _graphStore.AddNodesAsync(
             [new GraphNode
@@ -135,8 +138,8 @@ public sealed class GraphSkillEvidenceStoreTests
         await _graphStore.AddEdgesAsync(
             [new GraphEdge
             {
-                Id = $"edge:skillevidenceindex:skill:skill-a:{corruptId}",
-                SourceNodeId = "skillevidenceindex:skill:skill-a",
+                Id = $"edge:{indexId}:{corruptId}",
+                SourceNodeId = indexId,
                 TargetNodeId = corruptId,
                 Predicate = "has_evidence",
                 ChunkId = "skillevidenceindex"
@@ -146,6 +149,19 @@ public sealed class GraphSkillEvidenceStoreTests
         var found = await SearchAsync(For("skill-a"));
 
         found.Should().ContainSingle().Which.EvidenceId.Should().Be(good.EvidenceId);
+    }
+
+    [Fact]
+    public async Task SearchAsync_AfterTheRecordExpires_FindsNothingEvenWithoutTheComplianceLayer()
+    {
+        // A host with compliance off has no decorator to hide expired nodes and no retention sweep, so the
+        // store itself must stop returning them.
+        var evidence = Build();
+        await _sut.SaveAsync(evidence, CancellationToken.None);
+
+        _time.SetUtcNow(evidence.ExpiresAt.AddSeconds(1));
+
+        (await SearchAsync(For("skill-a"))).Should().BeEmpty();
     }
 
     [Fact]
