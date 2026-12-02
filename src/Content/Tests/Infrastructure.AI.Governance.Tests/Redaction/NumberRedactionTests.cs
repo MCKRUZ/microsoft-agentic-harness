@@ -639,9 +639,9 @@ public sealed class NumberRedactionTests
         Assert.Empty(left);
     }
 
-    private void AssertKept(string text, params RedactionCategory[] categories)
+    private void AssertKept(string text)
     {
         foreach (var form in Forms(text))
-            Assert.Equal(form, _filter.Redact(form, categories.Length == 0 ? RedactionCategories.All : categories));
+            Assert.Equal(form, _filter.Redact(form, RedactionCategories.All));
     }
 }

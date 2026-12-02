@@ -110,14 +110,14 @@ internal static class PhoneNumbers
         $"|{Timestamp}" +
         ")$";
 
-    private static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(2);
-
-    private static readonly Regex NotAPhone =
-        new(NotAPhonePattern, RegexOptions.Compiled | RegexOptions.CultureInvariant, MatchTimeout);
+    private static readonly Regex NotAPhone = new(
+        NotAPhonePattern,
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        DefaultContentRedactionFilter.MatchTimeout);
 
     /// <summary>Returns the length of <paramref name="match"/> when it is a phone number, or 0.</summary>
     internal static int GenuineLength(string text, Match match) =>
-        NotAPhone.IsMatch(match.Value) || HexIds.Contains(text, match) ? 0 : match.Length;
+        NotAPhone.IsMatch(match.ValueSpan) || HexIds.Contains(text, match) ? 0 : match.Length;
 
     private static string Shape(string pattern) => $@"{pattern}(?!\d)";
 

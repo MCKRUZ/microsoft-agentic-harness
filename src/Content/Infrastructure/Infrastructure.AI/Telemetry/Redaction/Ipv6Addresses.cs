@@ -21,7 +21,7 @@ internal static class Ipv6Addresses
 
     /// <summary>What a compressed address looks like. <see cref="CompressedLength"/> confirms it.</summary>
     internal const string CompressedPattern =
-        $"{Start}(?:{Groups})?::(?:{Groups}{End}|(?![A-Za-z0-9_]))";
+        $"{Start}(?:{Groups})?::(?:{Groups}{End}|{RuleBoundary.NoWordAfter})";
 
     /// <summary>Returns the length of <paramref name="match"/>, found in <paramref name="text"/>, when it is an address, or 0.</summary>
     internal static int CompressedLength(string text, Match match) =>

@@ -290,7 +290,7 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
     // more exotic than a full-solution parallel test run, CPU scheduling contention alone, not
     // backtracking, pushed a trivial match past the deadline. Every match here is just as exposed to
     // that, so it gets the identical, already-proven fix rather than a tighter, untested value.
-    private static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(2);
+    internal static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(2);
 
     private static CompiledRule Compile(
         RedactionCategory category, string pattern, string replacement,
