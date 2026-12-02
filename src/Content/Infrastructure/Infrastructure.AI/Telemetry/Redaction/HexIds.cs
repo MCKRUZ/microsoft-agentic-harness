@@ -28,7 +28,7 @@ internal static class HexIds
     private const int MaxReach = 128;
 
     /// <summary>Whether <paramref name="match"/> is inside a GUID, or a hexadecimal id with enough letters.</summary>
-    internal static bool Contains(string text, Match match)
+    private static bool Contains(string text, Match match)
     {
         var matchEnd = match.Index + match.Length;
         var start = match.Index;

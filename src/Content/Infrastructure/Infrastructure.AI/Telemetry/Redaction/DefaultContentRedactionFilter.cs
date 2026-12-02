@@ -122,6 +122,10 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
         return false;
     }
 
+    /// <summary>The patterns of the number rules, which <see cref="ApplyStage"/> skips for a text with no digit and no colon.</summary>
+    internal static IEnumerable<Regex> NumberRulePatterns =>
+        BuildBuiltInRules().Where(rule => rule.ReadsJsonCodes).Select(rule => rule.Pattern);
+
     private static ImmutableArray<CompiledRule> BuildBuiltInRules()
     {
         var b = ImmutableArray.CreateBuilder<CompiledRule>();

@@ -277,4 +277,19 @@ public sealed class DefaultContentRedactionFilterTests
 
         result.Should().Be("api_key=[REDACTED:VendorApiKey]");
     }
+
+    /// <summary>
+    /// The number rules are skipped for a text with no digit and no colon, so none of them may match one. Every character
+    /// that is neither, in order, includes runs of capitals and small letters, the shape of an id made only of letters.
+    /// </summary>
+    [Fact]
+    public void NumberRules_TextWithoutDigitOrColon_MatchNothing()
+    {
+        var text = new string(Enumerable.Range(0, char.MaxValue + 1)
+            .Select(code => (char)code)
+            .Where(character => !char.IsDigit(character) && character != ':' && !char.IsSurrogate(character))
+            .ToArray());
+
+        DefaultContentRedactionFilter.NumberRulePatterns.Where(pattern => pattern.IsMatch(text)).Should().BeEmpty();
+    }
 }
