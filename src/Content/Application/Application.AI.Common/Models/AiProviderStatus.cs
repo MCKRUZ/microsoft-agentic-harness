@@ -15,11 +15,16 @@ namespace Application.AI.Common.Models;
 /// <param name="ClientType">The active default client type from <c>AppConfig.AI.AgentFramework.ClientType</c>.</param>
 /// <param name="DefaultDeployment">The configured default deployment/model name.</param>
 /// <param name="IsConfigured">
-/// <c>true</c> when the active provider has everything it needs to create a chat client.
+/// <c>true</c> when the active provider has everything it needs to create a chat client, and its calls are not
+/// blocked by <c>ANTHROPIC_CUSTOM_HEADERS</c>, which blocks only Claude.
 /// </param>
 /// <param name="MissingSettings">
-/// The configuration keys that must be supplied before the provider can serve requests
-/// (e.g. <c>AppConfig:AI:AgentFramework:ApiKey</c>). Empty when <see cref="IsConfigured"/> is <c>true</c>.
+/// The names of the settings to fix before the provider can serve requests
+/// (e.g. <c>AppConfig:AI:AgentFramework:ApiKey</c>): those that are missing, and those that are set but known
+/// to be unusable, such as a Claude API key with an unsupported character. Each is listed once. When Claude
+/// calls are blocked, the last entry is <c>ANTHROPIC_CUSTOM_HEADERS (remove it)</c>, an environment variable to
+/// remove before restarting the app.
+/// Empty when <see cref="IsConfigured"/> is <c>true</c>.
 /// </param>
 public sealed record AiProviderStatus(
     AIAgentFrameworkClientType ClientType,

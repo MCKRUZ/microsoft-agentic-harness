@@ -552,7 +552,9 @@
                                     <code>https://my-resource.openai.azure.com/</code>). Leave blank for plain OpenAI.
                                     The client calls the resource's <code>/openai/v1/</code> route with the key as a bearer
                                     credential, so the URL must be https with no query string, and any gateway in front of
-                                    the resource must serve that route.
+                                    the resource must serve that route. For Claude on Azure Foundry
+                                    (<code>Anthropic</code>), use the resource's final https address with no user
+                                    name, password, query string or fragment. Redirects are not followed.
                                     <strong>Always stored in User Secrets / Key Vault, never in JSON.</strong>
                                 </td>
                             </tr>
@@ -581,9 +583,10 @@
                                 <td><code>EnablePromptCaching</code></td>
                                 <td>bool</td>
                                 <td>
-                                    Turns on prompt caching for the configured provider. Default <code>false</code>.
-                                    See the "Claude without Azure" callout below for how this differs between the
-                                    OpenRouter and <code>AnthropicDirect</code> paths.
+                                    Turns on Claude's prompt caching for <code>OpenAI</code> (through a gateway such
+                                    as OpenRouter) and <code>AnthropicDirect</code>. Other client types ignore it.
+                                    Default <code>false</code>. See the "Claude without Azure" callout below for how
+                                    the two differ.
                                 </td>
                             </tr>
                         </tbody>
@@ -603,7 +606,10 @@
                                     <code>Endpoint</code> set to an OpenAI-compatible gateway such as
                                     <a href="https://openrouter.ai">OpenRouter</a>. Prompt caching goes through
                                     <code>EnablePromptCaching</code>, which rewrites the request body into the
-                                    gateway's OpenAI-shaped <code>cache_control</code> format.
+                                    gateway's OpenAI-shaped <code>cache_control</code> format. It caches an agent's
+                                    fixed instructions, but not the text added after them, which can change on every
+                                    turn. It must be on when the app starts, and turning it off takes effect only
+                                    after a restart.
                                 </li>
                                 <li>
                                     <strong>Direct to Anthropic</strong> —
@@ -611,11 +617,46 @@
                                     <code>api.anthropic.com</code> with only <code>ApiKey</code> set (no
                                     <code>Endpoint</code> needed — unlike <code>Anthropic</code>, which requires one
                                     because it relays through a Foundry resource). <code>EnablePromptCaching</code>
-                                    here enables Anthropic's own native caching directly, with no request-rewriting
-                                    step in between. This is the option for a self-hosted, non-Azure deployment that
-                                    still wants Claude's caching discount.
+                                    here enables Anthropic's own native caching, without rewriting the request body.
+                                    It caches the tools, an agent's fixed instructions and the text added after them.
+                                    Each time that added text changes, saving it again costs more than normal input.
+                                    The setting is read on every call. This is the option for a self-hosted,
+                                    non-Azure deployment that still wants Claude's caching discount.
                                 </li>
                             </ul>
+                        </div>
+                    </div>
+
+                    <div class="callout callout-warn">
+                        <span class="callout-icon">!</span>
+                        <div class="callout-body">
+                            <div class="callout-title">ANTHROPIC_CUSTOM_HEADERS blocks Claude calls</div>
+                            <p style="margin: 0">
+                                The Claude SDK adds the headers in this environment variable to every request, and one
+                                can be another login. If the variable has any value that isn't blank when the app checks
+                                it, calls through <code>Anthropic</code> and <code>AnthropicDirect</code> fail before
+                                anything is sent. The app still starts, and a fallback chain can still use another
+                                model. To clear the block, remove the variable from the app's environment, then restart
+                                the app. Removing it while the app runs isn't enough. Other tools can use the same
+                                variable, so check the machine's environment too. The error names the variable but never
+                                shows its value.
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="callout callout-info">
+                        <span class="callout-icon">i</span>
+                        <div class="callout-body">
+                            <div class="callout-title">Claude retries, and the 60-second limit</div>
+                            <p style="margin: 0">
+                                Outside a fallback chain, the Claude SDK can try a failed call again up to 2 times. If the
+                                server asks for a wait of more than 60 seconds first, the call isn't tried again. It ends
+                                with the reply it already has, which is usually the server's own error, and a log warning
+                                gives the requested wait and the limit. The warning shows a wait longer than about 24.8
+                                days as "at least" that long. This doesn't limit the total time or cost. The SDK's
+                                10-minute limit on each try may not cover reading the reply, and each try sends the whole
+                                prompt. A fallback chain turns these retries off and uses its own.
+                            </p>
                         </div>
                     </div>
 
@@ -875,7 +916,16 @@
                                     failure. Each entry declares its <code>ClientType</code>,
                                     <code>DeploymentId</code>, and <code>Capabilities</code> (tool calling, streaming,
                                     vision, max tokens). The orchestrator uses capabilities to skip providers that
-                                    can't satisfy a given request.
+                                    can't satisfy a given request. If an entry can't be set up (a missing API key, for
+                                    example, or its provider is down or too slow), the app logs a warning and the
+                                    other entries still answer. Each call that reaches that entry tries its setup
+                                    again, so a temporary problem clears without a restart. Some setting changes do
+                                    need one: for example, fixing a Claude key or address that was set but unusable,
+                                    removing <code>ANTHROPIC_CUSTOM_HEADERS</code> so Claude can be used again, or
+                                    changing any OpenAI or Azure OpenAI setting that is read at startup. A call still fails,
+                                    without trying a backup, when the entry it reaches has an unexpected setup error,
+                                    or one that is fatal for the whole chain, such as rejected credentials (see
+                                    <code>ErrorClassification</code> below).
                                 </td>
                             </tr>
                             <tr>
@@ -913,7 +963,7 @@
                             </tr>
                             <tr>
                                 <td><code>Timeout</code></td>
-                                <td>Per-attempt timeout. Distinct from the conversation-level timeout in <code>AppConfig.Agent</code>.</td>
+                                <td>Per-attempt timeout, for calls and for setting up each chain entry. Distinct from the conversation-level timeout in <code>AppConfig.Agent</code>.</td>
                             </tr>
                             <tr>
                                 <td><code>DegradedMode</code></td>

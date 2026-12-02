@@ -10,6 +10,7 @@ using Domain.Common.Config;
 using Domain.Common.Config.AI;
 using Domain.Common.Config.AI.Governance;
 using Domain.Common.Config.MetaHarness;
+using Infrastructure.AI.Clients;
 using Infrastructure.AI.Embeddings;
 using Infrastructure.AI.Factories;
 using Infrastructure.AI.Helpers;
@@ -319,17 +320,11 @@ public static partial class DependencyInjection
             case AIAgentFrameworkClientType.OpenAI:
                 // Endpoint is optional: blank → real OpenAI; set → an OpenAI-compatible gateway
                 // such as OpenRouter (https://openrouter.ai/api/v1).
-                services.AddSingleton(new OpenAIClient(
-                    new System.ClientModel.ApiKeyCredential(framework.ApiKey!),
-                    AgentFrameworkHelper.GetOpenAIClientOptions(
-                        framework.Endpoint, framework.EnablePromptCaching)));
+                services.AddSingleton<OpenAIClient>(CreateOpenAIClient(framework, disableProviderRetry: false));
 
-                services.AddKeyedSingleton(
+                services.AddKeyedSingleton<OpenAIClient>(
                     AgentFrameworkHelper.NoProviderRetryClientKey,
-                    (_, _) => new OpenAIClient(
-                        new System.ClientModel.ApiKeyCredential(framework.ApiKey!),
-                        AgentFrameworkHelper.GetOpenAIClientOptions(
-                            framework.Endpoint, framework.EnablePromptCaching, disableProviderRetry: true)));
+                    (_, _) => CreateOpenAIClient(framework, disableProviderRetry: true));
                 break;
 
             case AIAgentFrameworkClientType.AzureAIInference:
@@ -340,6 +335,16 @@ public static partial class DependencyInjection
                 // and caches them internally — no shared SDK singleton needed.
                 break;
         }
+    }
+
+    private static OpenAIClient CreateOpenAIClient(AgentFrameworkConfig framework, bool disableProviderRetry)
+    {
+        var credential = new System.ClientModel.ApiKeyCredential(framework.ApiKey!);
+
+        return framework.EnablePromptCaching
+            ? new PromptCachingOpenAIClient(credential, framework.Endpoint, disableProviderRetry)
+            : new OpenAIClient(credential, AgentFrameworkHelper.GetOpenAIClientOptions(
+                framework.Endpoint, disableProviderRetry: disableProviderRetry));
     }
 
     /// <summary>

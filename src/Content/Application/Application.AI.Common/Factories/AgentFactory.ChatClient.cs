@@ -30,8 +30,9 @@ public partial class AgentFactory
 {
     /// <summary>
     /// Builds an agent from an <see cref="IChatClient"/> provider (Azure OpenAI, OpenAI, AI
-    /// Inference, Persistent Agents, Anthropic, Echo): resolves the chat client, wraps it in the
-    /// harness middleware pipeline, and constructs a <see cref="ChatClientAgent"/>.
+    /// Inference, Persistent Agents, Anthropic, Echo): uses the resilient client if it is given one, or
+    /// otherwise the provider's own, wraps it in the harness middleware pipeline, and constructs a
+    /// <see cref="ChatClientAgent"/>.
     /// </summary>
     /// <remarks>
     /// When <see cref="AgentExecutionContextFactory"/> stashed a resilient chat client in the
@@ -49,12 +50,13 @@ public partial class AgentFactory
     /// </remarks>
     private async Task<AIAgent> CreateChatClientAgentAsync(
         AgentExecutionContext agentContext,
+        IChatClient? resilientClient,
         AIAgentFrameworkClientType clientType,
         string deploymentOrAgentId,
         ChatClientAgentOptions agentOptions,
         CancellationToken cancellationToken)
     {
-        var chatClient = ResolveStashedResilientClient(agentContext, clientType, deploymentOrAgentId)
+        var chatClient = resilientClient
             ?? await _chatClientFactory.GetChatClientAsync(
                 clientType, deploymentOrAgentId, cancellationToken);
 
@@ -74,7 +76,7 @@ public partial class AgentFactory
     private IChatClient? ResolveStashedResilientClient(
         AgentExecutionContext agentContext,
         AIAgentFrameworkClientType clientType,
-        string deploymentOrAgentId)
+        string? deploymentOrAgentId)
     {
         if (agentContext.AdditionalProperties?.TryGetValue(
                 Interfaces.Resilience.IResilientChatClientProvider.AdditionalPropertiesKey,

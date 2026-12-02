@@ -32,8 +32,9 @@ public static class ProviderFatalReason
     public const string RequestRejected = "provider.fatal.request_rejected";
 
     /// <summary>
-    /// A non-retryable cause matched a consumer-supplied pattern, which names the wording but
-    /// not the category. Used when the harness cannot attribute the failure more precisely.
+    /// This provider's settings are missing or cannot be used, or a non-retryable cause matched a
+    /// consumer-supplied pattern, which names the wording but not the category. Also used when the
+    /// harness cannot attribute the failure more precisely.
     /// </summary>
     public const string Configuration = "provider.fatal.configuration";
 }
