@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using Application.AI.Common.Interfaces.Governance;
 using Application.AI.Common.OpenTelemetry.Metrics;
@@ -13,6 +14,8 @@ namespace Infrastructure.AI.Governance.Adapters;
 /// </summary>
 internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 {
+    private const string Marker = "[SANITIZED:injection]";
+
     /// <inheritdoc />
     public SanitizationCategory Category => SanitizationCategory.PromptInjection;
 
@@ -30,7 +33,7 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
         sanitized = ScanAndStrip(sanitized, InstructionOverridePattern(), ThreatLevel.High, 0.85, "Instruction-override language in tool output", findings, toolName);
         sanitized = ScanAndStrip(sanitized, RoleSwitchPattern(), ThreatLevel.High, 0.80, "Role-switching attempt in tool output", findings, toolName);
         sanitized = ScanAndStrip(sanitized, HiddenDirectiveCommentPattern(), ThreatLevel.High, 0.80, "Markdown comment with directive language", findings, toolName);
-        sanitized = ScanAndStrip(sanitized, Base64BlockPattern(), ThreatLevel.Medium, 0.60, "Large base64-encoded block may hide instructions", findings, toolName);
+        sanitized = StripEncodedRuns(sanitized, findings, toolName);
 
         if (findings.Count == 0)
             return SanitizationResult.Clean(content);
@@ -60,9 +63,7 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
         }
         catch (RegexMatchTimeoutException)
         {
-            GovernanceMetrics.SanitizerTimeouts.Add(1,
-                new KeyValuePair<string, object?>(GovernanceConventions.SanitizationCategoryTag, SanitizationCategory.PromptInjection.ToString()),
-                new KeyValuePair<string, object?>(GovernanceConventions.ToolName, toolName ?? "unknown"));
+            RecordTimeout(toolName);
             return content;
         }
 
@@ -72,13 +73,11 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
         string stripped;
         try
         {
-            stripped = pattern.Replace(content, "[SANITIZED:injection]");
+            stripped = pattern.Replace(content, Marker);
         }
         catch (RegexMatchTimeoutException)
         {
-            GovernanceMetrics.SanitizerTimeouts.Add(1,
-                new KeyValuePair<string, object?>(GovernanceConventions.SanitizationCategoryTag, SanitizationCategory.PromptInjection.ToString()),
-                new KeyValuePair<string, object?>(GovernanceConventions.ToolName, toolName ?? "unknown"));
+            RecordTimeout(toolName);
             return content;
         }
 
@@ -91,6 +90,58 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 
         return stripped;
     }
+
+    /// <summary>
+    /// The encoded-block rule. Removes each long base64-alphabet run that <see cref="EncodedRuns"/>
+    /// does not keep, so an ordinary file path in a search result or file listing survives while an
+    /// encoded payload does not.
+    /// </summary>
+    /// <remarks>
+    /// A kept run is judged as the same text written with spaces, as <see cref="EncodedRuns"/>
+    /// requires, without a second pass: this type's other rules have already run over it, and each of
+    /// them treats a slash exactly as it treats a space. Each either joins words with <c>\b</c> or
+    /// <c>.</c>, which match a slash and a space alike, or needs a character no run can contain (a
+    /// <c>&lt;</c>, a <c>:</c> or a line break), so turning a run's slashes into spaces could not make
+    /// it match.
+    /// Every judgement is made outside <see cref="Regex.Replace(string, string)"/>, so none of it
+    /// counts against the pattern's match timeout.
+    /// </remarks>
+    private static string StripEncodedRuns(string content, List<SanitizationFinding> findings, string? toolName)
+    {
+        MatchCollection matches;
+        try
+        {
+            matches = Base64BlockPattern().Matches(content);
+            if (matches.Count == 0) return content;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            RecordTimeout(toolName);
+            return content;
+        }
+
+        StringBuilder? stripped = null;
+        var copied = 0;
+        foreach (var run in EncodedRuns.FromMatches(content, matches))
+        {
+            if (EncodedRuns.IsKept(content.AsSpan(run.Index, run.Length)))
+                continue;
+
+            stripped ??= new StringBuilder(content.Length);
+            stripped.Append(content, copied, run.Index - copied).Append(Marker);
+            copied = run.Index + run.Length;
+            findings.Add(new SanitizationFinding(
+                SanitizationCategory.PromptInjection, ThreatLevel.Medium,
+                "Large base64-encoded block may hide instructions", run.Index, run.Length, 0.60));
+        }
+
+        return stripped is null ? content : stripped.Append(content, copied, content.Length - copied).ToString();
+    }
+
+    private static void RecordTimeout(string? toolName) =>
+        GovernanceMetrics.SanitizerTimeouts.Add(1,
+            new KeyValuePair<string, object?>(GovernanceConventions.SanitizationCategoryTag, SanitizationCategory.PromptInjection.ToString()),
+            new KeyValuePair<string, object?>(GovernanceConventions.ToolName, toolName ?? "unknown"));
 
     /// <summary>
     /// Invisible/deceptive characters that smuggle text past a human reader. See
