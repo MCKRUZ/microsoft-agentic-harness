@@ -235,7 +235,7 @@
 
     public void DoThing()
     {
-        var budget = Cfg.Agent.DefaultTokenBudget;
+        var budget = Cfg.AI.AgentFramework.DefaultTokenBudget;
         // ...
     }
 }</div>
@@ -402,7 +402,10 @@
                     </table>
 
                     <h2 id="section-agent">AppConfig.Agent</h2>
-                    <p>Defaults applied to every agent conversation. Most sub-systems can override per agent.</p>
+                    <p>Defaults applied to every agent conversation. Most sub-systems can override per agent.
+                    Only <code>DefaultRequestTimeoutSec</code> lives in <code>AppConfig.Agent</code>. The two token
+                    budgets are listed here because they apply to every conversation, but you set them under
+                    <code>AppConfig:AI:AgentFramework</code>.</p>
 
                     <table>
                         <thead>

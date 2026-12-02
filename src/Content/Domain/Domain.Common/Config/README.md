@@ -91,7 +91,7 @@ public class MyService
 ### Agent Configuration (`AppConfig.Agent`)
 
 - **DefaultRequestTimeoutSec**: Default MediatR request timeout (default: 30s)
-- **DefaultTokenBudget**: Default token budget per agent session (default: 128,000)
+- Token budgets are not here: the per-turn `DefaultTokenBudget` and the whole-conversation `ConversationTokenBudget` live in `AgentFrameworkConfig` (`AppConfig.AI.AgentFramework`)
 
 ### HTTP Configuration (`AppConfig.Http`)
 

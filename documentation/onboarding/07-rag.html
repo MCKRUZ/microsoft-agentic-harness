@@ -157,7 +157,7 @@
                     <ul>
                         <li>Citation IDs tracked per chunk — the LLM can quote them in its answer for traceability.</li>
                         <li><strong>Pointer expansion</strong> — if a chunk's parent section or sibling chunks are relevant and under-budget, they're pulled in to provide more context.</li>
-                        <li>Token budget enforcement — the assembler stops before exceeding <code>AppConfig.Agent.DefaultTokenBudget</code> minus the conversation history reserve.</li>
+                        <li>Token budget enforcement — the assembler stops before exceeding a fixed 4,096-token budget (<code>DefaultMaxTokens</code> in <code>RagOrchestrator</code>). It is a constant, not a config setting.</li>
                     </ul>
 
                     <h2>Alternative backend: Azure AI Search agentic retrieval</h2>

@@ -334,7 +334,7 @@ while (!queue.IsEmpty)
 
     public void DoThing()
     {
-        var budget = Cfg.Agent.DefaultTokenBudget;        // use locally; don't cache across methods
+        var budget = Cfg.AI.AgentFramework.DefaultTokenBudget; // use locally; don't cache across methods
         // ...
     }
 }</code></pre>
