@@ -47,7 +47,8 @@ internal static class UnknownNumbers
     /// <summary>
     /// A word that names a secret when joined to <see cref="SecretWord"/> with no mark or case change, in any case
     /// (<c>apikey</c>, <c>otpcode</c>, <c>ACCESSTOKEN</c>). A list, because a joined name has no word boundary to find:
-    /// <c>zipcode</c>, <c>barcode</c> and <c>monkey</c> end the same way and are kept.
+    /// <c>zipcode</c>, <c>barcode</c> and <c>monkey</c> end the same way and are kept. <c>pin</c>, <c>otp</c> and
+    /// <c>secret</c> are in both lists on purpose: as the first word they make <c>pincode</c> and <c>otpcode</c>.
     /// </summary>
     private const string JoinedPrefix =
         "(?i:api|app|auth|access|otp|sms|mfa|totp|secret|private|client|session|refresh|security|verification|verify" +

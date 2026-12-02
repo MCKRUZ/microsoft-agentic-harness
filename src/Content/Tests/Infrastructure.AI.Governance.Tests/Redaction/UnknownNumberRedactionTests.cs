@@ -178,12 +178,48 @@ public sealed class UnknownNumberRedactionTests
     [InlineData("""{"otpcode":482913,"smscode":4829}""", """{"otpcode":null,"smscode":null}""")]
     [InlineData("""{"authcode":123456,"pincode":4821}""", """{"authcode":null,"pincode":null}""")]
     [InlineData("""{"x.accesstoken":87654321,"userApikey":12345678}""", """{"x.accesstoken":null,"userApikey":null}""")]
-    [InlineData("""{"refreshtoken":87654321,"privatekey":12345678}""", """{"refreshtoken":null,"privatekey":null}""")]
+    [InlineData("""{"refreshtoken":87654321,"ACCESSTOKEN":12345678}""", """{"refreshtoken":null,"ACCESSTOKEN":null}""")]
     public void Redact_SecretNumberInJson_BecomesNull(string text, string expected)
     {
         foreach (var form in Forms(text))
             Assert.Equal(expected, ReadBack(Filter(form)));
     }
+
+    /// <summary>Each word that names a secret when joined to a secret word, so none can be dropped from the rule unseen.</summary>
+    [Theory]
+    [InlineData("api")]
+    [InlineData("app")]
+    [InlineData("auth")]
+    [InlineData("access")]
+    [InlineData("otp")]
+    [InlineData("sms")]
+    [InlineData("mfa")]
+    [InlineData("totp")]
+    [InlineData("secret")]
+    [InlineData("private")]
+    [InlineData("client")]
+    [InlineData("session")]
+    [InlineData("refresh")]
+    [InlineData("security")]
+    [InlineData("verification")]
+    [InlineData("verify")]
+    [InlineData("login")]
+    [InlineData("reset")]
+    [InlineData("pin")]
+    [InlineData("master")]
+    [InlineData("bearer")]
+    [InlineData("signing")]
+    [InlineData("encryption")]
+    [InlineData("recovery")]
+    [InlineData("backup")]
+    [InlineData("unlock")]
+    [InlineData("confirmation")]
+    [InlineData("card")]
+    [InlineData("atm")]
+    [InlineData("onetime")]
+    [InlineData("device")]
+    public void Redact_SecretNumberUnderJoinedName_BecomesNull(string first) =>
+        Redact_SecretNumberInJson_BecomesNull($$"""{"{{first}}key":12345678}""", $$"""{"{{first}}key":null}""");
 
     /// <summary>
     /// With any other number rule switched off, every number the phone rule before #973 matched is removed, as it was.
