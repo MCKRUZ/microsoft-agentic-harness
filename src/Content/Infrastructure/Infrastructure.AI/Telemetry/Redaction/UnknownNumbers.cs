@@ -56,8 +56,9 @@ internal static class UnknownNumbers
     /// <summary>
     /// A word that names a secret when joined to <see cref="WeakWord"/> with no mark or case change, in any case
     /// (<c>apikey</c>, <c>otpcode</c>, <c>PINCODE</c>). A list, because a joined name has no word boundary to find:
-    /// <c>zipcode</c>, <c>barcode</c> and <c>keycode</c> end the same way and are kept. <c>totp</c> comes before
-    /// <c>otp</c> so the longer word is tried first.
+    /// <c>zipcode</c>, <c>barcode</c> and <c>keycode</c> end the same way and are left alone. <c>otp</c>, <c>secret</c>
+    /// and <c>pin</c> are also listed here on purpose: as the first word they make <c>otpcode</c>, <c>secretkey</c> and
+    /// <c>pincode</c>. <c>totp</c> comes before <c>otp</c> so the longer word is tried first.
     /// </summary>
     private const string JoinedPrefix =
         "(?i:api|app|auth|access|totp|otp|sms|mfa|secret|private|client|session|refresh|security|verification|verify" +
