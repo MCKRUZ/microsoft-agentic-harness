@@ -280,7 +280,7 @@
 ├── <span class="ft-dir">Http</span>            <span class="ft-comment">// CORS, JWT auth, OpenAPI/Swagger</span>
 ├── <span class="ft-dir">Infrastructure</span>  <span class="ft-comment">// FileSystem sandbox, state mgmt, content providers</span>
 ├── <span class="ft-dir">Connectors</span>      <span class="ft-comment">// GitHub, Jira, Azure DevOps, Slack credentials</span>
-├── <span class="ft-dir">Observability</span>   <span class="ft-comment">// sampling, PII filter, exporters (Jaeger, Prom, AzMon)</span>
+├── <span class="ft-dir">Observability</span>   <span class="ft-comment">// sampling, PII filter, exporters (OTLP, Prom, AzMon)</span>
 ├── <span class="ft-dir">AI</span>              <span class="ft-comment">// the big one — agents, MCP, RAG, governance, resilience</span>
 │   ├── AgentFramework
 │   ├── AIFoundry
@@ -1023,7 +1023,7 @@
                     <h2 id="section-observability">AppConfig.Observability</h2>
                     <p>
                         OpenTelemetry pipeline configuration. See <a href="10-observability.html">Observability &amp;
-                        Safety</a> for the conceptual model and the Jaeger setup.
+                        Safety</a> for the conceptual model and the trace viewer setup.
                     </p>
 
                     <table>
@@ -1059,7 +1059,7 @@
                             <tr>
                                 <td><code>Exporters</code></td>
                                 <td>
-                                    Sub-config for each destination — Jaeger / OTLP, Prometheus, Azure Monitor, and
+                                    Sub-config for each destination — OTLP, Prometheus, Azure Monitor, and
                                     the opt-in Microsoft Agent 365 exporter (<code>Agent365</code>, off by default;
                                     see <a href="10-observability.html">Observability &amp; Safety</a>). Each has its
                                     own <code>Enabled</code> flag; the network exporters also take an endpoint, while
