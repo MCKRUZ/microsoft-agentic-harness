@@ -45,11 +45,12 @@ internal static class UnknownNumbers
     private const string SecretWord = "(?i:pin|otp|passcode|password|passwd|pwd|secret|token|key|cvv|cvc|code)";
 
     /// <summary>
-    /// The end of a name whose last word is <see cref="SecretWord"/>: the whole name, or the word after <c>-</c>, <c>_</c>,
-    /// <c>.</c>, a space or a change to a capital letter (<c>pin</c>, <c>access_token</c>, <c>apiKey</c>). In JSON stored
-    /// inside a string, backslashes come before the closing quote.
+    /// The end of a name whose last word is <see cref="SecretWord"/>: the whole name, or the word after a mark that is not a
+    /// letter, after a small letter followed by a capital, or as the capitalised word after a run of capitals
+    /// (<c>pin</c>, <c>access_token</c>, <c>apiKey</c>, <c>SMSCode</c>). In JSON stored inside a string, backslashes come
+    /// before the closing quote.
     /// </summary>
-    private const string SecretName = $@"(?:[""_. -]|[a-z0-9](?=[A-Z])){SecretWord}\\*""";
+    private const string SecretName = $@"(?:[^A-Za-z]|[a-z](?=[A-Z])|[A-Z](?=[A-Z][a-z])){SecretWord}\\*""";
 
     /// <summary>A plain number in JSON with four or more digits, after a name that marks it as a secret.</summary>
     private const string SecretJsonNumber =

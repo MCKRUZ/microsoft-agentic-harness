@@ -100,6 +100,7 @@ public sealed class UnknownNumberRedactionTests
     [InlineData("""{"usage":{"input_tokens":1234,"max_tokens":4096}}""")]
     [InlineData("""{"keyCount":1234,"shipping":5678,"token_cost":0.0012}""")]
     [InlineData("""{"monkey":1234,"pinned":5678}""")]
+    [InlineData("""{"barcode":12345678,"Turkey":1234}""")]
     public void Redact_PlainJsonNumberDateTimeVersionOrHexId_IsKept(string text) => AssertKept(text);
 
     /// <summary>Indented JSON puts many spaces and a line break before each value in a list.</summary>
@@ -168,6 +169,10 @@ public sealed class UnknownNumberRedactionTests
     [InlineData("""{"cardPin":4821,"API_KEY":56781234}""", """{"cardPin":null,"API_KEY":null}""")]
     [InlineData("""{"pin":219099999}""", """{"pin":null}""")]
     [InlineData("""{"payment.instrument.card.verification.value.cvv": 4821}""", """{"payment.instrument.card.verification.value.cvv": null}""")]
+    [InlineData("""{"SMSCode":482193}""", """{"SMSCode":null}""")]
+    [InlineData("""{"APIKey":219099999}""", """{"APIKey":null}""")]
+    [InlineData("""{"ATMPin":4821,"MFAToken":56781234}""", """{"ATMPin":null,"MFAToken":null}""")]
+    [InlineData("""{"oauth/token":87654321,"auth:pin":4821}""", """{"oauth/token":null,"auth:pin":null}""")]
     public void Redact_SecretNumberInJson_BecomesNull(string text, string expected)
     {
         foreach (var form in Forms(text))
@@ -183,6 +188,7 @@ public sealed class UnknownNumberRedactionTests
     {
         RedactionCategory[] categories = [.. RedactionCategories.All.Except([off])];
         var pieces = OldPhoneRule.Matches(text).SelectMany(match => FourDigitPieces(match.Value)).ToArray();
+        Assert.NotEmpty(pieces);
 
         var left = Forms(text)
             .Select(form => ReadBack(_filter.Redact(form, categories)))
@@ -191,7 +197,7 @@ public sealed class UnknownNumberRedactionTests
         Assert.Empty(left);
     }
 
-    /// <summary>Every other number category, each with numbers that some exception or rule would otherwise keep.</summary>
+    /// <summary>Every other number category, each with numbers that an exception would otherwise keep.</summary>
     public static TheoryData<RedactionCategory, string> NumbersWithARuleOff()
     {
         RedactionCategory[] off =
