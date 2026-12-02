@@ -223,6 +223,20 @@ public sealed class UnknownNumberRedactionTests
     public void Redact_SecretNumberUnderJoinedName_BecomesNull(string first) =>
         Redact_SecretNumberInJson_BecomesNull($$"""{"{{first}}key":12345678}""", $$"""{"{{first}}key":null}""");
 
+    /// <summary>Each word that marks a secret however the name is joined, so none can be dropped from the rule unseen.</summary>
+    [Theory]
+    [InlineData("otp")]
+    [InlineData("passcode")]
+    [InlineData("password")]
+    [InlineData("passwd")]
+    [InlineData("pwd")]
+    [InlineData("secret")]
+    [InlineData("token")]
+    [InlineData("cvv")]
+    [InlineData("cvc")]
+    public void Redact_SecretNumberUnderNameEndingInStrongWord_BecomesNull(string last) =>
+        Redact_SecretNumberInJson_BecomesNull($$"""{"user{{last}}":12345678}""", $$"""{"user{{last}}":null}""");
+
     /// <summary>
     /// With any other number rule switched off, every number the phone rule before #973 matched is removed, as it was.
     /// </summary>

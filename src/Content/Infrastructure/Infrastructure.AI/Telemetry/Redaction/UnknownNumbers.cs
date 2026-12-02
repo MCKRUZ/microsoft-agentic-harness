@@ -41,36 +41,38 @@ internal static class UnknownNumbers
         $@"(?=-?[0-9])(?:(?<=""{Space}:{Space})|(?<=\[{Space})|(?<=[\[,]{Space}{EarlierNumber}{Space},{Space}))" +
         $@"{JsonNumber}(?={Space}[,}}\]])";
 
-    /// <summary>A word for a secret, in any case.</summary>
-    private const string SecretWord = "(?i:pin|otp|passcode|password|passwd|pwd|secret|token|key|cvv|cvc|code)";
-
     /// <summary>
-    /// A <see cref="SecretWord"/> that ends almost no harmless word, so it marks a secret however the name is joined
-    /// (<c>userpassword</c>, <c>csrftoken</c>). Only <c>pin</c>, <c>key</c> and <c>code</c> are left out: they end
-    /// <c>spin</c>, <c>monkey</c> and <c>zipcode</c>.
+    /// A word for a secret that ends almost no harmless word, in any case, so it marks a secret however the name is joined
+    /// (<c>password</c>, <c>access_token</c>, <c>userpassword</c>, <c>csrftoken</c>).
     /// </summary>
     private const string StrongWord = "(?i:otp|passcode|password|passwd|pwd|secret|token|cvv|cvc)";
 
     /// <summary>
-    /// A word that names a secret when joined to <see cref="SecretWord"/> with no mark or case change, in any case
+    /// A word for a secret that also ends harmless words (<c>spin</c>, <c>monkey</c>, <c>zipcode</c>), in any case, so
+    /// it marks a secret only after a word boundary or a <see cref="JoinedPrefix"/>.
+    /// </summary>
+    private const string WeakWord = "(?i:pin|key|code)";
+
+    /// <summary>
+    /// A word that names a secret when joined to <see cref="WeakWord"/> with no mark or case change, in any case
     /// (<c>apikey</c>, <c>otpcode</c>, <c>PINCODE</c>). A list, because a joined name has no word boundary to find:
-    /// <c>zipcode</c>, <c>barcode</c> and <c>keycode</c> end the same way and are kept. <c>pin</c>, <c>otp</c> and
-    /// <c>secret</c> are in both lists on purpose: as the first word they make <c>pincode</c> and <c>otpcode</c>.
-    /// <c>totp</c> comes before <c>otp</c> so the longer word is tried first.
+    /// <c>zipcode</c>, <c>barcode</c> and <c>keycode</c> end the same way and are kept. <c>totp</c> comes before
+    /// <c>otp</c> so the longer word is tried first.
     /// </summary>
     private const string JoinedPrefix =
         "(?i:api|app|auth|access|totp|otp|sms|mfa|secret|private|client|session|refresh|security|verification|verify" +
         "|login|reset|pin|master|bearer|signing|encryption|recovery|backup|unlock|confirmation|card|atm|onetime|device)";
 
     /// <summary>
-    /// The end of a name that marks a secret: a <see cref="StrongWord"/>, or a <see cref="SecretWord"/>, alone or joined
-    /// to <see cref="JoinedPrefix"/>, that is the whole name or starts after a mark that is not a letter, after a small
-    /// letter followed by a capital, or as the capitalised word after a run of capitals (<c>pin</c>,
-    /// <c>access_token</c>, <c>apiKey</c>, <c>SMSCode</c>, <c>authcode</c>). The prefix is tried last, so a name found
-    /// without it costs no extra search. In JSON stored inside a string, backslashes come before the closing quote.
+    /// The end of a name that marks a secret. Either a <see cref="StrongWord"/>, with nothing required before it; or a
+    /// <see cref="WeakWord"/>, alone or joined to <see cref="JoinedPrefix"/>, that is the whole name or starts after a
+    /// mark that is not a letter, after a small letter followed by a capital, or as the capitalised word after a run of
+    /// capitals (<c>pin</c>, <c>apiKey</c>, <c>SMSCode</c>, <c>authcode</c>). Strong words are tried first and the prefix
+    /// last, so the common names cost no list search. In JSON stored inside a string, backslashes come before the
+    /// closing quote.
     /// </summary>
     private const string SecretName =
-        $@"(?:(?:[^A-Za-z]|[a-z](?=[A-Z])|[A-Z](?=[A-Z][a-z])){JoinedPrefix}??{SecretWord}|{StrongWord})\\*""";
+        $@"(?:{StrongWord}|(?:[^A-Za-z]|[a-z](?=[A-Z])|[A-Z](?=[A-Z][a-z])){JoinedPrefix}??{WeakWord})\\*""";
 
     /// <summary>A plain number in JSON with four or more digits, after a name that marks it as a secret.</summary>
     private const string SecretJsonNumber =
