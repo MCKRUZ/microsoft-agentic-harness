@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Sockets;
 using System.Text;
 using Domain.Common.Config.AI;
 using FluentAssertions;
@@ -13,22 +11,11 @@ namespace Infrastructure.AI.Tests.Factories;
 /// Pins that a plain http call to this machine never goes through a proxy, which could read its key and prompt,
 /// and that an https call still can, because a proxy only relays the encrypted connection.
 /// </summary>
-/// <remarks>
-/// The default proxy belongs to the whole process, and settings such as <c>HTTP_PROXY</c> fill it in. Unless
-/// <c>NO_PROXY</c> lists them, calls to this machine use it as well.
-/// </remarks>
 [Collection(ProcessEnvironmentCollection.Name)]
 public sealed class AnthropicClientProxyTests : IDisposable
 {
-    private readonly IWebProxy _originalProxy = HttpClient.DefaultProxy;
     private readonly CancellationTokenSource _timeout = new(TimeSpan.FromSeconds(30));
-    private readonly TcpListener _proxy = new(IPAddress.Loopback, 0);
-
-    public AnthropicClientProxyTests()
-    {
-        _proxy.Start();
-        HttpClient.DefaultProxy = new ProxyForEverything((IPEndPoint)_proxy.LocalEndpoint);
-    }
+    private readonly DefaultProxyListener _proxy = new();
 
     [Theory]
     [InlineData(AIAgentFrameworkClientType.Anthropic, false)]
@@ -41,7 +28,7 @@ public sealed class AnthropicClientProxyTests : IDisposable
         using var server = new AnthropicStubServer(AnthropicStubReply.Text("hello back"));
         using var factory = AnthropicLoopback.CreateFactory(clientType, server);
         var chat = await factory.GetChatClientAsync(clientType, AnthropicLoopback.Model, _timeout.Token);
-        var proxyConnection = _proxy.AcceptTcpClientAsync(_timeout.Token).AsTask();
+        var proxyConnection = _proxy.AcceptAsync(_timeout.Token);
 
         var call = SendAsync(chat, streaming);
         await Task.WhenAny(call, proxyConnection);
@@ -61,7 +48,7 @@ public sealed class AnthropicClientProxyTests : IDisposable
             AIAgentFrameworkClientType.Anthropic, AnthropicLoopback.Model, _timeout.Token);
 
         var call = Record.ExceptionAsync(() => SendAsync(chat, streaming: false));
-        using var connection = await _proxy.AcceptTcpClientAsync(_timeout.Token);
+        using var connection = await _proxy.AcceptAsync(_timeout.Token);
         var buffer = new byte[8192];
         var length = await connection.GetStream().ReadAsync(buffer, _timeout.Token);
         connection.Close();
@@ -73,7 +60,6 @@ public sealed class AnthropicClientProxyTests : IDisposable
 
     public void Dispose()
     {
-        HttpClient.DefaultProxy = _originalProxy;
         _proxy.Dispose();
         _timeout.Dispose();
     }
@@ -86,14 +72,5 @@ public sealed class AnthropicClientProxyTests : IDisposable
             ? await chat.GetStreamingResponseAsync(messages, null, _timeout.Token)
                 .ToChatResponseAsync(_timeout.Token)
             : await chat.GetResponseAsync(messages, null, _timeout.Token);
-    }
-
-    private sealed class ProxyForEverything(IPEndPoint address) : IWebProxy
-    {
-        public ICredentials? Credentials { get; set; }
-
-        public Uri GetProxy(Uri destination) => new($"http://{address}");
-
-        public bool IsBypassed(Uri host) => false;
     }
 }

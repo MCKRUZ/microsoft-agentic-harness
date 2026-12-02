@@ -148,18 +148,15 @@ public sealed class AnthropicClientAddressTests : IDisposable
     }
 
     /// <summary>
-    /// .NET calls the old-style IPv6 addresses loopback, but they are sent out over the network. It accepts the
-    /// https addresses below, but rewrites their host into one it cannot read again. Only builds the client, so
-    /// nothing can leave this machine even if the check is lost.
+    /// .NET accepts these addresses, but rewrites their host into one it cannot read again. Only builds the
+    /// client, so nothing can leave this machine even if the check is lost. <see cref="KeyedEndpointAddressTests"/>
+    /// covers https and plain http.
     /// </summary>
     [Theory]
-    [InlineData("http://resource.invalid")]
-    [InlineData("http://[::127.0.0.1]:8080")]
-    [InlineData("http://[::7f00:1]:8080")]
     [InlineData("https://resource.invalid\u037E")]
     [InlineData("https://resource.invalid\u1FEF")]
     [InlineData("https://\u200E/path")]
-    public async Task GetChatClientAsync_FoundryAddressIsUnsafe_BuildsAClientThatCannotSend(string address)
+    public async Task GetChatClientAsync_FoundryAddressCannotBeReadAgain_BuildsAClientThatCannotSend(string address)
     {
         AssertHttpsAddressCannotBeReadAgain(address);
         using var factory = AnthropicLoopback.CreateFactory(
@@ -168,22 +165,6 @@ public sealed class AnthropicClientAddressTests : IDisposable
         var chat = await CreateChatAsync(factory, AIAgentFrameworkClientType.Anthropic);
 
         chat.GetService<UnusableChatClient>().Should().NotBeNull();
-    }
-
-    /// <summary>The control: every usual way to name this machine is still allowed.</summary>
-    [Theory]
-    [InlineData("http://localhost:8080")]
-    [InlineData("http://127.0.0.1:8080")]
-    [InlineData("http://127.1.2.3:8080")]
-    [InlineData("http://[::1]:8080")]
-    public async Task GetChatClientAsync_PlainHttpIsLocal_BuildsAWorkingClient(string address)
-    {
-        using var factory = AnthropicLoopback.CreateFactory(
-            AIAgentFrameworkClientType.Anthropic, "http://127.0.0.1:1", c => c.Endpoint = address);
-
-        var chat = await CreateChatAsync(factory, AIAgentFrameworkClientType.Anthropic);
-
-        chat.GetService<AnthropicHarnessChatClient>().Should().NotBeNull();
     }
 
     [Theory]

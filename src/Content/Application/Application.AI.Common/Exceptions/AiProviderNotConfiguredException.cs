@@ -1,12 +1,14 @@
 namespace Application.AI.Common.Exceptions;
 
 /// <summary>
-/// Thrown when an AI provider cannot be used because required configuration — endpoint, API key, or a
-/// registered SDK client — is missing or unusable. <see cref="Interfaces.IChatClientFactory"/> throws it when
-/// it cannot create a chat client. A Claude client throws it when called with an API key that cannot be used.
+/// Thrown when an AI provider cannot be used because of its configuration. Something it needs — endpoint, API
+/// key, or a registered SDK client — is missing or unusable, or a setting must be removed.
+/// <see cref="Interfaces.IChatClientFactory"/> throws it when it cannot create a chat client, and
+/// <see cref="Factories.AgentFactory"/> when the provider is not available. A Claude client throws it on each
+/// call when its API key or address cannot be used, or when <c>ANTHROPIC_CUSTOM_HEADERS</c> is set.
 /// </summary>
 /// <remarks>
-/// The message is actionable and secret-free: it names the settings to supply. Callers may surface it
+/// The message is actionable and secret-free: it says which settings to fix or remove. Callers may surface it
 /// to users in Development to explain why an agent turn failed; production paths should keep responses
 /// generic to avoid leaking configuration detail.
 /// Derives from <see cref="InvalidOperationException"/> because a not-configured provider is an invalid

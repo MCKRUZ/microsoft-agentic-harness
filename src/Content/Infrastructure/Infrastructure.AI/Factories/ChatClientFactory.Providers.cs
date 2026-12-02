@@ -369,10 +369,8 @@ public sealed partial class ChatClientFactory
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri))
             return false;
 
-        var isEncryptedOrLocal =
-            uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && IsThisMachine(uri));
-
-        if (!isEncryptedOrLocal || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
+        if (!AgentFrameworkHelper.IsSafeToSendKeyTo(uri)
+            || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
             return false;
 
         address = uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped)
@@ -381,13 +379,6 @@ public sealed partial class ChatClientFactory
         // .NET accepts some hosts, then rewrites them into ones it cannot read again.
         return Uri.TryCreate(address, UriKind.Absolute, out _);
     }
-
-    /// <summary>
-    /// <see cref="Uri.IsLoopback"/> also accepts old-style addresses such as <c>[::127.0.0.1]</c>, which are sent
-    /// out over the network, so an IP address must pass <see cref="IPAddress.IsLoopback"/> too.
-    /// </summary>
-    private static bool IsThisMachine(Uri uri) =>
-        uri.IsLoopback && (!IPAddress.TryParse(uri.DnsSafeHost, out var ip) || IPAddress.IsLoopback(ip));
 
     /// <summary>
     /// The SDK settings both Claude client types share. The caller adds the credential.

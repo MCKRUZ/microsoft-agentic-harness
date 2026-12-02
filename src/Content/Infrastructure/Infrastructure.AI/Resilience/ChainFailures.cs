@@ -28,8 +28,9 @@ internal sealed class ChainFailures
     }
 
     /// <summary>
-    /// Ranks a settings error first, because it says what to fix. An open breaker's error is last, because it only
-    /// says that earlier calls failed, even when it wraps one of their errors.
+    /// Ranks a settings error first, even inside another error, because it says what to fix. Any other open
+    /// breaker's error is last, because it only says that earlier calls failed, even when it wraps one of their
+    /// errors.
     /// </summary>
     private static int Usefulness(Exception error)
     {

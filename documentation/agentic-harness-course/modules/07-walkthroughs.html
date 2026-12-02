@@ -187,8 +187,8 @@
         <div class="step-num" style="background: var(--color-actor-1)">6</div>
         <div class="step-body">
           <strong><code>ChatClientFactory</code> picks the model</strong>
-          <p><code>Infrastructure.AI/Factories/ChatClientFactory.cs:116&ndash;131</code></p>
-          <p>A C# switch on <code>AIAgentFrameworkClientType</code> from <code>AppConfig</code> &mdash; <code>AzureOpenAI</code>, <code>OpenAI</code>, <code>AzureAIInference</code>, <code>PersistentAgents</code>, or <code>Anthropic</code>. For Claude via Azure Foundry the factory points an <code>AnthropicClient</code> at your Foundry endpoint and wraps it in an <code>AnthropicHarnessChatClient</code>, which adapts requests and token counts to what the harness expects.</p>
+          <p><code>Infrastructure.AI/Factories/ChatClientFactory.cs:251&ndash;265</code></p>
+          <p>A C# switch on <code>AIAgentFrameworkClientType</code> from <code>AppConfig</code> &mdash; such as <code>AzureOpenAI</code>, <code>OpenAI</code>, <code>AzureAIInference</code>, <code>PersistentAgents</code>, <code>Anthropic</code>, or <code>AnthropicDirect</code>. For Claude via Azure Foundry the factory points an <code>AnthropicClient</code> at your Foundry endpoint and wraps it in an <code>AnthropicHarnessChatClient</code>, which adapts requests and token counts to what the harness expects.</p>
         </div>
       </div>
 
