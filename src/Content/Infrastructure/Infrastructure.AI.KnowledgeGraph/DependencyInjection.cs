@@ -370,6 +370,18 @@ public static partial class DependencyInjection
                 "skill-evidence store provider. Use 'graph' or 'in_memory'.");
         }
 
+        // Graph records are deleted at ExpiresAt only by RetentionEnforcementService, which runs only with compliance
+        // on. Without it expired records are hidden from search but kept, and owner-less ones are never erased.
+        if (appConfig.AI.SkillEvidence.Enabled
+            && skillEvidenceProvider == SkillEvidenceConfig.GraphStoreProvider
+            && !appConfig.AI.Rag.GraphRag.ComplianceEnabled)
+        {
+            throw new InvalidOperationException(
+                "AppConfig:AI:SkillEvidence uses the 'graph' store, which needs " +
+                "AppConfig:AI:Rag:GraphRag:ComplianceEnabled so expired records are deleted. " +
+                "Turn compliance on, or use the 'in_memory' store.");
+        }
+
         services.AddSingleton<ISkillEvidenceStore>(sp =>
             sp.GetRequiredKeyedService<ISkillEvidenceStore>(skillEvidenceProvider));
         // As with the work-episode store: the in-memory store erases and exports the person's records itself, while
