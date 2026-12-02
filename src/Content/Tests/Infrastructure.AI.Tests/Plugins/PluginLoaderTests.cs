@@ -295,7 +295,7 @@ public sealed class PluginLoaderTests : IDisposable
         // #614: the old shape committed the skill path to _skillsConfig.AdditionalPaths immediately
         // inside LoadSkills, then kept going — if ANYTHING later in the same Load call threw, the
         // outer catch marked the plugin Failed, but the already-committed skill path stayed in
-        // AdditionalPaths. SkillMetadataRegistry.ResolvePluginSkillPaths only attributes a skill to a
+        // AdditionalPaths. SkillMetadataRegistry.ResolvePluginSkillFolders only attributes a skill to a
         // plugin whose Status is Loaded, so that orphaned path's skill would resolve PluginSource =
         // null (indistinguishable from a built-in skill) and run with NO AllowedTools/DeniedTools
         // restriction at all — for exactly the plugin that failed to finish loading. Traced during

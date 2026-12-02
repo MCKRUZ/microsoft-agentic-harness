@@ -121,6 +121,21 @@ public sealed class ExecuteAgentTurnCommandHandler_FailedTurnUsageTests
         result.CacheWrite.Should().Be(5);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Handle_AWrappedSettingsError_ReportsOnlyItsOwnMessage(bool combined)
+    {
+        // A wrapper's message may contain a secret, and a combined error can hold the settings error in any branch.
+        var error = new AiProviderNotConfiguredException("Set the key.");
+        ArrangeAgentThatSpendsThenFails(new InvalidOperationException(
+            "s3cret", combined ? new AggregateException(new TimeoutException(), error) : error));
+
+        var result = await CreateHandler(CreateCapture()).Handle(Command(), CancellationToken.None);
+
+        (result.ErrorKind, result.Error).Should().Be((AgentTurnErrorKind.Configuration, "Set the key."));
+    }
+
     [Fact]
     public async Task Handle_TheAgentsSkillIsNotInThisHost_ReportsAConfigurationErrorThatNamesIt()
     {

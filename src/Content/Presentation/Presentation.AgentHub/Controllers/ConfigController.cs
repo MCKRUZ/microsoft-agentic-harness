@@ -44,7 +44,7 @@ public sealed class ConfigController : ControllerBase
 
     /// <summary>
     /// Reports whether the active AI provider is configured to serve agent turns, and — when it is
-    /// not — the names of the settings that are missing. Lets the WebUI show an actionable banner
+    /// not — the names of the settings that are missing or unusable. Lets the WebUI show an actionable banner
     /// instead of letting requests fail with an opaque error. Returns only setting names and
     /// booleans; never secret values.
     /// Anonymous (like <see cref="GetAuthMode"/>): the banner must be able to warn even when auth
@@ -96,7 +96,9 @@ public sealed record DeploymentsResponse(
 /// <param name="Configured">Whether the active AI provider can serve agent turns.</param>
 /// <param name="ClientType">The active client type (e.g. <c>Anthropic</c>, <c>AzureOpenAI</c>).</param>
 /// <param name="DefaultDeployment">The configured default deployment/model name.</param>
-/// <param name="MissingSettings">Configuration keys to supply when <paramref name="Configured"/> is false.</param>
+/// <param name="MissingSettings">
+/// Configuration keys to supply or correct when <paramref name="Configured"/> is false.
+/// </param>
 public sealed record AiProviderStatusResponse(
     bool Configured,
     string ClientType,

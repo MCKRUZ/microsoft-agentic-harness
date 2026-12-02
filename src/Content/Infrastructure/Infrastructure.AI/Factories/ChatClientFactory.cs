@@ -1,3 +1,4 @@
+using Anthropic.Core;
 using Application.AI.Common.Interfaces;
 using Application.AI.Common.Models;
 using Azure.AI.Agents.Persistent;
@@ -43,6 +44,12 @@ public sealed partial class ChatClientFactory : IChatClientFactory, IDisposable
     private readonly SemaphoreSlim _cacheLock = new(1, 1);
 
     /// <summary>
+    /// Where <see cref="AIAgentFrameworkClientType.AnthropicDirect"/> clients send requests. Configuration
+    /// cannot change it, so it cannot send the key elsewhere; only tests do, to use a loopback server.
+    /// </summary>
+    internal string AnthropicDirectBaseUrl { get; init; } = EnvironmentUrl.Production;
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="ChatClientFactory"/> class.
     /// </summary>
     public ChatClientFactory(
@@ -76,9 +83,9 @@ public sealed partial class ChatClientFactory : IChatClientFactory, IDisposable
         }
 
         _logger?.LogWarning(
-            "AI provider '{ClientType}' is NOT available. Missing: [{Missing}]. " +
-            "Configure AppConfig:AI:AgentFramework via user-secrets, environment variables, or appsettings.{{Environment}}.json. " +
-            "Agent requests will fail until this is resolved.",
+            "AI provider '{ClientType}' is NOT available. Missing or unusable: [{Missing}]. " +
+            "Check each one. AppConfig settings can come from user-secrets, environment variables, or appsettings.{{Environment}}.json. " +
+            "Agent requests that need it will fail until this is resolved.",
             status.ClientType,
             status.MissingSettings.Count == 0 ? "credentials" : string.Join(", ", status.MissingSettings));
     }
@@ -89,17 +96,33 @@ public sealed partial class ChatClientFactory : IChatClientFactory, IDisposable
         var framework = _appConfig.CurrentValue.AI.AgentFramework;
         var clientType = framework.ClientType;
         var configured = IsAvailable(clientType);
+        IReadOnlyList<string> missing = configured ? [] : ComputeMissingSettings(clientType);
+
+        // This check is deliberately not part of IsAvailable. A caller that chooses a model by availability must
+        // get the error from a blocked Claude, not an answer from a different model.
+        if (clientType is AIAgentFrameworkClientType.Anthropic or AIAgentFrameworkClientType.AnthropicDirect
+            && ClaudeCustomHeaders.BlockCalls)
+        {
+            configured = false;
+            missing = [.. missing, $"{ClaudeCustomHeaders.Setting} (remove it)"];
+        }
 
         return new AiProviderStatus(
             ClientType: clientType,
             DefaultDeployment: framework.DefaultDeployment,
             IsConfigured: configured,
-            MissingSettings: configured ? [] : ComputeMissingSettings(clientType));
+            MissingSettings: missing);
     }
 
+    /// <inheritdoc />
+    public IReadOnlyList<string> GetMissingSettings(AIAgentFrameworkClientType clientType) =>
+        IsAvailable(clientType) ? [] : ComputeMissingSettings(clientType);
+
     /// <summary>
-    /// Names the configuration settings that must be supplied before the given client type can
-    /// create a chat client. Returns config-key paths so the message is directly actionable.
+    /// Names the configuration settings to fix before the given client type can be used, as config-key paths
+    /// so the message is directly actionable. For Claude, that includes a setting real calls would refuse, and
+    /// <see cref="IsAvailable"/> uses this same check. Other types can be available even when this names a
+    /// setting, so check <see cref="IsAvailable"/> first.
     /// </summary>
     private IReadOnlyList<string> ComputeMissingSettings(AIAgentFrameworkClientType clientType)
     {
@@ -121,11 +144,19 @@ public sealed partial class ChatClientFactory : IChatClientFactory, IDisposable
         var framework = _appConfig.CurrentValue.AI.AgentFramework;
         var missing = new List<string>();
 
-        if (string.IsNullOrWhiteSpace(framework.ApiKey))
-            missing.Add("AppConfig:AI:AgentFramework:ApiKey");
+        var isClaude = clientType is AIAgentFrameworkClientType.Anthropic or AIAgentFrameworkClientType.AnthropicDirect;
+        if (string.IsNullOrWhiteSpace(framework.ApiKey)
+            || (isClaude && !TryGetUsableClaudeKey(framework.ApiKey, out _)))
+        {
+            missing.Add(ApiKeySetting);
+        }
 
-        if (string.IsNullOrWhiteSpace(framework.Endpoint) && RequiresEndpoint(clientType))
-            missing.Add("AppConfig:AI:AgentFramework:Endpoint");
+        if (RequiresEndpoint(clientType)
+            && (string.IsNullOrWhiteSpace(framework.Endpoint)
+                || (isClaude && !TryGetFoundryClaudeAddress(framework.Endpoint, out _))))
+        {
+            missing.Add(EndpointSetting);
+        }
 
         if (clientType == AIAgentFrameworkClientType.PersistentAgents && _adminClient is null)
             missing.Add("AppConfig:AI:AIFoundry:ProjectEndpoint");
@@ -143,8 +174,8 @@ public sealed partial class ChatClientFactory : IChatClientFactory, IDisposable
     /// <see cref="AIAgentFrameworkClientType.OpenAI"/> and
     /// <see cref="AIAgentFrameworkClientType.PersistentAgents"/> route through SDK clients whose
     /// base address is resolved elsewhere (DI registration, Azure Foundry admin credentials);
-    /// <see cref="AIAgentFrameworkClientType.AnthropicDirect"/>'s underlying SDK client defaults to
-    /// <c>https://api.anthropic.com</c> on its own (issue #592). Every other type not covered by
+    /// <see cref="AIAgentFrameworkClientType.AnthropicDirect"/> always uses
+    /// <c>https://api.anthropic.com</c> (issue #592). Every other type not covered by
     /// <see cref="ComputeMissingSettings"/>'s own Foundry-specific branch requires it.
     /// </remarks>
     private static bool RequiresEndpoint(AIAgentFrameworkClientType clientType) => clientType switch
@@ -174,10 +205,8 @@ public sealed partial class ChatClientFactory : IChatClientFactory, IDisposable
             AIAgentFrameworkClientType.AzureAIInference => IsEndpointSatisfied(clientType)
                 && _appConfig.CurrentValue.AI.AgentFramework.IsConfigured,
             AIAgentFrameworkClientType.PersistentAgents => _adminClient != null,
-            AIAgentFrameworkClientType.Anthropic => IsEndpointSatisfied(clientType)
-                && _appConfig.CurrentValue.AI.AgentFramework.IsConfigured,
-            AIAgentFrameworkClientType.AnthropicDirect => IsEndpointSatisfied(clientType)
-                && _appConfig.CurrentValue.AI.AgentFramework.IsConfigured,
+            AIAgentFrameworkClientType.Anthropic or AIAgentFrameworkClientType.AnthropicDirect =>
+                ComputeMissingSettings(clientType).Count == 0,
             // FoundryResponses yields an AIAgent (built by AgentFactory via IFoundryAgentProvider),
             // not an IChatClient. Availability is reported here for consistency and health checks,
             // and is gated on the Foundry project endpoint being configured.
@@ -210,8 +239,7 @@ public sealed partial class ChatClientFactory : IChatClientFactory, IDisposable
     /// policy.
     /// </summary>
     /// <remarks>
-    /// Anthropic, AnthropicDirect, and Echo ignore <paramref name="disableProviderRetry"/> because
-    /// none retries internally — Anthropic.SDK throws on the first non-success status.
+    /// Echo ignores <paramref name="disableProviderRetry"/> because it sends nothing to retry.
     /// PersistentAgents honours it by delegating to the Azure OpenAI path, which does.
     /// </remarks>
     private async Task<IChatClient> CreateChatClientAsync(
@@ -220,14 +248,14 @@ public sealed partial class ChatClientFactory : IChatClientFactory, IDisposable
         bool disableProviderRetry,
         CancellationToken cancellationToken)
     {
-        return clientType switch
+        var client = clientType switch
         {
             AIAgentFrameworkClientType.AzureOpenAI => await GetAzureOpenAIChatClientAsync(deploymentOrAgentId, disableProviderRetry, cancellationToken),
             AIAgentFrameworkClientType.OpenAI => await GetOpenAIChatClientAsync(deploymentOrAgentId, disableProviderRetry, cancellationToken),
             AIAgentFrameworkClientType.AzureAIInference => await GetAzureAIInferenceChatClientAsync(deploymentOrAgentId, disableProviderRetry, cancellationToken),
             AIAgentFrameworkClientType.PersistentAgents => await GetPersistentAgentChatClientAsync(deploymentOrAgentId, disableProviderRetry, cancellationToken),
-            AIAgentFrameworkClientType.Anthropic => GetAnthropicChatClient(deploymentOrAgentId),
-            AIAgentFrameworkClientType.AnthropicDirect => await GetAnthropicDirectChatClientAsync(deploymentOrAgentId, cancellationToken),
+            AIAgentFrameworkClientType.Anthropic => GetAnthropicChatClient(deploymentOrAgentId, disableProviderRetry),
+            AIAgentFrameworkClientType.AnthropicDirect => await GetAnthropicDirectChatClientAsync(deploymentOrAgentId, disableProviderRetry, cancellationToken),
             AIAgentFrameworkClientType.FoundryResponses => throw new InvalidOperationException(
                 "ClientType 'FoundryResponses' does not expose an IChatClient — it produces an AIAgent. " +
                 "Build it through AgentFactory (which uses IFoundryAgentProvider), not IChatClientFactory.GetChatClientAsync."),
@@ -235,6 +263,12 @@ public sealed partial class ChatClientFactory : IChatClientFactory, IDisposable
             AIAgentFrameworkClientType.Echo => new EchoChatClient(),
             _ => throw new ArgumentException($"Unsupported AI framework client type: {clientType}", nameof(clientType))
         };
+
+        // These two remove the cache marker themselves, because they can use it first. Every other type, including
+        // any new one, has it removed here.
+        return clientType is AIAgentFrameworkClientType.AnthropicDirect or AIAgentFrameworkClientType.OpenAI
+            ? client
+            : new CacheMarkerRemovingChatClient(client);
     }
 
     /// <inheritdoc />
@@ -268,7 +302,8 @@ public sealed partial class ChatClientFactory : IChatClientFactory, IDisposable
         _logger?.LogInformation("Creating persistent agent {AgentName} with model {Model}", name, model);
 
         var agentResponse = await _adminClient.CreateAgentAsync(
-            model, name, instructions, description, cancellationToken: cancellationToken);
+            model, name, description: description, instructions: CacheMarkerRemovingChatClient.RemoveMarker(instructions),
+            cancellationToken: cancellationToken);
 
         var agentId = agentResponse.Value.Id;
 

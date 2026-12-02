@@ -41,7 +41,7 @@ public sealed class PluginLoader : IPluginLoader
     /// <c>LoadMcpServers</c> in the same try block: if anything after the skill commit threw — a
     /// manifest problem, or something as mundane as a logging call failing — the catch below marked
     /// the plugin <see cref="PluginLoadStatus.Failed"/> while the skill path stayed registered.
-    /// Because <c>SkillMetadataRegistry.ResolvePluginSkillPaths</c> only attributes a skill to a plugin
+    /// Because <c>SkillMetadataRegistry.ResolvePluginSkillFolders</c> only attributes a skill to a plugin
     /// whose <see cref="LoadedPlugin.Status"/> is <see cref="PluginLoadStatus.Loaded"/>, that skill's
     /// <c>PluginSource</c> resolved to <see langword="null"/> — indistinguishable from a built-in
     /// skill — so <c>ToolChainBuilder.ApplyPluginBoundaryIfPluginSkill</c> no-op'd and the skill ran
@@ -129,7 +129,7 @@ public sealed class PluginLoader : IPluginLoader
     /// Round-2 code-review finding on this same fix: an earlier version left the two writes
     /// non-atomic with each other and reasoned the residual risk down to "an out-of-memory-class
     /// write failure, not a manifest-content one" — true, but understated. Unlike a skill path (which
-    /// <c>SkillMetadataRegistry.ResolvePluginSkillPaths</c> only attributes to a plugin whose
+    /// <c>SkillMetadataRegistry.ResolvePluginSkillFolders</c> only attributes to a plugin whose
     /// <see cref="LoadedPlugin.Status"/> is <see cref="PluginLoadStatus.Loaded"/>), an MCP server
     /// registered into <see cref="_mcpServersConfig"/> carries no plugin/status gating at all —
     /// <c>PluginToolBoundaryStartupValidator</c>/<c>McpConnectionManager</c> read

@@ -1,4 +1,5 @@
 using Domain.Common.Config;
+using Domain.Common.Helpers;
 
 namespace Infrastructure.AI.Skills;
 
@@ -41,12 +42,13 @@ public static class SkillContentRoots
 
     /// <summary>
     /// Resolves a configured path to an absolute one, taking relative paths against
-    /// <see cref="AppContext.BaseDirectory"/>.
+    /// <see cref="AppContext.BaseDirectory"/>. Works from the text alone, because nothing has checked
+    /// yet where the path leads.
     /// </summary>
     /// <param name="path">A configured path, absolute or relative.</param>
     /// <returns>The absolute form.</returns>
     public static string Resolve(string path) =>
-        Path.IsPathRooted(path) ? path : Path.GetFullPath(path, AppContext.BaseDirectory);
+        Path.IsPathRooted(path) ? path : PathSyntax.GetFullPathWithoutLookup(path, AppContext.BaseDirectory);
 
     /// <summary>
     /// The configured skill and agent discovery roots, resolved to absolute paths.

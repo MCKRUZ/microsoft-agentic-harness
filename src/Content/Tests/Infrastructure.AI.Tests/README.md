@@ -191,5 +191,5 @@ public sealed class NewResolverTests
 | coverlet.collector | Code coverage |
 | Microsoft.NET.Test.Sdk | VS Test platform |
 | xunit.runner.visualstudio | IDE test discovery |
-| Anthropic.SDK | Anthropic client types for factory tests |
+| Anthropic | Anthropic client types for factory tests |
 | Microsoft.Extensions.Configuration.UserSecrets | User secrets for integration tests |

@@ -49,7 +49,8 @@ public sealed class AiProviderHealthCheckTests
         var result = await check.CheckHealthAsync(ContextWithFailureStatus(HealthStatus.Degraded));
 
         result.Status.Should().Be(HealthStatus.Degraded);
-        result.Description.Should().Contain("Endpoint").And.Contain("ApiKey");
+        // The list can include a setting that is set but unusable, such as a bad key.
+        result.Description.Should().Contain("Missing or unusable: ").And.Contain("Endpoint").And.Contain("ApiKey");
         result.Data.Should().ContainKey("missingSettings");
     }
 }

@@ -9,9 +9,9 @@ namespace Application.AI.Common.Extensions;
 /// </summary>
 /// <remarks>
 /// Different adapters populate this dictionary under different conventions: some pass through the
-/// provider API's own wire-format field name (snake_case), but Anthropic.SDK's <c>IChatClient</c>
-/// bridge builds its keys from <c>nameof(Usage.CacheReadInputTokens)</c> — the literal C# property
-/// name, PascalCase — not the wire name (issue #592). Comparing case- and separator-insensitively
+/// provider API's own wire-format field name (snake_case), but the harness's Claude clients use
+/// <c>CacheReadInputTokens</c> — the Claude SDK's C# property name, PascalCase — not the wire name
+/// (issue #592). Comparing case- and separator-insensitively
 /// means any adapter's rendering of the same logical field matches, not just the specific spellings
 /// seen so far — closing the class of naming-convention mismatch rather than two named instances of
 /// it. Shared by every consumer of <see cref="UsageDetails"/> cache counts so a fix here reaches all

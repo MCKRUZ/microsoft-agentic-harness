@@ -137,11 +137,7 @@ public sealed class DefaultContentRedactionFilterTests
         result.Should().NotContain("aBcD%2FeF9xyz");
         result.Should().Contain("[REDACTED]");
         // The non-secret grant parameter is left alone under this rule specifically — only sig is a
-        // credential to the Generic category. This does NOT guarantee sv=/se='s date-shaped values
-        // survive redaction in general: with RedactionCategory.Phone also enabled (LogRecordRedactionProcessor
-        // falls back to every category when none are configured), the pre-existing Phone rule matches
-        // "2021-08-06"/"2026-01-01" too and redacts them — over-redaction, not a security gap, but
-        // this test's own claim is scoped to Generic alone, not a blanket "left alone" guarantee.
+        // credential to the Generic category. This test's claim is scoped to Generic alone.
         result.Should().Contain("sp=rwdlac");
     }
 
@@ -280,5 +276,27 @@ public sealed class DefaultContentRedactionFilterTests
         var result = _filter.Redact("api_key=[REDACTED:VendorApiKey]", [RedactionCategory.Generic]);
 
         result.Should().Be("api_key=[REDACTED:VendorApiKey]");
+    }
+
+    /// <summary>
+    /// The number rules are skipped for a text with no digit and no colon, so none of them may match one. The text holds
+    /// every character that is neither, then long runs of each letter, then groups of letters joined by each common
+    /// separator: the shapes of an id made only of letters.
+    /// </summary>
+    [Fact]
+    public void NumberRules_TextWithoutDigitOrColon_MatchNothing()
+    {
+        var everyCharacter = new string(Enumerable.Range(0, char.MaxValue + 1)
+            .Select(code => (char)code)
+            .Where(character => !char.IsDigit(character) && character != ':')
+            .ToArray());
+        var letterRuns = string.Concat(Enumerable.Range('A', 26).Concat(Enumerable.Range('a', 26))
+            .Select(code => new string((char)code, 40) + " "));
+        var separatedGroups = string.Concat(" -./_,;+()\t\n".Select(separator =>
+            string.Join(separator, "ABCD", "abcd", "AbCdEf", "XYZW", "abcdef", "ABCDEF") + " "));
+        var text = everyCharacter + letterRuns + separatedGroups;
+
+        DefaultContentRedactionFilter.NumberRulePatterns.Should().NotBeEmpty()
+            .And.NotContain(pattern => pattern.IsMatch(text));
     }
 }

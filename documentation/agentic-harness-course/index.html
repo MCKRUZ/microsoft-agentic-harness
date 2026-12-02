@@ -3537,7 +3537,7 @@
         <div class="step-body">
           <strong><code>ChatClientFactory</code> picks the model</strong>
           <p><code>Infrastructure.AI/Factories/ChatClientFactory.cs:116&ndash;131</code></p>
-          <p>A C# switch on <code>AIAgentFrameworkClientType</code> from <code>AppConfig</code> &mdash; <code>AzureOpenAI</code>, <code>OpenAI</code>, <code>AzureAIInference</code>, <code>PersistentAgents</code>, or <code>Anthropic</code>. For Claude via Azure Foundry the factory returns an <code>AnthropicClient</code> wrapped with an <code>AzureFoundryRewritingHandler</code> that rewrites <code>api.anthropic.com</code> URLs to your Foundry endpoint.</p>
+          <p>A C# switch on <code>AIAgentFrameworkClientType</code> from <code>AppConfig</code> &mdash; <code>AzureOpenAI</code>, <code>OpenAI</code>, <code>AzureAIInference</code>, <code>PersistentAgents</code>, or <code>Anthropic</code>. For Claude via Azure Foundry the factory points an <code>AnthropicClient</code> at your Foundry endpoint and wraps it in an <code>AnthropicHarnessChatClient</code>, which adapts requests and token counts to what the harness expects.</p>
         </div>
       </div>
 
@@ -4513,15 +4513,15 @@
 
       <div class="quiz-question-block"
            data-correct="opt-m2"
-           data-explanation-right="Yes. AzureFoundryRewritingHandler is registered in ChatClientFactory.GetAnthropicChatClient. If api.anthropic.com is not being rewritten to your Foundry endpoint, that handler is the place to look — possibly your AppConfig.AI.AgentFramework.Anthropic section is missing the FoundryEndpoint."
-           data-explanation-wrong="Look back at Walkthrough A, stop 6. The Anthropic client path goes through AzureFoundryRewritingHandler — that's where api.anthropic.com gets swapped for your Foundry endpoint.">
+           data-explanation-right="Yes. ChatClientFactory.GetAnthropicChatClient builds the Foundry client from AppConfig:AI:AgentFramework:Endpoint. It never calls api.anthropic.com, so check that ClientType is Anthropic: AnthropicDirect is the type that calls that address."
+           data-explanation-wrong="Look back at Walkthrough A, stop 6. ChatClientFactory decides where Claude calls go: GetAnthropicChatClient uses your Foundry endpoint, and only the AnthropicDirect type calls api.anthropic.com.">
         <h3 class="quiz-question">1. Your agent is configured for Anthropic via Azure Foundry. Calls fail with "host not allowed: api.anthropic.com." Where do you look first?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="opt-m1" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div><span>The <code>ContentSafetyBehavior</code> &mdash; it must be blocking the request</span>
           </button>
           <button class="quiz-option" data-value="opt-m2" onclick="selectOption(this)">
-            <div class="quiz-option-radio"></div><span><code>ChatClientFactory.GetAnthropicChatClient</code> + <code>AzureFoundryRewritingHandler</code></span>
+            <div class="quiz-option-radio"></div><span><code>ChatClientFactory</code> and the configured <code>ClientType</code></span>
           </button>
           <button class="quiz-option" data-value="opt-m3" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div><span>The AG-UI handler &mdash; it must be sending the wrong endpoint over SSE</span>
