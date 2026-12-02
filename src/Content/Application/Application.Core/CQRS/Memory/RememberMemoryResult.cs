@@ -18,7 +18,7 @@ public sealed record RememberMemoryResult
 
     /// <summary>
     /// The gate's short, log- and audit-safe explanation of the decision
-    /// (e.g. <c>"trusted"</c>, <c>"quarantined: DirectOverride"</c>). Never contains the
+    /// (e.g. <c>"trusted"</c>, <c>"unchecked"</c> when no scanner inspected it, <c>"quarantined: DirectOverride"</c>). Never contains the
     /// scanned content itself.
     /// </summary>
     public required string Reason { get; init; }

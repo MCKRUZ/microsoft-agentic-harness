@@ -169,6 +169,7 @@ public sealed class ProvenanceMemoryWriteGateTests
 
         decision.Trust.Should().Be(trust);
         decision.Reason.Should().Be(reason);
+        intent.Verify(c => c.ClassifyAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

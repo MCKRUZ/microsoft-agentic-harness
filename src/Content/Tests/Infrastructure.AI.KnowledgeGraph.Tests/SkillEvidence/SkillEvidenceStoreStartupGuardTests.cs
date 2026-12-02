@@ -18,7 +18,7 @@ public sealed class SkillEvidenceStoreStartupGuardTests
     [InlineData(true, SkillEvidenceConfig.GraphStoreProvider, true, false)]
     [InlineData(true, SkillEvidenceConfig.InMemoryStoreProvider, false, false)]
     [InlineData(false, SkillEvidenceConfig.GraphStoreProvider, false, false)]
-    public void AddKnowledgeGraphDependencies_GraphStoreWithoutCompliance_FailsAtStartup(
+    public void AddKnowledgeGraphDependencies_EvidenceStoreSettings_FailsOnlyForGraphStoreWithoutCompliance(
         bool enabled, string provider, bool complianceEnabled, bool shouldThrow)
     {
         var config = new AppConfig();
