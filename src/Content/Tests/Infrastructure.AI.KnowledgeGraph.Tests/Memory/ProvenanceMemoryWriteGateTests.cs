@@ -7,6 +7,7 @@ using Domain.Common.Config.AI;
 using Domain.Common.Config.AI.RAG;
 using FluentAssertions;
 using Infrastructure.AI.KnowledgeGraph.Memory;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -26,6 +27,7 @@ public sealed class ProvenanceMemoryWriteGateTests
 
     public ProvenanceMemoryWriteGateTests()
     {
+        _scanner.SetupGet(s => s.InspectsInput).Returns(true);
         _scanner.Setup(s => s.Scan(It.IsAny<string>())).Returns(InjectionScanResult.Clean());
         _stamper
             .Setup(s => s.CreateStamp(
@@ -61,6 +63,7 @@ public sealed class ProvenanceMemoryWriteGateTests
 
         decision.Persist.Should().BeTrue();
         decision.Trust.Should().Be(MemoryTrust.Trusted);
+        decision.Reason.Should().Be("trusted");
         decision.Provenance.Should().NotBeNull();
         decision.Provenance!.SourcePipeline.Should().Be("conversation_memory");
     }
@@ -151,6 +154,23 @@ public sealed class ProvenanceMemoryWriteGateTests
         decision.Reason.Should().Contain("intent");
     }
 
+    [Theory]
+    [InlineData(false, MemoryTrust.Untrusted, "quarantined: intent/looks like a directive")]
+    [InlineData(true, MemoryTrust.Trusted, "unchecked")]
+    public async Task NoInspectingScanner_IntentCheckStillRuns(bool aligned, MemoryTrust trust, string reason)
+    {
+        _scanner.SetupGet(s => s.InspectsInput).Returns(false);
+        var intent = new Mock<IMemoryIntentClassifier>();
+        intent.Setup(c => c.ClassifyAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MemoryIntentResult(aligned, aligned ? null : "looks like a directive"));
+        var gate = Gate(new MemoryGuardConfig { IntentCheckEnabled = true }, intent: intent.Object);
+
+        var decision = await gate.EvaluateAsync("k", "anything", "Fact");
+
+        decision.Trust.Should().Be(trust);
+        decision.Reason.Should().Be(reason);
+    }
+
     [Fact]
     public async Task IntentCheckDisabled_DoesNotInvokeClassifier()
     {
@@ -166,7 +186,7 @@ public sealed class ProvenanceMemoryWriteGateTests
     }
 
     [Fact]
-    public async Task NullScanner_DegradesToTrusted()
+    public async Task NullScanner_DegradesToTrusted_AndSaysUnchecked()
     {
         var gate = new ProvenanceMemoryWriteGate(
             _stamper.Object,
@@ -180,6 +200,45 @@ public sealed class ProvenanceMemoryWriteGateTests
 
         decision.Persist.Should().BeTrue();
         decision.Trust.Should().Be(MemoryTrust.Trusted);
+        decision.Reason.Should().Be("unchecked");
+    }
+
+    [Fact]
+    public async Task ScannerThatInspectsNothing_IsTreatedAsNoScanner()
+    {
+        // With detection off the host registers a stand-in that reports every input clean. Its answer is
+        // not a check, so the decision must say so rather than call the fact "trusted".
+        _scanner.SetupGet(s => s.InspectsInput).Returns(false);
+        var gate = Gate(new MemoryGuardConfig(), audit: _audit);
+
+        var decision = await gate.EvaluateAsync("k", "anything", "Fact");
+
+        decision.Trust.Should().Be(MemoryTrust.Trusted);
+        decision.Reason.Should().Be("unchecked");
+        _scanner.Verify(s => s.Scan(It.IsAny<string>()), Times.Never);
+        _audit.Verify(a => a.Log("knowledge_memory", It.IsAny<string>(), "persist/unchecked"), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Constructor_WarnsOnlyWhenNothingInspectsInput(bool inspects, bool expectWarning)
+    {
+        _scanner.SetupGet(s => s.InspectsInput).Returns(inspects);
+        var logger = new Mock<ILogger<ProvenanceMemoryWriteGate>>();
+
+        _ = new ProvenanceMemoryWriteGate(
+            _stamper.Object, new NoOpMemoryIntentClassifier(), Config(new MemoryGuardConfig()),
+            logger.Object, _scanner.Object);
+
+        logger.Verify(
+            l => l.Log(
+                LogLevel.Warning,
+                It.IsAny<EventId>(),
+                It.IsAny<It.IsAnyType>(),
+                It.IsAny<Exception?>(),
+                (Func<It.IsAnyType, Exception?, string>)It.IsAny<object>()),
+            expectWarning ? Times.Once() : Times.Never());
     }
 
     [Fact]
