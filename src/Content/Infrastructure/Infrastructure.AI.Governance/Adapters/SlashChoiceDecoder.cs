@@ -17,7 +17,8 @@ namespace Infrastructure.AI.Governance.Adapters;
 /// It walks the run in groups of four base64 characters. From each position it tries every way to
 /// take the next four, where each stretch of slashes met on the way contributes either nothing or
 /// one <c>/</c>, and scores the three bytes each group decodes to: 2 for each readable ASCII byte,
-/// 1 for each byte that can belong to a multi-byte UTF-8 character, 0 otherwise. It keeps the
+/// 1 for each byte from 0x80 to 0xF4 (the range multi-byte UTF-8 characters are written in), 0
+/// otherwise. It keeps the
 /// highest-scoring chain of groups, the same way a route planner keeps the best way to each stop,
 /// and returns that chain's bytes.
 /// </para>
@@ -29,7 +30,8 @@ namespace Infrastructure.AI.Governance.Adapters;
 internal static class SlashChoiceDecoder
 {
     private const int CharactersPerGroup = 4;
-    private const int SlashBits = 63;
+    /// <summary>The six bits a <c>/</c> stands for: the last base64 digit, value 63.</summary>
+    private const int SlashDigitValue = 63;
 
     /// <summary>
     /// Decodes <paramref name="run"/> along its most readable choice of slashes into
@@ -113,7 +115,7 @@ internal static class SlashChoiceDecoder
 
             var afterSlashes = _slashesEnd[position];
             Extend(start, afterSlashes, taken, bits);
-            Extend(start, afterSlashes, taken + 1, (bits << 6) | SlashBits);
+            Extend(start, afterSlashes, taken + 1, (bits << 6) | SlashDigitValue);
         }
 
         /// <summary>Writes the best chain's bytes, in order, and returns how many there are.</summary>

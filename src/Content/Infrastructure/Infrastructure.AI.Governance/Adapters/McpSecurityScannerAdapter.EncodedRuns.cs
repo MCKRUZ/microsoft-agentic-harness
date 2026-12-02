@@ -22,7 +22,9 @@ internal sealed partial class McpSecurityScannerAdapter
     /// </para>
     /// <para>
     /// When every run is kept, <paramref name="phraseRules"/> run again over a copy with every slash
-    /// turned into a space, raw and folded, exactly as they ran over the original. Words joined by
+    /// turned into a space, raw and folded, exactly as they ran over the original. The folded copy has
+    /// its slashes turned into spaces after folding too, since folding can turn a look-alike character
+    /// into a slash. Words joined by
     /// slashes, inside a run or running into one, are then flagged by the same rule that flags them
     /// joined by spaces. A rule that already fired on the original is not reported twice.
     /// </para>
@@ -73,7 +75,7 @@ internal sealed partial class McpSecurityScannerAdapter
         List<McpToolThreat> threats)
     {
         var spaced = raw.Replace('/', ' ');
-        var folded = ScannerCanonicalizer.Canonicalize(spaced);
+        var folded = ScannerCanonicalizer.Canonicalize(spaced).Replace('/', ' ');
 
         foreach (var rule in phraseRules)
         {
