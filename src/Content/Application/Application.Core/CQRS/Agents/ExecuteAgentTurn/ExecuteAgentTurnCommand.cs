@@ -93,6 +93,14 @@ public record ExecuteAgentTurnCommand : IRequest<AgentTurnResult>, IAgentTurnReq
 	public int TurnNumber { get; init; }
 
 	/// <summary>
+	/// Set by an entry point that carries a real user's or API caller's own message (the AgentHub and AG-UI chats,
+	/// bundle runs). Default <see langword="false"/>: an unmarked turn (evaluation, skill training, test chats,
+	/// examples) is never recorded as skill evidence. A new real entry point that leaves it unset loses evidence
+	/// rather than polluting it.
+	/// </summary>
+	public bool IsUserTurn { get; init; }
+
+	/// <summary>
 	/// Database session ID for correlating observability records.
 	/// Set by <see cref="RunConversation.RunConversationCommandHandler"/>
 	/// when persistence is enabled.

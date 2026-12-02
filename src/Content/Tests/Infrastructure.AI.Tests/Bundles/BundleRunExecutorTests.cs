@@ -156,6 +156,7 @@ public sealed class BundleRunExecutorTests : IDisposable
 
         dispatched!.ConversationId.Should().Be("j1");
         dispatched.ConversationOwnerId.Should().BeNull();
+        dispatched.IsUserTurn.Should().BeTrue("a bundle run carries the API caller's own messages");
     }
 
     [Fact]

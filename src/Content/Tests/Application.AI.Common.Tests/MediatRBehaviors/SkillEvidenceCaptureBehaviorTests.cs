@@ -75,6 +75,15 @@ public sealed class SkillEvidenceCaptureBehaviorTests
     }
 
     [Fact]
+    public async Task Handle_TurnNotMarkedAsUserTurn_StoresNothing()
+    {
+        // Evaluation, skill-training and test turns reach this behavior unmarked; they are not production use.
+        await RunTurnAsync(CreateResult(["researcher"]), isUserTurn: false);
+
+        await AssertNothingSavedAsync();
+    }
+
+    [Fact]
     public async Task Handle_TurnNamesNoSkill_StoresNothing()
     {
         await RunTurnAsync(CreateResult([]));
@@ -281,7 +290,8 @@ public sealed class SkillEvidenceCaptureBehaviorTests
         returned.Should().BeSameAs(response);
     }
 
-    private async Task<AgentTurnResult> RunTurnAsync(AgentTurnResult response, string userMessage = "find prior art")
+    private async Task<AgentTurnResult> RunTurnAsync(
+        AgentTurnResult response, string userMessage = "find prior art", bool isUserTurn = true)
     {
         var behavior = CreateBehavior<ExecuteAgentTurnCommand, AgentTurnResult>();
         var command = new ExecuteAgentTurnCommand
@@ -289,7 +299,8 @@ public sealed class SkillEvidenceCaptureBehaviorTests
             AgentName = "test-agent",
             UserMessage = userMessage,
             ConversationId = "conv-1",
-            TurnNumber = 1
+            TurnNumber = 1,
+            IsUserTurn = isUserTurn
         };
 
         return await behavior.Handle(command, () => Task.FromResult(response), CancellationToken.None);

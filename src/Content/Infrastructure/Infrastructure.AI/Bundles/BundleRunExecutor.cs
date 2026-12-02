@@ -254,6 +254,8 @@ public sealed class BundleRunExecutor : IBundleRunExecutor
             {
                 AgentName = record.AgentName,
                 UserMessages = record.UserMessages,
+                // The messages are the API caller's own, so these turns are real use (skill evidence).
+                IsUserTurn = true,
                 MaxTurns = record.MaxTurns,
                 ConversationId = record.ConversationId ?? record.JobId,
                 ConversationOwnerId = record.ConversationId is null ? null : record.OwnerId

@@ -27,7 +27,9 @@ namespace Application.AI.Common.MediatRBehaviors;
 /// Runs only when <see cref="SkillEvidenceConfig.Enabled"/> is set <em>and</em> the turn's tenant has opted
 /// in (<see cref="SkillEvidenceConfig.ContributingTenants"/>, or
 /// <see cref="SkillEvidenceConfig.IncludeUntenantedTurns"/> for a turn with no tenant), and only for an
-/// <see cref="IAgentTurnRequest"/> whose <see cref="IAgentTurnResult"/> names at least one skill. A
+/// <see cref="IAgentTurnRequest"/> marked <see cref="IAgentTurnRequest.IsUserTurn"/> whose
+/// <see cref="IAgentTurnResult"/> names at least one skill. An unmarked turn (evaluation, skill training, a test
+/// chat) records nothing. A
 /// multi-agent turn names none, so it records nothing rather than charging one outcome to every
 /// participant's skills.
 /// </para>
@@ -93,6 +95,11 @@ public sealed class SkillEvidenceCaptureBehavior<TRequest, TResponse>
             return response;
 
         if (request is not IAgentTurnRequest turnRequest || response is not IAgentTurnResult turnResult)
+            return response;
+
+        // Evaluation, skill-training and test turns share this pipeline; only a turn its entry point marked as a
+        // real user's counts as production evidence.
+        if (!turnRequest.IsUserTurn)
             return response;
 
         if (turnResult.SkillIds.Count == 0)

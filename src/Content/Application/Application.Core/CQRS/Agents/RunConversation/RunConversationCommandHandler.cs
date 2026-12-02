@@ -348,7 +348,8 @@ public class RunConversationCommandHandler : IRequestHandler<RunConversationComm
 					// are keyed by conversation and turn number, so a run that restarted at 1 would
 					// overwrite the first turns of the run before it (issue #255).
 					TurnNumber = conversationTotals.TurnCount + 1,
-					ObservabilitySessionId = dbSessionId
+					ObservabilitySessionId = dbSessionId,
+					IsUserTurn = request.IsUserTurn
 				};
 
 				lastResult = await _mediator.Send(turnCommand, cancellationToken);
