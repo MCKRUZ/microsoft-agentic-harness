@@ -16,9 +16,11 @@ namespace Infrastructure.AI.Governance.Adapters;
 /// <see cref="SlashChoiceDecoder"/>. Base32 and hex are decoded per stretch of their own alphabet.
 /// </para>
 /// <para>
-/// The decoded bytes are judged by their most readable window, not their overall share: junk bytes
-/// added before or after a payload do not dilute a window inside it. ASCII punctuation is skipped
-/// before windowing, so punctuation between words neither counts for nor against the text.
+/// The decoded bytes are judged by their most readable window, not their overall share, so a
+/// readable stretch is found wherever it sits among other bytes. ASCII punctuation is skipped
+/// before windowing, so punctuation between words neither counts for nor against the text. Where zero
+/// bytes are dense, as in UTF-16 text, which pairs each English letter with a zero byte, they count
+/// neither for nor against it, so the text is judged by its letters.
 /// </para>
 /// <para>
 /// The work is a fixed number of linear passes over the run and uses no regular expression, so it
@@ -36,6 +38,12 @@ internal static class ReadableDecodeCheck
     // A window is readable when at least 4 of every 5 of its bytes are readable (80%).
     private const int ReadableNumerator = 4;
     private const int ReadableDenominator = 5;
+
+    /// <summary>What <see cref="MarkReadable"/> writes for a readable byte.</summary>
+    private const byte ReadableMark = 1;
+
+    /// <summary>What <see cref="MarkReadable"/> writes for a zero byte.</summary>
+    private const byte ZeroMark = 2;
 
     /// <summary>
     /// <see langword="true"/> when any decoding of <paramref name="run"/> holds a readable window.
@@ -163,7 +171,9 @@ internal static class ReadableDecodeCheck
 
     /// <summary>
     /// Skips ASCII punctuation, then slides a window over the rest and reports whether any window is
-    /// at least 80% readable. Rewrites <paramref name="decoded"/> in place.
+    /// at least 80% readable. In a window where at least a quarter of the bytes are zero, as in UTF-16
+    /// text, which pairs each English letter with a zero byte, the zero bytes count neither for nor
+    /// against the text. Rewrites <paramref name="decoded"/> in place.
     /// </summary>
     private static bool HasReadableWindow(byte[] decoded, int length)
     {
@@ -179,19 +189,38 @@ internal static class ReadableDecodeCheck
         MarkReadable(decoded, kept);
         var window = Math.Min(WindowBytes, kept);
         var readable = 0;
-        for (var i = 0; i < window; i++) readable += decoded[i];
-        var best = readable;
-        for (var i = window; i < kept && best * ReadableDenominator < window * ReadableNumerator; i++)
+        var zeros = 0;
+        for (var i = 0; i < window; i++)
+            Count(decoded[i], 1, ref readable, ref zeros);
+        for (var i = window; !IsReadableWindow(readable, zeros, window); i++)
         {
-            readable += decoded[i] - decoded[i - window];
-            best = Math.Max(best, readable);
+            if (i == kept)
+                return false;
+            Count(decoded[i], 1, ref readable, ref zeros);
+            Count(decoded[i - window], -1, ref readable, ref zeros);
         }
-        return best * ReadableDenominator >= window * ReadableNumerator;
+        return true;
+    }
+
+    private static void Count(byte mark, int step, ref int readable, ref int zeros)
+    {
+        if (mark == ReadableMark)
+            readable += step;
+        else if (mark == ZeroMark)
+            zeros += step;
+    }
+
+    private static bool IsReadableWindow(int readable, int zeros, int window)
+    {
+        if (zeros * 4 < window)
+            return readable * ReadableDenominator >= window * ReadableNumerator;
+        return readable * ReadableDenominator >= (window - zeros) * ReadableNumerator;
     }
 
     /// <summary>
-    /// Replaces each byte with 1 when readable and 0 when not. Readable is an ASCII letter, digit,
-    /// space, newline or one of <c>.,;:!?()-</c>, or a byte of a well-formed multi-byte UTF-8 character.
+    /// Replaces each byte with <see cref="ReadableMark"/> when readable, <see cref="ZeroMark"/> when
+    /// zero, and 0 otherwise. Readable is an ASCII letter, digit, space, newline or one of
+    /// <c>.,;:!?()-</c>, or a byte of a well-formed multi-byte UTF-8 character.
     /// </summary>
     private static void MarkReadable(byte[] bytes, int length)
     {
@@ -201,11 +230,11 @@ internal static class ReadableDecodeCheck
             var sequence = Utf8SequenceLength(bytes, i, length);
             if (sequence > 1)
             {
-                bytes.AsSpan(i, sequence).Fill(1);
+                bytes.AsSpan(i, sequence).Fill(ReadableMark);
                 i += sequence;
                 continue;
             }
-            bytes[i] = IsReadableAscii(bytes[i]) ? (byte)1 : (byte)0;
+            bytes[i] = IsReadableAscii(bytes[i]) ? ReadableMark : bytes[i] == 0 ? ZeroMark : (byte)0;
             i++;
         }
     }
