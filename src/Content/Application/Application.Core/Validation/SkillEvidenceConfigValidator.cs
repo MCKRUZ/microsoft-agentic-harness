@@ -16,7 +16,8 @@ namespace Application.Core.Validation;
 /// </remarks>
 public sealed class SkillEvidenceConfigValidator : AbstractValidator<SkillEvidenceConfig>
 {
-    private static readonly string[] KnownStoreProviders = ["graph", "in_memory"];
+    private static readonly string[] KnownStoreProviders =
+        [SkillEvidenceConfig.GraphStoreProvider, SkillEvidenceConfig.InMemoryStoreProvider];
 
     /// <summary>Initializes a new instance of the <see cref="SkillEvidenceConfigValidator"/> class.</summary>
     public SkillEvidenceConfigValidator()

@@ -28,6 +28,12 @@ public class SkillEvidenceConfig
     /// <summary>The longest retention period, in days, a deployment may configure.</summary>
     public const int MaxRetentionDays = 365;
 
+    /// <summary>The <see cref="StoreProvider"/> value for the graph-backed store.</summary>
+    public const string GraphStoreProvider = "graph";
+
+    /// <summary>The <see cref="StoreProvider"/> value for the process-local in-memory store.</summary>
+    public const string InMemoryStoreProvider = "in_memory";
+
     /// <summary>Whether skill-evidence capture runs at all. Default <see langword="false"/>.</summary>
     public bool Enabled { get; set; }
 
@@ -44,7 +50,7 @@ public class SkillEvidenceConfig
     public bool IncludeUntenantedTurns { get; set; }
 
     /// <summary>The keyed store implementation: <c>"graph"</c> (default) or <c>"in_memory"</c>.</summary>
-    public string StoreProvider { get; set; } = "graph";
+    public string StoreProvider { get; set; } = GraphStoreProvider;
 
     /// <summary>
     /// The most characters of the user's request kept as the record's task gist. The text is redacted

@@ -130,11 +130,17 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
                 ExpiresAt = evidence.ExpiresAt
             };
 
-            await _graphStore.AddNodesAsync([node], ct);
+            var indexIds = evidence.Skills
+                .Select(s => s.SkillId)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(skillId => (SkillId: skillId, IndexId: ToIndexId(skillId)))
+                .ToList();
 
-            var skillIds = evidence.Skills.Select(s => s.SkillId).Distinct(StringComparer.OrdinalIgnoreCase);
-            foreach (var skillId in skillIds)
-                await CreateIndexEdgeAsync(nodeId, skillId, ct);
+            // One write for the record and every index node, then one for the edges: two calls whatever the skill count.
+            await _graphStore.AddNodesAsync(
+                [node, .. indexIds.Select(i => new GraphNode { Id = i.IndexId, Name = $"Skill:{i.SkillId}", Type = IndexType })],
+                ct);
+            await _graphStore.AddEdgesAsync([.. indexIds.Select(i => ToIndexEdge(i.IndexId, nodeId))], ct);
 
             return Result.Success();
         }
@@ -159,16 +165,8 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
             foreach (var node in candidates)
             {
                 var evidence = TryDeserialize(node);
-                if (evidence is null)
-                    continue;
-                if (!evidence.Skills.Any(s => string.Equals(s.SkillId, criteria.SkillId, StringComparison.OrdinalIgnoreCase)))
-                    continue;
-                if (evidence.CreatedAt < criteria.From || evidence.CreatedAt > criteria.To)
-                    continue;
-                if (evidence.ExpiresAt < now)
-                    continue;
-
-                matches.Add(evidence);
+                if (evidence is not null && criteria.Matches(evidence, now))
+                    matches.Add(evidence);
             }
 
             IReadOnlyList<SkillTurnEvidence> ordered =
@@ -198,23 +196,14 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
         return Guid.TryParse(nodeId[NodePrefix.Length..], out var id) ? id : null;
     }
 
-    private async Task CreateIndexEdgeAsync(string nodeId, string skillId, CancellationToken ct)
+    private static GraphEdge ToIndexEdge(string indexId, string nodeId) => new()
     {
-        var indexId = ToIndexId(skillId);
-        var indexNode = new GraphNode { Id = indexId, Name = $"Skill:{skillId}", Type = IndexType };
-
-        await _graphStore.AddNodesAsync([indexNode], ct);
-        await _graphStore.AddEdgesAsync(
-            [new GraphEdge
-            {
-                Id = $"edge:{indexId}:{nodeId}",
-                SourceNodeId = indexId,
-                TargetNodeId = nodeId,
-                Predicate = EdgePredicate,
-                ChunkId = ChunkId
-            }],
-            ct);
-    }
+        Id = $"edge:{indexId}:{nodeId}",
+        SourceNodeId = indexId,
+        TargetNodeId = nodeId,
+        Predicate = EdgePredicate,
+        ChunkId = ChunkId
+    };
 
     private async Task<IReadOnlyList<GraphNode>> GetIndexNeighborsAsync(string indexNodeId, CancellationToken ct)
     {

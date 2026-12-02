@@ -7,6 +7,7 @@ using Application.AI.Common.Interfaces.Skills;
 using Application.AI.Common.Interfaces.WorkMemory;
 using Application.AI.Common.Extensions;
 using Domain.Common.Config;
+using Domain.Common.Config.AI.SkillEvidence;
 using Infrastructure.AI.KnowledgeGraph.Audit;
 using Infrastructure.AI.KnowledgeGraph.Compliance;
 using Infrastructure.AI.KnowledgeGraph.InMemory;
@@ -347,14 +348,14 @@ public static partial class DependencyInjection
 
         // --- Skill-Evidence Store (keyed DI) ---
 
-        services.AddKeyedSingleton<ISkillEvidenceStore>("graph", (sp, _) =>
+        services.AddKeyedSingleton<ISkillEvidenceStore>(SkillEvidenceConfig.GraphStoreProvider, (sp, _) =>
             new SkillEvidence.GraphSkillEvidenceStore(
                 sp.GetRequiredService<IKnowledgeGraphStore>(),
                 sp.GetRequiredService<Application.AI.Common.Interfaces.IAmbientRequestScope>(),
                 sp.GetService<TimeProvider>() ?? TimeProvider.System,
                 sp.GetRequiredService<ILogger<SkillEvidence.GraphSkillEvidenceStore>>()));
 
-        services.AddKeyedSingleton<ISkillEvidenceStore>("in_memory", (sp, _) =>
+        services.AddKeyedSingleton<ISkillEvidenceStore>(SkillEvidenceConfig.InMemoryStoreProvider, (sp, _) =>
             new SkillEvidence.InMemorySkillEvidenceStore(
                 sp.GetRequiredService<Application.AI.Common.Interfaces.IAmbientRequestScope>(),
                 sp.GetService<TimeProvider>() ?? TimeProvider.System));
@@ -362,7 +363,7 @@ public static partial class DependencyInjection
         var skillEvidenceProvider = appConfig.AI.SkillEvidence.StoreProvider;
         // Fail loud at startup on a misconfigured provider key, for the reason given for the work-episode store:
         // capture is fire-and-forget, so a bad key would otherwise surface only in a swallowed catch on every turn.
-        if (appConfig.AI.SkillEvidence.Enabled && skillEvidenceProvider is not ("graph" or "in_memory"))
+        if (appConfig.AI.SkillEvidence.Enabled && skillEvidenceProvider is not (SkillEvidenceConfig.GraphStoreProvider or SkillEvidenceConfig.InMemoryStoreProvider))
         {
             throw new InvalidOperationException(
                 $"AppConfig:AI:SkillEvidence:StoreProvider '{skillEvidenceProvider}' is not a registered " +
@@ -373,7 +374,7 @@ public static partial class DependencyInjection
             sp.GetRequiredKeyedService<ISkillEvidenceStore>(skillEvidenceProvider));
         // As with the work-episode store: the in-memory store erases and exports the person's records itself, while
         // the graph store's records are owner-stamped graph nodes the graph's own erasure and export reach.
-        if (skillEvidenceProvider == "in_memory")
+        if (skillEvidenceProvider == SkillEvidenceConfig.InMemoryStoreProvider)
         {
             services.AddPersonalDataEraser<ISkillEvidenceStore>();
             services.AddPersonalDataExporter<ISkillEvidenceStore>();

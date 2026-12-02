@@ -66,12 +66,12 @@ public sealed partial class InMemorySkillEvidenceStore : ISkillEvidenceStore
     {
         ArgumentNullException.ThrowIfNull(criteria);
         RemoveExpired();
+        var now = _timeProvider.GetUtcNow();
 
         IReadOnlyList<SkillTurnEvidence> matches =
         [
             .. _records.Values
-                .Where(e => e.Skills.Any(s => string.Equals(s.SkillId, criteria.SkillId, StringComparison.OrdinalIgnoreCase)))
-                .Where(e => e.CreatedAt >= criteria.From && e.CreatedAt <= criteria.To)
+                .Where(e => criteria.Matches(e, now))
                 .OrderByDescending(e => e.CreatedAt)
                 .Take(criteria.MaxResults)
         ];

@@ -4,6 +4,7 @@ using Application.AI.Common.Interfaces.KnowledgeGraph;
 using Application.AI.Common.Interfaces.MediatR;
 using Application.AI.Common.Interfaces.SkillEvidence;
 using Application.AI.Common.Interfaces.Telemetry;
+using Application.AI.Common.Services.Governance;
 using Domain.AI.KnowledgeGraph.Scoping;
 using Domain.AI.SkillEvidence;
 using Domain.AI.Telemetry.Redaction;
@@ -180,14 +181,7 @@ public sealed class SkillEvidenceCaptureBehavior<TRequest, TResponse>
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxChars);
 
         var redacted = redactor.Redact(userMessage, RedactionCategories.All);
-        if (redacted.Length <= maxChars)
-            return redacted;
-
-        var cut = maxChars;
-        if (char.IsHighSurrogate(redacted[cut - 1]))
-            cut--;
-
-        return redacted[..cut];
+        return BoundedText.Cap(redacted, maxChars, marker: string.Empty).Text;
     }
 
     private async Task PersistAsync(PendingCapture capture)
