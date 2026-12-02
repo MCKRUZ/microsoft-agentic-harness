@@ -77,7 +77,7 @@ public sealed class AnthropicRetryWaitTests : IDisposable
     }
 
     /// <summary>
-    /// Each form of wait the SDK reads, and two values that disagree, in either order. The SDK would ignore
+    /// Each form of wait the SDK reads, and two headers that disagree, in either order. The SDK would ignore
     /// <c>1e300</c>, but the limit deliberately counts it as too long.
     /// </summary>
     [Theory]
@@ -94,8 +94,6 @@ public sealed class AnthropicRetryWaitTests : IDisposable
     [InlineData(InMilliseconds, "soon", InSeconds, "7200")]
     [InlineData(InMilliseconds, "NaN", InSeconds, "7200")]
     [InlineData(InMilliseconds, "7200000", InSeconds, "NaN")]
-    [InlineData(InMilliseconds, "1", InMilliseconds, "7200000")]
-    [InlineData(InSeconds, "1", InSeconds, "7200")]
     public async Task Call_LongWaitInAnyFormTheSdkReads_IsNotTriedAgain(
         string header, string value, string? otherHeader, string? otherValue)
     {
@@ -105,6 +103,41 @@ public sealed class AnthropicRetryWaitTests : IDisposable
 
         AssertServersOwnError(failure, HttpStatusCode.TooManyRequests);
         server.Requests.Should().ContainSingle();
+    }
+
+    /// <summary>
+    /// Windows only, because only there does the test server send a repeated header as separate lines. Elsewhere
+    /// it joins them into one, which the next test covers. <see cref="ClaudeRetryWaitLimitHandlerTests"/> checks
+    /// that the longest of separate values wins on every system.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(InMilliseconds, "1", "7200000")]
+    [InlineData(InSeconds, "1", "7200")]
+    public async Task Call_RepeatedHeaderHidesALongWait_IsNotTriedAgain(string header, string first, string second)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "only Windows sends a repeated header as separate lines");
+        using var server = new AnthropicStubServer(Busy((header, first), (header, second)));
+
+        var failure = await Record.ExceptionAsync(() => SendAsync(server));
+
+        AssertServersOwnError(failure, HttpStatusCode.TooManyRequests);
+        server.Requests.Should().ContainSingle();
+    }
+
+    /// <summary>
+    /// A server, or a proxy on the way, may join a repeated header into one line. That is not a wait the SDK can
+    /// read as a number, so the call may be tried again after a short wait, but must never wait long.
+    /// </summary>
+    [Theory]
+    [InlineData(InMilliseconds, "1, 7200000")]
+    [InlineData(InSeconds, "1, 7200")]
+    public async Task Call_RepeatedHeaderJoinedIntoOneLine_NeverWaitsLong(string header, string joined)
+    {
+        using var server = new AnthropicStubServer(Busy((header, joined)));
+
+        var failure = await Record.ExceptionAsync(() => SendAsync(server));
+
+        AssertServersOwnError(failure, HttpStatusCode.TooManyRequests);
     }
 
     [Theory]
