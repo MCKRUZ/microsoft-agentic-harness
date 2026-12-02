@@ -166,7 +166,8 @@ internal sealed class SandboxPathResolver
     /// Returns whether <paramref name="fullPath"/> contains a link. If so, <paramref name="result"/>
     /// is the whole path rewritten through the first one. Otherwise, it is the link-free path, and
     /// <paramref name="endsAtMissingName"/> is whether a name in it does not exist.
-    /// <paramref name="inspecting"/> is set before each question, so it names the one that failed.
+    /// <paramref name="inspecting"/> is set before each question to the entry being asked about, followed
+    /// by the rest of the path, which has not been asked about.
     /// </summary>
     private bool TryFollowLink(
         string fullPath, ref string? inspecting, out string result, out bool endsAtMissingName)

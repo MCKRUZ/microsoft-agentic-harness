@@ -22,8 +22,8 @@ internal sealed record SandboxPathResolution(SandboxPathStatus Status, IReadOnly
     public bool EndsAtMissingName { get; init; }
 
     /// <summary>
-    /// What could not be inspected. Set only when <see cref="Status"/> is
-    /// <see cref="SandboxPathStatus.Unreadable"/>.
+    /// The entry that could not be inspected, followed by the rest of the path, which was never asked
+    /// about. Set only when <see cref="Status"/> is <see cref="SandboxPathStatus.Unreadable"/>.
     /// </summary>
     public SandboxPathObstacle? Obstacle { get; init; }
 
