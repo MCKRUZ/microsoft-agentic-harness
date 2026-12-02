@@ -121,8 +121,7 @@ public sealed class UnknownNumberRedactionTests
     [Theory]
     [InlineData("call \u0664\u0661\u0665\u0665\u0665\u0665\u0660\u0661\u0663\u0662 now", "\u0664\u0661\u0665\u0665")]
     [InlineData("addr dead:beef:cafe:babe:dead:beef:cafe:babe end", "dead:beef")]
-    public void Redact_NumberWithoutAsciiDigits_IsRemoved(string text, string hidden) =>
-        Assert.DoesNotContain(hidden, Filter(text));
+    public void Redact_NumberWithoutAsciiDigits_IsRemoved(string text, string hidden) => AssertRemoved(text, hidden);
 
     /// <summary>A lookbehind that reads back over long runs of spaces must not make the search slow.</summary>
     [Fact]

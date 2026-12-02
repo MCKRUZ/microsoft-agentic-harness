@@ -85,10 +85,11 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
         var result = content;
         foreach (var stage in _stages)
         {
-            var rules = stage.Where(runs);
-            if (rules.FirstOrDefault() is not { } first)
+            var rules = stage.Where(runs).ToArray();
+            if (rules.Length == 0)
                 continue;
 
+            var first = rules[0];
             result = first.GenuineLength is null
                 ? first.Pattern.Replace(result, first.Replacement)
                 : ApplyStage(result, first.ReadsJsonCodes, rules);
@@ -332,7 +333,10 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
             replacement,
             genuineLength);
 
-    /// <summary>A rule that reads JSON escapes as characters. Without a check, every match is redacted whole.</summary>
+    /// <summary>
+    /// A rule that reads JSON escapes as characters. Without a check, every match is redacted whole. Every match must
+    /// contain a digit or a colon: a text with neither skips these rules (<see cref="ApplyStage"/>).
+    /// </summary>
     private static CompiledRule CompileNumber(
         RedactionCategory category, string pattern, string replacement,
         Func<string, Match, int>? genuineLength = null)
