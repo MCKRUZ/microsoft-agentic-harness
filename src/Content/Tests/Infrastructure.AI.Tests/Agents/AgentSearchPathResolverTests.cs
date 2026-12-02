@@ -2,6 +2,7 @@ using Domain.Common.Config.AI;
 using FluentAssertions;
 using Infrastructure.AI.Agents;
 using Microsoft.Extensions.Logging.Abstractions;
+using Tests.Common;
 using Xunit;
 
 namespace Infrastructure.AI.Tests.Agents;
@@ -32,7 +33,8 @@ public sealed class AgentSearchPathResolverTests
                 AdditionalPaths = ["\0not-a-valid-path"]
             };
 
-            var resolved = AgentSearchPathResolver.Resolve(config, NullLogger.Instance);
+            var resolved = AgentSearchPathResolver.Resolve(
+                config, new UnsandboxedSkillFileReader(), NullLogger.Instance).Available;
 
             resolved.Should().ContainSingle().Which.Should().Be(validPath);
         }
@@ -45,7 +47,8 @@ public sealed class AgentSearchPathResolverTests
     [Fact]
     public void Resolve_NoPathsConfigured_ReturnsEmpty()
     {
-        var resolved = AgentSearchPathResolver.Resolve(new AgentsConfig(), NullLogger.Instance);
+        var resolved = AgentSearchPathResolver.Resolve(
+            new AgentsConfig(), new UnsandboxedSkillFileReader(), NullLogger.Instance).Available;
 
         resolved.Should().BeEmpty();
     }
@@ -53,7 +56,8 @@ public sealed class AgentSearchPathResolverTests
     [Fact]
     public void Resolve_NullConfig_ReturnsEmpty()
     {
-        var resolved = AgentSearchPathResolver.Resolve(null, NullLogger.Instance);
+        var resolved = AgentSearchPathResolver.Resolve(
+            null, new UnsandboxedSkillFileReader(), NullLogger.Instance).Available;
 
         resolved.Should().BeEmpty();
     }
@@ -64,7 +68,9 @@ public sealed class AgentSearchPathResolverTests
         var missingPath = Path.Combine(Path.GetTempPath(), $"agents-resolver-missing-{Guid.NewGuid():N}");
 
         var resolved = AgentSearchPathResolver.Resolve(
-            new AgentsConfig { BasePath = missingPath }, NullLogger.Instance);
+            new AgentsConfig { BasePath = missingPath },
+            new UnsandboxedSkillFileReader(),
+            NullLogger.Instance).Available;
 
         resolved.Should().BeEmpty();
     }
