@@ -132,9 +132,10 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
         var runs = EncodedRuns.FromMatches(content, matches);
         var removals = new Rule?[runs.Count];
         var anyKept = false;
+        var budget = EncodedRuns.JudgingBudget;
         for (var i = 0; i < runs.Count; i++)
         {
-            if (EncodedRuns.IsKept(content.AsSpan(runs[i].Index, runs[i].Length)))
+            if (EncodedRuns.IsKept(content.AsSpan(runs[i].Index, runs[i].Length), ref budget))
                 anyKept = true;
             else
                 removals[i] = EncodedBlockRule;
