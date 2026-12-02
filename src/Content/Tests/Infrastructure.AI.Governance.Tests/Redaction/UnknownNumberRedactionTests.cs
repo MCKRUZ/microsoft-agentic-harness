@@ -1,0 +1,215 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Domain.AI.Telemetry.Redaction;
+using Infrastructure.AI.Telemetry.Redaction;
+using Xunit;
+
+namespace Infrastructure.AI.Governance.Tests.Redaction;
+
+/// <summary>
+/// Numbers that no rule in <see cref="DefaultContentRedactionFilter"/> recognises (#973). They are removed as the phone
+/// rule before #973 removed them, except plain numbers in JSON, dates, times, version numbers and hexadecimal ids.
+/// Each case also runs on JSON, and on JSON stored as a string inside other JSON.
+/// </summary>
+public sealed class UnknownNumberRedactionTests
+{
+    /// <summary>The phone rule before #973. It matched almost any four or more digits.</summary>
+    private static readonly Regex OldPhoneRule =
+        new(@"\+?\d{1,3}[-.\s]?\(?\d{1,4}\)?[-.\s]?\d{1,4}[-.\s]?\d{1,9}", RegexOptions.CultureInvariant);
+
+    /// <summary>Writes a quote inside a string as a backslash and a quote, not as a hex code.</summary>
+    private static readonly JsonSerializerOptions Relaxed = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    private static readonly JsonSerializerOptions[] Encoders = [JsonSerializerOptions.Default, Relaxed];
+
+    /// <summary>Shared, as in the app, because a new filter compiles every rule on its first use.</summary>
+    private static readonly DefaultContentRedactionFilter _filter = new();
+
+    /// <summary>
+    /// Every part of a number the old phone rule matched, with four or more digits, is removed. These have none of the
+    /// exceptions.
+    /// </summary>
+    [Theory]
+    [InlineData("a 123 456 782 b")]
+    [InlineData("a 130 692 544 b")]
+    [InlineData("a 12.345.678-Z b")]
+    [InlineData("a 19811218-9876 b")]
+    [InlineData("a 19811218+9876 b")]
+    [InlineData("ip-172-31-45-67.ec2.internal")]
+    [InlineData("ec2-203-0-113-42.compute")]
+    [InlineData("a %2B44%2020%207946%200958 b")]
+    [InlineData("a (0221) 4567 b")]
+    [InlineData("a 02214567 b")]
+    [InlineData("a 08-123456 b")]
+    [InlineData("a 44 20\n7946 0958 b")]
+    [InlineData("a 612\t34\t56\t78 b")]
+    [InlineData("a 41111111\n11111111 b")]
+    [InlineData("call 555-0132")]
+    [InlineData("a 1701234567 b")]
+    [InlineData("a 1.4155550132 b")]
+    [InlineData("a 0123_4567 b")]
+    [InlineData("order 12345")]
+    [InlineData("John,Smith,12345678,")]
+    [InlineData("a 1234.56.789 b")]
+    [InlineData("a 415.555.0132 b")]
+    [InlineData("a 1.12.4155550132 b")]
+    [InlineData("""{"id":"1234"}""")]
+    public void Redact_NumberTheOldPhoneRuleMatched_IsRemoved(string text)
+    {
+        var runs = OldPhoneRule.Matches(text).Select(match => match.Value).ToArray();
+        Assert.NotEmpty(runs);
+
+        foreach (var form in Forms(text))
+        {
+            var result = ReadBack(Filter(form));
+            foreach (var piece in runs.SelectMany(FourDigitPieces))
+                Assert.DoesNotContain(piece, result);
+        }
+    }
+
+    /// <summary>In ordinary text, only a list in JSON keeps its numbers.</summary>
+    [Theory]
+    [InlineData("codes 1234, 5678, 9012", "1234")]
+    [InlineData("codes 1234, 5678, 9012", "5678")]
+    public void Redact_NumbersInOrdinaryText_AreRemoved(string text, string hidden) => AssertRemoved(text, hidden);
+
+    [Theory]
+    [InlineData("""{"id":1234}""")]
+    [InlineData("""{"id" : -12345678.5e3 , "next":1084}""")]
+    [InlineData("[1234,5678]")]
+    [InlineData("[ 1234 , 5678 , 9012 ]")]
+    [InlineData("[[1234,5678],[9012,3456]]")]
+    [InlineData("""{"rows":[1084,2048,4096,8192,16384,32768]}""")]
+    [InlineData("2026-11-30")]
+    [InlineData("30.11.2026")]
+    [InlineData("11/30/2026")]
+    [InlineData("20261130")]
+    [InlineData("2026-11-30T12:30:45.123Z")]
+    [InlineData("2026-10-27T11:12:29Z")]
+    [InlineData("api-version=2024-10-21")]
+    [InlineData("1.2.3.4567")]
+    [InlineData("build 10.0.26200")]
+    [InlineData("version 10.2.3")]
+    [InlineData("v2.1.1024")]
+    [InlineData("trace 4bf92f3577b34da6a3ce929d0e0e4736")]
+    [InlineData("span ab1234567890cdef")]
+    [InlineData("id 550e8400-e29b-41d4-a716-446655440000")]
+    [InlineData("12345678-1234-1234-1234-123456789012")]
+    [InlineData("1,234,567")]
+    public void Redact_PlainJsonNumberDateTimeVersionOrHexId_IsKept(string text) => AssertKept(text);
+
+    /// <summary>Indented JSON puts many spaces and a line break before each value in a list.</summary>
+    [Fact]
+    public void Redact_NumbersInIndentedJson_AreKept()
+    {
+        var value = new { a = new { b = new { c = new { d = new { e = new[] { 1234, 5678, 9012 }, f = 3456 } } } } };
+
+        AssertKept(JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    /// <summary>A lookbehind that reads back over long runs of spaces must not make the search slow.</summary>
+    [Fact]
+    public void Redact_LongSpacesInAList_FinishesWithoutATimeout()
+    {
+        var unit = "[" + new string(' ', 150) + "1," + new string(' ', 150);
+        var text = string.Concat(Enumerable.Repeat(unit, 300_000 / unit.Length));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        Filter(text);
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"took {clock.Elapsed}");
+    }
+
+    /// <summary>The IPv6 rule also matches a time with seconds, so these leave it out.</summary>
+    [Theory]
+    [InlineData("12:30:45.1234567")]
+    [InlineData("12:30:45,123")]
+    [InlineData("2026-11-30 12:30:45")]
+    public void Redact_TimeWithSeconds_IsKeptByTheNumberRules(string text) =>
+        AssertKept(text, [.. RedactionCategories.All.Except([RedactionCategory.IpAddress])]);
+
+    /// <summary>Other rules still look inside the exceptions, so a phone number or card there is removed.</summary>
+    [Theory]
+    [InlineData("""{"phone":4155550132}""", "4155550132")]
+    [InlineData("[4155550132,5678]", "4155550132")]
+    [InlineData("[1234,4111111111111111]", "4111111111111111")]
+    [InlineData("2026-11-30 +1 415 555 0132", "555 0132")]
+    [InlineData("12:30:45 415-555-0132", "555-0132")]
+    [InlineData("1.2.3 (020) 7946 0958", "7946")]
+    [InlineData("44.20.7946.0958", "7946")]
+    [InlineData("""{"date":"2026-11-30","ssn":"219-09-9999"}""", "9999")]
+    public void Redact_PersonalNumberBesideAnException_IsRemoved(string text, string hidden) =>
+        AssertRemoved(text, hidden);
+
+    /// <summary>A name in code can look like part of a compressed IPv6 address.</summary>
+    [Theory]
+    [InlineData("AWS::EC2::*")]
+    [InlineData("Foo::B2C::A1")]
+    [InlineData("Ns::DB2::(x)")]
+    public void Redact_ScopedNameInCode_IsKept(string text) => AssertKept(text);
+
+    [Theory]
+    [InlineData("addr 2001:db8::5", "db8::5")]
+    [InlineData("ip:2001:db8::5", "db8::5")]
+    [InlineData("fe80::1ff:fe23:4567:890a", "fe23")]
+    public void Redact_CompressedIpv6NextToText_IsRemoved(string text, string hidden) => AssertRemoved(text, hidden);
+
+    private string Filter(string text) => _filter.Redact(text, RedactionCategories.All);
+
+    /// <summary>Each shortest piece of <paramref name="run"/> that holds four digits.</summary>
+    private static IEnumerable<string> FourDigitPieces(string run)
+    {
+        for (var start = 0; start < run.Length; start++)
+        {
+            if (!char.IsDigit(run[start]))
+                continue;
+
+            var digits = 0;
+            for (var end = start; end < run.Length; end++)
+            {
+                if (char.IsDigit(run[end]) && ++digits == 4)
+                {
+                    yield return run[start..(end + 1)];
+                    break;
+                }
+            }
+        }
+    }
+
+    /// <summary>The text on its own, then in JSON and in JSON inside JSON, as each encoder writes it.</summary>
+    private static IEnumerable<string> Forms(string text) =>
+        Encoders.SelectMany(encoder =>
+        {
+            var json = JsonSerializer.Serialize(new { text }, encoder);
+            return new[] { json, JsonSerializer.Serialize(new { text = json }, encoder) };
+        }).Prepend(text);
+
+    /// <summary>What a form says once its JSON is read. This throws if redaction broke the JSON at any level.</summary>
+    private static string ReadBack(string form)
+    {
+        while (form.StartsWith("{\"text\":", StringComparison.Ordinal))
+        {
+            using var json = JsonDocument.Parse(form);
+            form = json.RootElement.GetProperty("text").GetString()!;
+        }
+
+        return form;
+    }
+
+    private void AssertRemoved(string text, string hidden)
+    {
+        Assert.Contains(hidden, text);
+        var left = Forms(text)
+            .Select(form => ReadBack(Filter(form)))
+            .Where(result => result.Contains(hidden, StringComparison.Ordinal));
+
+        Assert.Empty(left);
+    }
+
+    private void AssertKept(string text, params RedactionCategory[] categories)
+    {
+        foreach (var form in Forms(text))
+            Assert.Equal(form, _filter.Redact(form, categories.Length == 0 ? RedactionCategories.All : categories));
+    }
+}
