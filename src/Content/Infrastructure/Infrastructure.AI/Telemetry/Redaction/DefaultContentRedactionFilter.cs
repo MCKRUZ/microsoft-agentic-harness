@@ -41,7 +41,7 @@ namespace Infrastructure.AI.Telemetry.Redaction;
 /// <b>Numbers in no known format are still redacted.</b> The last number rule (<see cref="UnknownNumbers"/>) finds almost
 /// any four or more digits, as the phone rule did before #973, and labels them as a phone number. While every other
 /// number rule is on, it passes over plain numbers in JSON, dates, times, version numbers and hexadecimal ids, which those
-/// rules still search, and it replaces a plain number in JSON named like a secret with <c>null</c>.
+/// rules still search, and it replaces a plain number in JSON whose name ends in a word for a secret with <c>null</c>.
 /// </para>
 /// <para>
 /// The rule set is intentionally over-redactive: false positives (e.g. a random 9-digit string flagged as an SSN, an
@@ -428,7 +428,7 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
         /// <summary>Whether the rule searches the text with its JSON escapes read as characters.</summary>
         public bool ReadsJsonCodes { get; init; }
 
-        /// <summary>Whether the rule runs, given every category switched on. Every rule runs unless it says otherwise.</summary>
+        /// <summary>Whether the rule runs, given the categories switched on. Every rule runs unless it says otherwise.</summary>
         public Func<IReadOnlySet<RedactionCategory>, bool> AppliesWith { get; init; } = static _ => true;
     }
 }

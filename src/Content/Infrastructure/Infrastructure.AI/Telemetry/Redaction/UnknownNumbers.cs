@@ -6,8 +6,8 @@ namespace Infrastructure.AI.Telemetry.Redaction;
 /// <summary>
 /// Finds numbers that the rules for known formats do not (#973). It matches what the phone rule matched before #973,
 /// almost any four or more digits, but passes over plain numbers in JSON, dates, times and version numbers. The rule that
-/// uses it also leaves hexadecimal ids alone. A plain number in JSON named like a secret (a PIN, a code, a key) is matched
-/// in <see cref="NullGroup"/> instead, to be replaced with <c>null</c>.
+/// uses it also leaves hexadecimal ids alone. A plain number in JSON whose name ends in a word for a secret (a PIN, a code,
+/// a key) is matched in <see cref="NullGroup"/> instead, to be replaced with <c>null</c>.
 /// </summary>
 /// <remarks>
 /// The other number rules still search what this passes over, so a number in a format they recognise is still found
@@ -41,12 +41,19 @@ internal static class UnknownNumbers
         $@"(?=-?[0-9])(?:(?<=""{Space}:{Space})|(?<=\[{Space})|(?<=[\[,]{Space}{EarlierNumber}{Space},{Space}))" +
         $@"{JsonNumber}(?={Space}[,}}\]])";
 
-    /// <summary>Part of a name that marks its value as a secret, in any case.</summary>
-    private const string SecretName = "(?i:pin|otp|passcode|password|passwd|pwd|secret|token|key|cvv|cvc|code)";
+    /// <summary>A word for a secret, in any case.</summary>
+    private const string SecretWord = "(?i:pin|otp|passcode|password|passwd|pwd|secret|token|key|cvv|cvc|code)";
+
+    /// <summary>
+    /// The end of a name whose last word is <see cref="SecretWord"/>: the whole name, or the word after <c>-</c>, <c>_</c>,
+    /// <c>.</c>, a space or a change to a capital letter (<c>pin</c>, <c>access_token</c>, <c>apiKey</c>). In JSON stored
+    /// inside a string, backslashes come before the closing quote.
+    /// </summary>
+    private const string SecretName = $@"(?:[""_. -]|[a-z0-9](?=[A-Z])){SecretWord}\\*""";
 
     /// <summary>A plain number in JSON with four or more digits, after a name that marks it as a secret.</summary>
     private const string SecretJsonNumber =
-        $@"(?=(?:[-+.eE]*[0-9]){{4}})(?<=""[^""]{{0,40}}{SecretName}[^""]{{0,40}}""{Space}:{Space})" +
+        $@"(?=-?[0-9])(?=(?:[-+.eE]{{0,2}}[0-9]){{4}})(?<={SecretName}{Space}:{Space})" +
         $@"{JsonNumber}(?={Space}[,}}\]])";
 
     private const string Time = @"(?<![0-9])[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]{1,9})?)?(?![0-9])";

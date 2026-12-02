@@ -97,6 +97,9 @@ public sealed class UnknownNumberRedactionTests
     [InlineData("id 550e8400-e29b-41d4-a716-446655440000")]
     [InlineData("12345678-1234-1234-1234-123456789012")]
     [InlineData("1,234,567")]
+    [InlineData("""{"usage":{"input_tokens":1234,"max_tokens":4096}}""")]
+    [InlineData("""{"keyCount":1234,"shipping":5678,"token_cost":0.0012}""")]
+    [InlineData("""{"monkey":1234,"pinned":5678}""")]
     public void Redact_PlainJsonNumberDateTimeVersionOrHexId_IsKept(string text) => AssertKept(text);
 
     /// <summary>Indented JSON puts many spaces and a line break before each value in a list.</summary>
@@ -106,6 +109,21 @@ public sealed class UnknownNumberRedactionTests
         var value = new { a = new { b = new { c = new { d = new { e = new[] { 1234, 5678, 9012 }, f = 3456 } } } } };
 
         AssertKept(JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    /// <summary>A number could start at every character of a long run of signs; the search must stay fast.</summary>
+    [Theory]
+    [InlineData('-')]
+    [InlineData('+')]
+    [InlineData('.')]
+    public void Redact_LongRunOfSigns_FinishesWithoutATimeout(char sign)
+    {
+        var text = """{"pin":""" + new string(sign, 300_000) + "}";
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        Filter(text);
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"took {clock.Elapsed}");
     }
 
     /// <summary>A lookbehind that reads back over long runs of spaces must not make the search slow.</summary>
@@ -135,7 +153,7 @@ public sealed class UnknownNumberRedactionTests
         AssertRemoved(text, hidden);
 
     /// <summary>
-    /// A number in JSON whose name is that of a secret becomes <c>null</c>, so the JSON stays valid at every level.
+    /// A number in JSON whose name ends in a word for a secret becomes <c>null</c>, so the JSON around it stays valid.
     /// </summary>
     [Theory]
     [InlineData("""{"pin":4821}""", """{"pin":null}""")]
@@ -144,6 +162,12 @@ public sealed class UnknownNumberRedactionTests
     [InlineData("""{"card":{"cvv":4821},"n":2}""", """{"card":{"cvv":null},"n":2}""")]
     [InlineData("""{"apiKey":12345678}""", """{"apiKey":null}""")]
     [InlineData("""{"pin":-4821.5}""", """{"pin":null}""")]
+    [InlineData("""{"password":12345678}""", """{"password":null}""")]
+    [InlineData("""{"access_token":87654321}""", """{"access_token":null}""")]
+    [InlineData("""{"client-secret":12345678}""", """{"client-secret":null}""")]
+    [InlineData("""{"cardPin":4821,"API_KEY":56781234}""", """{"cardPin":null,"API_KEY":null}""")]
+    [InlineData("""{"pin":219099999}""", """{"pin":null}""")]
+    [InlineData("""{"payment.instrument.card.verification.value.cvv": 4821}""", """{"payment.instrument.card.verification.value.cvv": null}""")]
     public void Redact_SecretNumberInJson_BecomesNull(string text, string expected)
     {
         foreach (var form in Forms(text))
@@ -154,27 +178,33 @@ public sealed class UnknownNumberRedactionTests
     /// With any other number rule switched off, every number the phone rule before #973 matched is removed, as it was.
     /// </summary>
     [Theory]
-    [InlineData(RedactionCategory.Ssn)]
-    [InlineData(RedactionCategory.CreditCard)]
-    [InlineData(RedactionCategory.IpAddress)]
-    [InlineData(RedactionCategory.Iban)]
-    [InlineData(RedactionCategory.EuNationalId)]
-    public void Redact_WithANumberRuleOff_NumberTheOldPhoneRuleMatched_IsRemoved(RedactionCategory off)
+    [MemberData(nameof(NumbersWithARuleOff))]
+    public void Redact_NumberWithARuleOff_IsRemovedAsBefore(RedactionCategory off, string text)
     {
         RedactionCategory[] categories = [.. RedactionCategories.All.Except([off])];
-        string[] texts = ["""{"ssn":219099999}""", "ip 10.0.0.5", """{"id":1234}""", "2026-11-30", "v1.2.3456"];
+        var pieces = OldPhoneRule.Matches(text).SelectMany(match => FourDigitPieces(match.Value)).ToArray();
 
-        foreach (var text in texts)
-        {
-            var pieces = OldPhoneRule.Matches(text).SelectMany(match => FourDigitPieces(match.Value)).ToArray();
-            Assert.NotEmpty(pieces);
-            foreach (var form in Forms(text))
-            {
-                var result = ReadBack(_filter.Redact(form, categories));
-                foreach (var piece in pieces)
-                    Assert.DoesNotContain(piece, result);
-            }
-        }
+        var left = Forms(text)
+            .Select(form => ReadBack(_filter.Redact(form, categories)))
+            .SelectMany(result => pieces.Where(piece => result.Contains(piece, StringComparison.Ordinal)));
+
+        Assert.Empty(left);
+    }
+
+    /// <summary>Every other number category, each with numbers that some exception or rule would otherwise keep.</summary>
+    public static TheoryData<RedactionCategory, string> NumbersWithARuleOff()
+    {
+        RedactionCategory[] off =
+        [
+            RedactionCategory.Ssn, RedactionCategory.CreditCard, RedactionCategory.IpAddress, RedactionCategory.Iban,
+            RedactionCategory.EuNationalId,
+        ];
+        string[] texts = ["""{"ssn":219099999}""", "ip 10.0.0.5", """{"id":1234}""", "2026-11-30", "v1.2.3456"];
+        var data = new TheoryData<RedactionCategory, string>();
+        foreach (var category in off)
+            foreach (var text in texts)
+                data.Add(category, text);
+        return data;
     }
 
     /// <summary>A name in code can look like part of a compressed IPv6 address.</summary>
