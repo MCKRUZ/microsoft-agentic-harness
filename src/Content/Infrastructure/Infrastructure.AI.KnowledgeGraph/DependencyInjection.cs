@@ -2,6 +2,7 @@ using Application.AI.Common.Interfaces.Governance;
 using Application.AI.Common.Interfaces.KnowledgeGraph;
 using Application.AI.Common.Interfaces.Learnings;
 using Application.AI.Common.Interfaces.RAG;
+using Application.AI.Common.Interfaces.SkillEvidence;
 using Application.AI.Common.Interfaces.Skills;
 using Application.AI.Common.Interfaces.WorkMemory;
 using Application.AI.Common.Extensions;
@@ -342,6 +343,38 @@ public static partial class DependencyInjection
         {
             services.AddPersonalDataEraser<IWorkEpisodeStore>();
             services.AddPersonalDataExporter<IWorkEpisodeStore>();
+        }
+
+        // --- Skill-Evidence Store (keyed DI) ---
+
+        services.AddKeyedSingleton<ISkillEvidenceStore>("graph", (sp, _) =>
+            new SkillEvidence.GraphSkillEvidenceStore(
+                sp.GetRequiredService<IKnowledgeGraphStore>(),
+                sp.GetRequiredService<Application.AI.Common.Interfaces.IAmbientRequestScope>(),
+                sp.GetRequiredService<ILogger<SkillEvidence.GraphSkillEvidenceStore>>()));
+
+        services.AddKeyedSingleton<ISkillEvidenceStore>("in_memory", (sp, _) =>
+            new SkillEvidence.InMemorySkillEvidenceStore(
+                sp.GetRequiredService<Application.AI.Common.Interfaces.IAmbientRequestScope>()));
+
+        var skillEvidenceProvider = appConfig.AI.SkillEvidence.StoreProvider;
+        // Fail loud at startup on a misconfigured provider key, for the reason given for the work-episode store:
+        // capture is fire-and-forget, so a bad key would otherwise surface only in a swallowed catch on every turn.
+        if (appConfig.AI.SkillEvidence.Enabled && skillEvidenceProvider is not ("graph" or "in_memory"))
+        {
+            throw new InvalidOperationException(
+                $"AppConfig:AI:SkillEvidence:StoreProvider '{skillEvidenceProvider}' is not a registered " +
+                "skill-evidence store provider. Use 'graph' or 'in_memory'.");
+        }
+
+        services.AddSingleton<ISkillEvidenceStore>(sp =>
+            sp.GetRequiredKeyedService<ISkillEvidenceStore>(skillEvidenceProvider));
+        // As with the work-episode store: the in-memory store erases and exports the person's records itself, while
+        // the graph store's records are owner-stamped graph nodes the graph's own erasure and export reach.
+        if (skillEvidenceProvider == "in_memory")
+        {
+            services.AddPersonalDataEraser<ISkillEvidenceStore>();
+            services.AddPersonalDataExporter<ISkillEvidenceStore>();
         }
 
         // Overnight synthesizer (PR2) — distills episodes into reusable lessons via an economy-tier

@@ -194,6 +194,7 @@ public sealed class AppAiCommonSolutionReviewFixTests
         public int InputTokens => 0;
         public int OutputTokens => 0;
         public IReadOnlyList<string> SkillIds => [];
+        public Domain.AI.SkillEvidence.TurnSkillActivity SkillActivity => Domain.AI.SkillEvidence.TurnSkillActivity.Empty;
     }
 
     private sealed class SingleFactExtractor : IConversationFactExtractor

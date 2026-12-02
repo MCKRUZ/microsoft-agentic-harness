@@ -85,6 +85,10 @@ public class ConfigValidationStartupTests
             new Dictionary<string, string?> { ["AppConfig:AI:WorkMemory:StoreProvider"] = "not_a_provider" }
         },
         {
+            "SkillEvidenceConfig",
+            new Dictionary<string, string?> { ["AppConfig:AI:SkillEvidence:TaskGistMaxChars"] = "0" }
+        },
+        {
             "HarmonicMemoryConfig",
             new Dictionary<string, string?> { ["AppConfig:AI:HarmonicMemory:BatchAtSessionFlush"] = "true" }
         },

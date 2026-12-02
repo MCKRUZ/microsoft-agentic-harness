@@ -128,6 +128,10 @@ public record AgentTurnResult : IAgentTurnResult
 	/// </summary>
 	public IReadOnlyList<ToolCallRecord> ToolCalls { get; init; } = [];
 
+	/// <inheritdoc />
+	public Domain.AI.SkillEvidence.TurnSkillActivity SkillActivity { get; init; } =
+		Domain.AI.SkillEvidence.TurnSkillActivity.Empty;
+
 	public string? Error { get; init; }
 
 	/// <summary>

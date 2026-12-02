@@ -316,6 +316,8 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 			RecordTurnCompletionMetrics(
 				request.AgentName, request.TurnNumber, turnSw.Elapsed, usage.InputTokens, usage.OutputTokens, usage.CostUsd);
 
+			var governance = _admissionPipeline.GetTrace();
+
 			return new AgentTurnResult
 			{
 				Success = true,
@@ -323,8 +325,9 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 				UpdatedHistory = updatedHistory,
 				ToolsInvoked = toolsInvoked,
 				ToolCalls = toolCalls,
-				Governance = _admissionPipeline.GetTrace(),
-				SkillIds = skillIds
+				Governance = governance,
+				SkillIds = skillIds,
+				SkillActivity = TurnSkillActivityBuilder.BuildCompleted(toolExchanges, governance)
 			}.WithUsage(usage);
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

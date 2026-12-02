@@ -136,6 +136,13 @@ public static class ToolCallTranscriptExtractor
     }
 
     /// <summary>
+    /// The result text substituted for a call whose tool threw, so the raw exception text never reaches
+    /// the model. Named so <see cref="TurnSkillActivityBuilder"/> can recognise a thrown call from the
+    /// extracted exchange instead of repeating the literal.
+    /// </summary>
+    internal const string FailedCallResultText = "Error: tool call failed.";
+
+    /// <summary>
     /// Narrows a tool name or call id to the shape both are supposed to have, before either is ever
     /// persisted for replay (#513) — previously reaching the conversation store, and the model's own
     /// context on every later turn, with no character-class restriction at all, unlike the free-text
@@ -205,7 +212,7 @@ public static class ToolCallTranscriptExtractor
     private static string? ResultText(FunctionResultContent result, SanitizedIdentifier safeCallId)
     {
         if (result.Exception is not null)
-            return "Error: tool call failed.";
+            return FailedCallResultText;
 
         return result.Result switch
         {

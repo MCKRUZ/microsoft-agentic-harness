@@ -1,3 +1,5 @@
+using Domain.AI.SkillEvidence;
+
 namespace Application.AI.Common.Interfaces.MediatR;
 
 /// <summary>
@@ -24,4 +26,12 @@ public interface IAgentTurnResult
     /// the skill(s) responsible (#695). Empty when no skill could be attributed.
     /// </summary>
     IReadOnlyList<string> SkillIds { get; }
+
+    /// <summary>
+    /// Gets the turn's skill-relevant facts — skills loaded on demand, tool calls and how each ended, calls
+    /// governance denied, and how the turn ended — for skill-evidence capture. Holds no tool argument or
+    /// output. <see cref="TurnSkillActivity.Empty"/> when the turn observed none (for example, a
+    /// multi-agent turn).
+    /// </summary>
+    TurnSkillActivity SkillActivity { get; }
 }
