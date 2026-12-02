@@ -130,8 +130,9 @@ public class AppConfig
 /// </summary>
 /// <remarks>
 /// Token budgets are not configured here. The per-turn budget is
-/// <c>AppConfig:AI:AgentFramework:DefaultTokenBudget</c> and the whole-conversation budget is
-/// <c>AppConfig:AI:AgentFramework:ConversationTokenBudget</c> (see <c>AgentFrameworkConfig</c>).
+/// <see cref="AgentFrameworkConfig.DefaultTokenBudget"/> and the whole-conversation budget is
+/// <see cref="AgentFrameworkConfig.ConversationTokenBudget"/>, both bound under
+/// <c>AppConfig:AI:AgentFramework</c>.
 /// </remarks>
 public class AgentConfig
 {
