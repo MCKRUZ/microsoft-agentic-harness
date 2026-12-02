@@ -43,6 +43,12 @@ internal static class HexIds
         return (Lengths.Contains(run.Length) && IsHexWithLetters(run)) || IsInGuid(text, match.Index, matchEnd);
     }
 
+    /// <summary>
+    /// Returns the length of <paramref name="match"/>, found in <paramref name="text"/>, or 0 when it is inside an id
+    /// (<see cref="Contains"/>).
+    /// </summary>
+    internal static int GenuineLength(string text, Match match) => Contains(text, match) ? 0 : match.Length;
+
     private static bool IsAfterUrlEscape(string text, int position) =>
         position >= 3 && text[position - 3] == '%'
         && char.IsAsciiHexDigit(text[position - 2]) && char.IsAsciiHexDigit(text[position - 1]);
