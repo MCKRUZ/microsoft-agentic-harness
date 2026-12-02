@@ -28,7 +28,7 @@ internal static class HexIds
     private const int MaxReach = 128;
 
     /// <summary>Whether <paramref name="match"/> is inside a GUID, or a hexadecimal id with enough letters.</summary>
-    internal static bool Contains(string text, Match match)
+    private static bool Contains(string text, Match match)
     {
         var matchEnd = match.Index + match.Length;
         var start = match.Index;
@@ -42,6 +42,12 @@ internal static class HexIds
         var run = text.AsSpan(start, end - start);
         return (Lengths.Contains(run.Length) && IsHexWithLetters(run)) || IsInGuid(text, match.Index, matchEnd);
     }
+
+    /// <summary>
+    /// Returns the length of <paramref name="match"/>, found in <paramref name="text"/>, or 0 when it is inside an id
+    /// (<see cref="Contains"/>).
+    /// </summary>
+    internal static int GenuineLength(string text, Match match) => Contains(text, match) ? 0 : match.Length;
 
     private static bool IsAfterUrlEscape(string text, int position) =>
         position >= 3 && text[position - 3] == '%'

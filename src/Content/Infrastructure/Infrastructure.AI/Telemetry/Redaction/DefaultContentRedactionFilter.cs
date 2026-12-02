@@ -35,7 +35,8 @@ namespace Infrastructure.AI.Telemetry.Redaction;
 /// <para>
 /// <b>Number rules all read the same text.</b> Everything any of them finds is redacted, and matches that overlap are
 /// redacted together. One after another, the first to match could take part of a longer number and leave the rest too
-/// short for the next. The codice fiscale rule is mostly letters, so it runs on its own first.
+/// short for the next. The codice fiscale rule is mostly letters, so it runs on its own first. Every other number rule
+/// needs a digit, and the IPv6 rules a colon, so a text with neither skips them.
 /// </para>
 /// <para>
 /// <b>Numbers in no known format are still redacted.</b> The last number rule (<see cref="UnknownNumbers"/>) finds almost
@@ -56,14 +57,18 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
     /// <summary>What a number in the <see cref="UnknownNumbers.NullGroup"/> group becomes.</summary>
     private const string JsonNull = "null";
 
-    private readonly ImmutableArray<CompiledRule> _rules;
+    /// <summary>
+    /// The rules in the order they run. The number rules are one stage, at the place of the first; every other rule is a
+    /// stage of its own.
+    /// </summary>
+    private readonly ImmutableArray<ImmutableArray<CompiledRule>> _stages;
 
     /// <summary>
     /// Initializes the filter with the harness's built-in rule set.
     /// </summary>
     public DefaultContentRedactionFilter()
     {
-        _rules = BuildBuiltInRules();
+        _stages = [.. BuildBuiltInRules().GroupBy(rule => rule.ReadsJsonCodes ? null : rule).Select(stage => stage.ToImmutableArray())];
     }
 
     /// <inheritdoc />
@@ -75,19 +80,51 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
         }
 
         var enabled = new HashSet<RedactionCategory>(categories);
-        var stages = _rules
-            .Where(rule => enabled.Contains(rule.Category) && rule.AppliesWith(enabled))
-            .GroupBy(rule => rule.ReadsJsonCodes ? null : rule);
+        var searchedElsewhere = UnknownNumbers.IsSearchedElsewhere(enabled);
+        Func<CompiledRule, bool> runs = rule => enabled.Contains(rule.Category) && rule.RunsWhen(searchedElsewhere);
         var result = content;
-        foreach (var stage in stages)
+        foreach (var stage in _stages)
         {
-            var first = stage.First();
+            var rules = stage.Where(runs).ToArray();
+            if (rules.Length == 0)
+                continue;
+
+            var first = rules[0];
             result = first.GenuineLength is null
                 ? first.Pattern.Replace(result, first.Replacement)
-                : ApplyConfirmed(first.ReadsJsonCodes ? JsonCodeText.Read(result) : JsonCodeText.AsWritten(result), stage);
+                : ApplyStage(result, first.ReadsJsonCodes, rules);
         }
         return result;
     }
+
+    /// <summary>
+    /// Applies a stage of rules whose matches must be confirmed. The stage that reads JSON escapes holds the number rules,
+    /// so a text with no digit and no colon is returned as it is.
+    /// </summary>
+    private static string ApplyStage(string content, bool readsJsonCodes, IEnumerable<CompiledRule> rules)
+    {
+        if (!readsJsonCodes)
+            return ApplyConfirmed(JsonCodeText.AsWritten(content), rules);
+
+        var text = JsonCodeText.Read(content);
+        return MayHoldNumber(text.Text) ? ApplyConfirmed(text, rules) : content;
+    }
+
+    /// <summary>Whether <paramref name="text"/> has a digit, which every number rule needs, or a colon, which IPv6 needs.</summary>
+    private static bool MayHoldNumber(string text)
+    {
+        foreach (var character in text)
+        {
+            if (character == ':' || char.IsDigit(character))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>The patterns of the number rules, which <see cref="ApplyStage"/> skips for a text with no digit and no colon.</summary>
+    internal static IEnumerable<Regex> NumberRulePatterns =>
+        BuildBuiltInRules().Where(rule => rule.ReadsJsonCodes).Select(rule => rule.Pattern);
 
     private static ImmutableArray<CompiledRule> BuildBuiltInRules()
     {
@@ -194,7 +231,7 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
         b.Add(CompileNumber(RedactionCategory.Ssn,
             NoDigitBefore + $@"\d{{3}}(?:[-\s]?\d{{2}}[-\s]?|{GroupSeparator}\d{{2}}{GroupSeparator})\d{{4}}(?!\d)",
             "[REDACTED:Ssn]",
-            UnlessInHexId));
+            HexIds.GenuineLength));
 
         // Credit-card PAN — 13 or more digits with optional separators. Broad and intentionally noisy;
         // the trade-off is documented above. There is no maximum: with one, a number before the card
@@ -202,7 +239,7 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
         b.Add(CompileNumber(RedactionCategory.CreditCard,
             NoDigitBefore + @"\d(?:[ -]?\d){12,}(?!\d)",
             "[REDACTED:CreditCard]",
-            UnlessInHexId));
+            HexIds.GenuineLength));
 
         b.Add(CompileNumber(RedactionCategory.CreditCard,
             CardNumbers.Pattern,
@@ -237,9 +274,9 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
         b.Add(CompileNumber(RedactionCategory.Phone,
             UnknownNumbers.Pattern,
             "[REDACTED:Phone]",
-            UnlessInHexId) with { AppliesWith = UnknownNumbers.IsSearchedElsewhere });
+            HexIds.GenuineLength) with { WhenSearchedElsewhere = true });
         b.Add(CompileNumber(RedactionCategory.Phone, UnknownNumbers.AnyNumber, "[REDACTED:Phone]")
-            with { AppliesWith = enabled => !UnknownNumbers.IsSearchedElsewhere(enabled) });
+            with { WhenSearchedElsewhere = false });
 
         // Generic credential patterns.
         b.Add(Compile(RedactionCategory.Generic,
@@ -300,7 +337,10 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
             replacement,
             genuineLength);
 
-    /// <summary>A rule that reads JSON escapes as characters. Without a check, every match is redacted whole.</summary>
+    /// <summary>
+    /// A rule that reads JSON escapes as characters. Without a check, every match is redacted whole. Every match must
+    /// contain a digit or a colon: a text with neither skips these rules (<see cref="ApplyStage"/>).
+    /// </summary>
     private static CompiledRule CompileNumber(
         RedactionCategory category, string pattern, string replacement,
         Func<string, Match, int>? genuineLength = null)
@@ -312,8 +352,6 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
 
     private static Func<string, Match, int> CheckGroups(Func<string, bool> isGenuine) =>
         (_, match) => GroupedNumber.GenuineLength(match, isGenuine);
-
-    private static int UnlessInHexId(string text, Match match) => HexIds.Contains(text, match) ? 0 : match.Length;
 
     /// <summary>
     /// Replaces everything that any of the <paramref name="rules"/> find in the same text. Returns the same string when
@@ -428,7 +466,14 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
         /// <summary>Whether the rule searches the text with its JSON escapes read as characters.</summary>
         public bool ReadsJsonCodes { get; init; }
 
-        /// <summary>Whether the rule runs, given the categories switched on. Every rule runs unless it says otherwise.</summary>
-        public Func<IReadOnlySet<RedactionCategory>, bool> AppliesWith { get; init; } = static _ => true;
+        /// <summary>
+        /// <see langword="null"/> when the rule runs whichever categories are on. Otherwise it runs only when this equals
+        /// whether every rule that searches what <see cref="UnknownNumbers.Pattern"/> passes over is on
+        /// (<see cref="UnknownNumbers.IsSearchedElsewhere"/>).
+        /// </summary>
+        public bool? WhenSearchedElsewhere { get; init; }
+
+        /// <summary>Whether the rule runs, given whether every rule that searches what the backup rule passes over is on.</summary>
+        public bool RunsWhen(bool searchedElsewhere) => WhenSearchedElsewhere is not { } wanted || wanted == searchedElsewhere;
     }
 }

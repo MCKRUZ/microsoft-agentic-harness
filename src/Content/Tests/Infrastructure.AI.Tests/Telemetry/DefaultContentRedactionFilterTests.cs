@@ -277,4 +277,26 @@ public sealed class DefaultContentRedactionFilterTests
 
         result.Should().Be("api_key=[REDACTED:VendorApiKey]");
     }
+
+    /// <summary>
+    /// The number rules are skipped for a text with no digit and no colon, so none of them may match one. The text holds
+    /// every character that is neither, then long runs of each letter, then groups of letters joined by each common
+    /// separator: the shapes of an id made only of letters.
+    /// </summary>
+    [Fact]
+    public void NumberRules_TextWithoutDigitOrColon_MatchNothing()
+    {
+        var everyCharacter = new string(Enumerable.Range(0, char.MaxValue + 1)
+            .Select(code => (char)code)
+            .Where(character => !char.IsDigit(character) && character != ':')
+            .ToArray());
+        var letterRuns = string.Concat(Enumerable.Range('A', 26).Concat(Enumerable.Range('a', 26))
+            .Select(code => new string((char)code, 40) + " "));
+        var separatedGroups = string.Concat(" -./_,;+()\t\n".Select(separator =>
+            string.Join(separator, "ABCD", "abcd", "AbCdEf", "XYZW", "abcdef", "ABCDEF") + " "));
+        var text = everyCharacter + letterRuns + separatedGroups;
+
+        DefaultContentRedactionFilter.NumberRulePatterns.Should().NotBeEmpty()
+            .And.NotContain(pattern => pattern.IsMatch(text));
+    }
 }

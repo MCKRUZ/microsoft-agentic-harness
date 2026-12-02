@@ -55,9 +55,13 @@ internal static class GroupedNumber
     /// </summary>
     internal static List<(int Start, int End)> SplitAtJsonMarks(string text, Match match, int length)
     {
-        var parts = new List<(int Start, int End)>();
         var matchEnd = match.Index + length;
-        foreach (Capture group in match.Groups[Name].Captures)
+        var groups = match.Groups[Name].Captures;
+        if (groups.Count < 2)
+            return [(match.Index, matchEnd)];
+
+        var parts = new List<(int Start, int End)>();
+        foreach (Capture group in groups)
         {
             if (group.Index >= matchEnd)
                 break;

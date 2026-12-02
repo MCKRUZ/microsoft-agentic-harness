@@ -55,18 +55,8 @@ public sealed class UnknownNumberRedactionTests
     [InlineData("a 415.555.0132 b")]
     [InlineData("a 1.12.4155550132 b")]
     [InlineData("""{"id":"1234"}""")]
-    public void Redact_NumberTheOldPhoneRuleMatched_IsRemoved(string text)
-    {
-        var runs = OldPhoneRule.Matches(text).Select(match => match.Value).ToArray();
-        Assert.NotEmpty(runs);
-
-        foreach (var form in Forms(text))
-        {
-            var result = ReadBack(Filter(form));
-            foreach (var piece in runs.SelectMany(FourDigitPieces))
-                Assert.DoesNotContain(piece, result);
-        }
-    }
+    public void Redact_NumberTheOldPhoneRuleMatched_IsRemoved(string text) =>
+        AssertOldRuleMatchesRemoved(text, RedactionCategories.All);
 
     [Theory]
     [InlineData("codes 1234, 5678, 9012", "1234")]
@@ -127,6 +117,12 @@ public sealed class UnknownNumberRedactionTests
 
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"took {clock.Elapsed}");
     }
+
+    /// <summary>A number in the digits of another script, or an IPv6 address with no digits, is still searched.</summary>
+    [Theory]
+    [InlineData("call \u0664\u0661\u0665\u0665\u0665\u0665\u0660\u0661\u0663\u0662 now", "\u0664\u0661\u0665\u0665")]
+    [InlineData("addr dead:beef:cafe:babe:dead:beef:cafe:babe end", "dead:beef")]
+    public void Redact_NumberWithoutAsciiDigits_IsRemoved(string text, string hidden) => AssertRemoved(text, hidden);
 
     /// <summary>A lookbehind that reads back over long runs of spaces must not make the search slow.</summary>
     [Fact]
@@ -242,18 +238,8 @@ public sealed class UnknownNumberRedactionTests
     /// </summary>
     [Theory]
     [MemberData(nameof(NumbersWithARuleOff))]
-    public void Redact_NumberWithARuleOff_IsRemovedAsBefore(RedactionCategory off, string text)
-    {
-        RedactionCategory[] categories = [.. RedactionCategories.All.Except([off])];
-        var pieces = OldPhoneRule.Matches(text).SelectMany(match => FourDigitPieces(match.Value)).ToArray();
-        Assert.NotEmpty(pieces);
-
-        var left = Forms(text)
-            .Select(form => ReadBack(_filter.Redact(form, categories)))
-            .SelectMany(result => pieces.Where(piece => result.Contains(piece, StringComparison.Ordinal)));
-
-        Assert.Empty(left);
-    }
+    public void Redact_NumberWithARuleOff_IsRemovedAsBefore(RedactionCategory off, string text) =>
+        AssertOldRuleMatchesRemoved(text, [.. RedactionCategories.All.Except([off])]);
 
     /// <summary>Every other number category, each with numbers that an exception would otherwise keep.</summary>
     public static TheoryData<RedactionCategory, string> NumbersWithARuleOff()
@@ -332,6 +318,22 @@ public sealed class UnknownNumberRedactionTests
         var left = Forms(text)
             .Select(form => ReadBack(Filter(form)))
             .Where(result => result.Contains(hidden, StringComparison.Ordinal));
+
+        Assert.Empty(left);
+    }
+
+    /// <summary>
+    /// Every part of what the phone rule before #973 matches in <paramref name="text"/>, with four or more digits, is
+    /// removed in every form.
+    /// </summary>
+    private static void AssertOldRuleMatchesRemoved(string text, IReadOnlyList<RedactionCategory> categories)
+    {
+        var pieces = OldPhoneRule.Matches(text).SelectMany(match => FourDigitPieces(match.Value)).ToArray();
+        Assert.NotEmpty(pieces);
+
+        var left = Forms(text)
+            .Select(form => ReadBack(_filter.Redact(form, categories)))
+            .SelectMany(result => pieces.Where(piece => result.Contains(piece, StringComparison.Ordinal)));
 
         Assert.Empty(left);
     }

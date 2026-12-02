@@ -117,7 +117,7 @@ internal static class PhoneNumbers
 
     /// <summary>Returns the length of <paramref name="match"/> when it is a phone number, or 0.</summary>
     internal static int GenuineLength(string text, Match match) =>
-        NotAPhone.IsMatch(match.ValueSpan) || HexIds.Contains(text, match) ? 0 : match.Length;
+        NotAPhone.IsMatch(match.ValueSpan) ? 0 : HexIds.GenuineLength(text, match);
 
     private static string Shape(string pattern) => $@"{pattern}(?!\d)";
 

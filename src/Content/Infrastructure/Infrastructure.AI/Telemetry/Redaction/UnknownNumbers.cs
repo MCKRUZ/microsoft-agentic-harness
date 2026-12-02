@@ -34,12 +34,15 @@ internal static class UnknownNumbers
 
     private const string JsonNumber = @"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?";
 
+    /// <summary>A number that is a whole JSON value: a comma or a closing bracket comes after it.</summary>
+    private const string JsonValue = $@"{JsonNumber}(?={Space}[,}}\]])";
+
     /// <summary>The number before this one in a list, with limits like <see cref="Space"/>.</summary>
     private const string EarlierNumber = @"-?[0-9]{1,30}(?:\.[0-9]{1,30})?(?:[eE][+-]?[0-9]{1,5})?";
 
     private const string PlainJsonNumber =
         $@"(?=-?[0-9])(?:(?<=""{Space}:{Space})|(?<=\[{Space})|(?<=[\[,]{Space}{EarlierNumber}{Space},{Space}))" +
-        $@"{JsonNumber}(?={Space}[,}}\]])";
+        JsonValue;
 
     /// <summary>
     /// A word for a secret that ends almost no harmless word, in any case, so it marks a secret however the name is joined
@@ -78,7 +81,7 @@ internal static class UnknownNumbers
     /// <summary>A plain number in JSON with four or more digits, after a name that marks it as a secret.</summary>
     private const string SecretJsonNumber =
         $@"(?=-?[0-9])(?=(?:[-+.eE]{{0,2}}[0-9]){{4}})(?<={SecretName}{Space}:{Space})" +
-        $@"{JsonNumber}(?={Space}[,}}\]])";
+        JsonValue;
 
     private const string Time = @"(?<![0-9])[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]{1,9})?)?(?![0-9])";
 
@@ -106,5 +109,14 @@ internal static class UnknownNumbers
 
     /// <summary>Whether every rule that searches what <see cref="Pattern"/> passes over is switched on.</summary>
     /// <param name="enabled">The categories switched on.</param>
-    internal static bool IsSearchedElsewhere(IReadOnlySet<RedactionCategory> enabled) => SearchedBy.All(enabled.Contains);
+    internal static bool IsSearchedElsewhere(IReadOnlySet<RedactionCategory> enabled)
+    {
+        foreach (var category in SearchedBy)
+        {
+            if (!enabled.Contains(category))
+                return false;
+        }
+
+        return true;
+    }
 }
