@@ -222,7 +222,7 @@ var updated = skill with { Instructions = "new instructions" };</code></pre>
 
     public void DoThing()
     {
-        var budget = Cfg.Agent.DefaultTokenBudget;
+        var budget = Cfg.AI.AgentFramework.DefaultTokenBudget;
         // ... use it locally; don't cache cross-method
     }
 }</code></pre>

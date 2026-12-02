@@ -464,13 +464,11 @@ The harness uses a strongly-typed `AppConfig` hierarchy bound through the Option
 ```json
 {
   "AppConfig": {
-    "Agent": {
-      "DefaultTokenBudget": 128000
-    },
     "AI": {
       "AgentFramework": {
         "DefaultDeployment": "gpt-4o",
-        "ClientType": "AzureOpenAI"
+        "ClientType": "AzureOpenAI",
+        "DefaultTokenBudget": 200000
       },
       "Skills": {
         "BasePath": "skills"
@@ -575,8 +573,8 @@ The ConsoleUI launches an interactive [Spectre.Console](https://spectreconsole.n
 
 | Section | What it controls |
 |---------|-----------------|
-| `AppConfig.Agent` | Token budget (`DefaultTokenBudget`), request timeout (`DefaultRequestTimeoutSec`) |
-| `AppConfig.AI.AgentFramework` | Model deployment (`DefaultDeployment`), provider (`ClientType`: AzureOpenAI, OpenAI, AIFoundry) |
+| `AppConfig.Agent` | Request timeout (`DefaultRequestTimeoutSec`) |
+| `AppConfig.AI.AgentFramework` | Model deployment (`DefaultDeployment`), provider (`ClientType`: AzureOpenAI, OpenAI, AIFoundry), per-turn token budget (`DefaultTokenBudget`, default 200,000), conversation token budget (`ConversationTokenBudget`) |
 | `AppConfig.AI.Skills` | Skill discovery paths (`BasePath`, `AdditionalPaths`) |
 | `AppConfig.AI.AIFoundry` | Persistent agent endpoint (`ProjectEndpoint`) |
 | `AppConfig.AI.A2A` | Agent-to-Agent settings (`Enabled`, `AgentName`, `BaseUrl`, `DiscoveryEndpoints`) |

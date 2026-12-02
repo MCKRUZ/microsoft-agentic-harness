@@ -24,7 +24,7 @@ namespace Domain.Common.Config;
 /// AppConfig
 /// ├── Common         — General settings (thresholds, feature flags)
 /// ├── Logging        — Logging infrastructure settings (paths, levels)
-/// ├── Agent          — Agent execution settings (timeouts, token budgets)
+/// ├── Agent          — Agent execution settings (request timeout)
 /// ├── Http           — HTTP settings (CORS, authorization, maintenance)
 /// ├── Infrastructure — State management, content providers
 /// ├── Connectors     — External system connector integrations
