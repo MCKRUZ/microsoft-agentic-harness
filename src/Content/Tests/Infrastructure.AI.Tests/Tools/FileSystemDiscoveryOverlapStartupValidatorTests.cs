@@ -17,6 +17,9 @@ namespace Infrastructure.AI.Tests.Tools;
 /// </remarks>
 public sealed class FileSystemDiscoveryOverlapStartupValidatorTests : IDisposable
 {
+    // A volume rather than a drive or share. The fake disk never follows it.
+    private const string UnsupportedTarget = @"\\?\Volume{00000000-0000-0000-0000-000000000000}\x";
+
     private readonly string _root;
 
     public FileSystemDiscoveryOverlapStartupValidatorTests()
@@ -41,6 +44,18 @@ public sealed class FileSystemDiscoveryOverlapStartupValidatorTests : IDisposabl
     private static FileSystemDiscoveryOverlapStartupValidator NewSut(
         IReadOnlyList<string> allowedBasePaths, Func<IEnumerable<string>> discoveryRoots) =>
         new(allowedBasePaths, discoveryRoots, NullLogger<FileSystemDiscoveryOverlapStartupValidator>.Instance);
+
+    private static FileSystemDiscoveryOverlapStartupValidator NewSut(
+        IReadOnlyList<string> allowedBasePaths, Func<IEnumerable<string>> discoveryRoots, RecordingProbe probe) =>
+        new(allowedBasePaths, discoveryRoots, NullLogger<FileSystemDiscoveryOverlapStartupValidator>.Instance, probe);
+
+    private static RecordingProbe NewProbeWithLinkToAShare()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "The fake disk uses Windows paths.");
+        var probe = new RecordingProbe();
+        probe.Links[@"C:\sandbox\link"] = @"\\blocked\share";
+        return probe;
+    }
 
     [Fact]
     public async Task StartAsync_AllowedBasePathEqualsADiscoveryRoot_Throws()
@@ -158,7 +173,7 @@ public sealed class FileSystemDiscoveryOverlapStartupValidatorTests : IDisposabl
         // A path that cannot be fully resolved cannot be shown not to overlap, so it is a refusal. The chain is
         // built tail-first so each link points at one that already exists.
         var current = CreateDirectory("chain-real");
-        for (var i = 0; i <= Application.Common.Helpers.LinkResolver.MaxLinkHops; i++)
+        for (var i = 0; i <= SandboxPathResolver.MaxLinksFollowed; i++)
         {
             var link = Path.Combine(_root, $"hop-{i}");
             SandboxLinkFactory.CreateDirectoryLink(link, current);
@@ -174,13 +189,97 @@ public sealed class FileSystemDiscoveryOverlapStartupValidatorTests : IDisposabl
         ex.Which.Message.Should().Contain("could not be fully resolved");
     }
 
-    [SkippableFact]
-    public async Task StartAsync_ExtendedLengthSpellingOfTheSameDirectory_Throws()
+    [SkippableTheory]
+    [InlineData(@"\\?\")]
+    [InlineData(@"\??\")]
+    public async Task StartAsync_ExtendedLengthSpellingOfTheSameDirectory_Throws(string prefix)
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "Extended-length (\\\\?\\) paths exist only on Windows.");
         var agents = CreateDirectory("agents");
 
-        var sut = NewSut([@"\\?\" + agents], () => [agents]);
+        var sut = NewSut([prefix + agents], () => [agents]);
+
+        await sut.Invoking(s => s.StartAsync(CancellationToken.None)).Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [SkippableTheory]
+    [InlineData(@"C:\sandbox\link", @"C:\sandbox\agents")]
+    [InlineData(@"C:\sandbox\work", @"C:\sandbox\link")]
+    [InlineData(@"C:\sandbox\work", @"C:\sandbox\link\NAMEOF~1")]
+    public async Task StartAsync_LinkToAnUnlistedLocation_StartsWithoutAskingAboutIt(string allowed, string content)
+    {
+        var probe = NewProbeWithLinkToAShare();
+
+        await NewSut([allowed], () => [content], probe).StartAsync(CancellationToken.None);
+
+        (probe.Asked.Any(asked => asked.Contains("link")), probe.Asked.Any(asked => asked.Contains("blocked")))
+            .Should().Be((true, false), "the link is asked about, but never where it leads");
+    }
+
+    [SkippableFact]
+    public async Task StartAsync_LinkToAnUnlistedLocation_DoesNotHideAnotherOverlap()
+    {
+        var sut = NewSut(
+            [@"C:\sandbox\link", @"C:\sandbox\agents\work"],
+            () => [@"C:\sandbox\link", @"C:\sandbox\agents"],
+            NewProbeWithLinkToAShare());
+
+        await sut.Invoking(s => s.StartAsync(CancellationToken.None)).Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [SkippableFact]
+    public async Task StartAsync_OverlapOnlyVisibleThroughALocalLink_Throws()
+    {
+        var probe = NewProbeWithLinkToAShare();
+        probe.Links[@"C:\sandbox\link"] = @"C:\sandbox\target";
+        var sut = NewSut([@"C:\sandbox\link"], () => [@"C:\sandbox\target\agents"], probe);
+
+        await sut.Invoking(s => s.StartAsync(CancellationToken.None)).Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [SkippableTheory]
+    [InlineData(@"C:\sandbox\work", @"C:\sandbox\work\agents", true)]
+    [InlineData(@"C:\sandbox\agents\work", @"C:\sandbox\agents", true)]
+    [InlineData(@"C:\sandbox\work", @"C:\sandbox\agents", false)]
+    public async Task StartAsync_LocationsThatCannotBeInspected_AreComparedAsFarAsTheyAreKnown(
+        string allowed, string content, bool overlaps)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "The fake disk uses Windows paths.");
+        var probe = new RecordingProbe();
+        probe.Unreadable.Add(allowed);
+        probe.Unreadable.Add(content);
+
+        var failure = await Record.ExceptionAsync(
+            () => NewSut([allowed], () => [content], probe).StartAsync(CancellationToken.None));
+
+        (failure is InvalidOperationException, probe.Asked.Count > 0).Should().Be((overlaps, true));
+    }
+
+    [SkippableTheory]
+    [InlineData(@"C:\sandbox\work", @"C:\sandbox\work\link", true)]
+    [InlineData(@"C:\sandbox\work", @"C:\sandbox\work\link\agents", true)]
+    [InlineData(@"C:\sandbox\work", @"C:\sandbox\agents\link", false)]
+    public async Task StartAsync_ContentRootThroughAnUnsupportedLink_IsComparedAsFarAsItIsKnown(
+        string allowed, string content, bool overlaps)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "The fake disk uses Windows paths.");
+        var probe = new RecordingProbe();
+        probe.Links[content.Replace(@"link\agents", "link")] = UnsupportedTarget;
+
+        var failure = await Record.ExceptionAsync(
+            () => NewSut([allowed], () => [content], probe).StartAsync(CancellationToken.None));
+
+        (failure is InvalidOperationException).Should().Be(
+            overlaps, "the sandbox allows a root as far as it is known, so an overlap there matters too");
+    }
+
+    [SkippableFact]
+    public async Task StartAsync_AllowedPathThroughAnUnsupportedLink_RefusesEvenWithoutAnOverlap()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "The fake disk uses Windows paths.");
+        var probe = new RecordingProbe();
+        probe.Links[@"C:\sandbox\link"] = UnsupportedTarget;
+        var sut = NewSut([@"C:\sandbox\link"], () => [@"C:\elsewhere\agents"], probe);
 
         await sut.Invoking(s => s.StartAsync(CancellationToken.None)).Should().ThrowAsync<InvalidOperationException>();
     }

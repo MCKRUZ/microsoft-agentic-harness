@@ -59,7 +59,8 @@ public static partial class DependencyInjection
         // #418: lets CapabilityEnforcer (Application layer, no filesystem access of its own) resolve
         // symlinks/junctions the same way SandboxedPathGuard does, so a DeniedPaths/AllowedPaths
         // comparison cannot be defeated by a link the sandbox itself would follow.
-        services.AddSingleton<IPathCanonicalizer, FileSystemPathCanonicalizer>();
+        // It gets the same roots so it can refuse a network path outside them before contacting it.
+        services.AddSingleton<IPathCanonicalizer>(_ => new FileSystemPathCanonicalizer(allowedBasePaths));
 
         // Boot-time assertion that the governance-state directory does not sit inside an allowed
         // base path. That geometry is a misconfiguration worth refusing on, but note what it does
