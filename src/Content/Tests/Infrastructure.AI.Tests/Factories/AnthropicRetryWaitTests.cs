@@ -125,8 +125,9 @@ public sealed class AnthropicRetryWaitTests : IDisposable
     }
 
     /// <summary>
-    /// A server, or a proxy on the way, may join a repeated header into one line. That is not a wait the SDK can
-    /// read as a number, so the call may be tried again after a short wait, but must never wait long.
+    /// A server, or a proxy on the way, may join a repeated header into one line. No one reads that as a number,
+    /// so the call may be tried again after a short wait, but must never wait long. A joined seconds value can still
+    /// read as a date: "1, 7200" is 1 January 7200, which the limit must stop.
     /// </summary>
     [Theory]
     [InlineData(InMilliseconds, "1, 7200000")]
