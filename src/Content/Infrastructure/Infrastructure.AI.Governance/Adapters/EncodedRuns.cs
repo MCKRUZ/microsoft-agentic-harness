@@ -48,7 +48,7 @@ internal static class EncodedRuns
     /// </summary>
     /// <param name="content">The text the pattern was matched against.</param>
     /// <param name="matches">The rule pattern's matches, already enumerated.</param>
-    public static IReadOnlyList<Run> FromMatches(string content, MatchCollection matches)
+    internal static IReadOnlyList<Run> FromMatches(string content, MatchCollection matches)
     {
         var runs = new List<Run>(matches.Count);
         foreach (Match match in matches)
@@ -65,7 +65,7 @@ internal static class EncodedRuns
     /// <see langword="true"/> when <paramref name="run"/> reads like slash-separated words and does
     /// not decode to readable text.
     /// </summary>
-    public static bool IsKept(ReadOnlySpan<char> run) =>
+    internal static bool IsKept(ReadOnlySpan<char> run) =>
         IsPathShaped(run) && !ReadableDecodeCheck.DecodesToReadableText(run);
 
     private static bool IsPathShaped(ReadOnlySpan<char> run)

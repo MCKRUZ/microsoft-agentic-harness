@@ -39,7 +39,7 @@ internal static class SlashChoiceDecoder
     /// </summary>
     /// <param name="run">Base64-alphabet characters without <c>=</c> padding.</param>
     /// <param name="output">Receives the decoded bytes; must hold at least <c>run.Length</c> bytes.</param>
-    public static int Decode(ReadOnlySpan<char> run, byte[] output)
+    internal static int Decode(ReadOnlySpan<char> run, byte[] output)
     {
         var size = run.Length + 1;
         var slashesEnd = ArrayPool<int>.Shared.Rent(size);

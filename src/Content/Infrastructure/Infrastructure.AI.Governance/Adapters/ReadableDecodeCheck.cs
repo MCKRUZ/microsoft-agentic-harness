@@ -49,7 +49,7 @@ internal static class ReadableDecodeCheck
     /// <see langword="true"/> when any decoding of <paramref name="run"/> holds a readable window.
     /// </summary>
     /// <param name="run">A run of base64-alphabet characters, optionally ending in <c>=</c> padding.</param>
-    public static bool DecodesToReadableText(ReadOnlySpan<char> run)
+    internal static bool DecodesToReadableText(ReadOnlySpan<char> run)
     {
         var body = run.TrimEnd('=');
         if (body.IsEmpty)
@@ -212,9 +212,8 @@ internal static class ReadableDecodeCheck
 
     private static bool IsReadableWindow(int readable, int zeros, int window)
     {
-        if (zeros * 4 < window)
-            return readable * ReadableDenominator >= window * ReadableNumerator;
-        return readable * ReadableDenominator >= (window - zeros) * ReadableNumerator;
+        var judged = zeros * 4 < window ? window : window - zeros;
+        return readable * ReadableDenominator >= judged * ReadableNumerator;
     }
 
     /// <summary>
