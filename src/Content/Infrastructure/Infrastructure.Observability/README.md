@@ -28,7 +28,7 @@ Order 300: Infrastructure.Observability.ObservabilityTelemetryConfigurator  ← 
              ▼           │  CausalSpanAttributionProcessor │  Cross-span attribute bridging
              │           └──────────────────────────────┘
              ▼
-        [Exporters]  →  OTLP (Jaeger/Tempo) | Azure Monitor | Prometheus
+        [Exporters]  →  OTLP (OTel Collector → Tempo) | Azure Monitor | Prometheus
              │
              ▼
         [Collector]  →  tail_sampling processor decides keep/drop (see architecture guide)
@@ -96,7 +96,7 @@ The `ObservabilityTelemetryConfigurator` configures conditional export:
 
 | Target | Protocol | When Active |
 |--------|----------|-------------|
-| OTLP (Jaeger/Tempo) | gRPC | `Exporters.Otlp.Enabled = true` + endpoint configured |
+| OTLP (OTel Collector → Tempo) | gRPC | `Exporters.Otlp.Enabled = true` + endpoint configured |
 | Azure Monitor | Application Insights SDK | `Exporters.AzureMonitor.Enabled = true` + connection string |
 | Prometheus | HTTP scrape endpoint (`/metrics`) | Always (configured in Presentation.Common) |
 
