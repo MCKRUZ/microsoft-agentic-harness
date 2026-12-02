@@ -1,19 +1,30 @@
+using System.Collections.Immutable;
+using Domain.AI.Telemetry.Redaction;
+
 namespace Infrastructure.AI.Telemetry.Redaction;
 
 /// <summary>
 /// Finds numbers that the rules for known formats do not (#973). It matches what the phone rule matched before #973,
 /// almost any four or more digits, but passes over plain numbers in JSON, dates, times and version numbers. The rule that
-/// uses it also leaves hexadecimal ids alone.
+/// uses it also leaves hexadecimal ids alone. A plain number in JSON named like a secret (a PIN, a code, a key) is matched
+/// in <see cref="NullGroup"/> instead, to be replaced with <c>null</c>.
 /// </summary>
 /// <remarks>
-/// The other number rules still search what this passes over, so a phone number, card or id written there is still
-/// found. A plain number in JSON is a value after a name, the first value in a list, or a value after another plain
-/// number in a list. Nothing here reads the JSON, so text that looks like JSON counts too.
+/// The other number rules still search what this passes over, so a number in a format they recognise is still found
+/// there. That needs all of them switched on (<see cref="IsSearchedElsewhere"/>); otherwise <see cref="AnyNumber"/> is
+/// used on its own. A plain number in JSON is a value after a name, the first value in a list, or a value after another
+/// plain number in a list.
 /// </remarks>
 internal static class UnknownNumbers
 {
+    /// <summary>The group for text the rule passes over. A match in which it took part is not replaced.</summary>
+    internal const string PassOverGroup = "passover";
+
+    /// <summary>The group for a plain number in JSON that is replaced with <c>null</c>, so the JSON stays valid.</summary>
+    internal const string NullGroup = "jsonnull";
+
     /// <summary>The phone rule before #973.</summary>
-    private const string AnyNumber = @"\+?\d{1,3}[-.\s]?\(?\d{1,4}\)?[-.\s]?\d{1,4}[-.\s]?\d{1,9}";
+    internal const string AnyNumber = @"\+?\d{1,3}[-.\s]?\(?\d{1,4}\)?[-.\s]?\d{1,4}[-.\s]?\d{1,9}";
 
     /// <summary>
     /// Whitespace in JSON. Indented JSON can put many spaces before a value, so the limit allows deep nesting but still
@@ -30,6 +41,14 @@ internal static class UnknownNumbers
         $@"(?=-?[0-9])(?:(?<=""{Space}:{Space})|(?<=\[{Space})|(?<=[\[,]{Space}{EarlierNumber}{Space},{Space}))" +
         $@"{JsonNumber}(?={Space}[,}}\]])";
 
+    /// <summary>Part of a name that marks its value as a secret, in any case.</summary>
+    private const string SecretName = "(?i:pin|otp|passcode|password|passwd|pwd|secret|token|key|cvv|cvc|code)";
+
+    /// <summary>A plain number in JSON with four or more digits, after a name that marks it as a secret.</summary>
+    private const string SecretJsonNumber =
+        $@"(?=(?:[-+.eE]*[0-9]){{4}})(?<=""[^""]{{0,40}}{SecretName}[^""]{{0,40}}""{Space}:{Space})" +
+        $@"{JsonNumber}(?={Space}[,}}\]])";
+
     private const string Time = @"(?<![0-9])[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]{1,9})?)?(?![0-9])";
 
     /// <summary>Three to six parts. The first two are short, so a phone number written with dots is not one.</summary>
@@ -39,8 +58,22 @@ internal static class UnknownNumbers
     private static readonly string Date = $"{RuleBoundary.NoDigitBefore}{PhoneNumbers.Date}(?![0-9]|[-+][0-9])";
 
     /// <summary>
-    /// What to search for. A match in the <see cref="DefaultContentRedactionFilter.PassOverGroup"/> group is passed over.
+    /// The categories whose rules search what <see cref="Pattern"/> passes over. A new category of numbers belongs here.
+    /// </summary>
+    private static readonly ImmutableArray<RedactionCategory> SearchedBy =
+    [
+        RedactionCategory.Phone, RedactionCategory.Ssn, RedactionCategory.CreditCard, RedactionCategory.IpAddress,
+        RedactionCategory.Iban, RedactionCategory.EuNationalId,
+    ];
+
+    /// <summary>
+    /// What to search for when <see cref="IsSearchedElsewhere"/> holds. A match in the <see cref="PassOverGroup"/> group
+    /// is passed over, and one in the <see cref="NullGroup"/> group is replaced with <c>null</c>.
     /// </summary>
     internal static readonly string Pattern =
-        $"(?<{DefaultContentRedactionFilter.PassOverGroup}>{PlainJsonNumber}|{Date}|{Time}|{Version})|{AnyNumber}";
+        $"(?<{NullGroup}>{SecretJsonNumber})|(?<{PassOverGroup}>{PlainJsonNumber}|{Date}|{Time}|{Version})|{AnyNumber}";
+
+    /// <summary>Whether every rule that searches what <see cref="Pattern"/> passes over is switched on.</summary>
+    /// <param name="enabled">The categories switched on.</param>
+    internal static bool IsSearchedElsewhere(IReadOnlySet<RedactionCategory> enabled) => SearchedBy.All(enabled.Contains);
 }

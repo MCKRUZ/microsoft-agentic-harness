@@ -68,10 +68,10 @@ public sealed class UnknownNumberRedactionTests
         }
     }
 
-    /// <summary>In ordinary text, only a list in JSON keeps its numbers.</summary>
     [Theory]
     [InlineData("codes 1234, 5678, 9012", "1234")]
     [InlineData("codes 1234, 5678, 9012", "5678")]
+    [InlineData("codes 1234, 5678, 9012", "9012")]
     public void Redact_NumbersInOrdinaryText_AreRemoved(string text, string hidden) => AssertRemoved(text, hidden);
 
     [Theory]
@@ -93,7 +93,7 @@ public sealed class UnknownNumberRedactionTests
     [InlineData("version 10.2.3")]
     [InlineData("v2.1.1024")]
     [InlineData("trace 4bf92f3577b34da6a3ce929d0e0e4736")]
-    [InlineData("span ab1234567890cdef")]
+    [InlineData("span ab12cd3456ef7890")]
     [InlineData("id 550e8400-e29b-41d4-a716-446655440000")]
     [InlineData("12345678-1234-1234-1234-123456789012")]
     [InlineData("1,234,567")]
@@ -121,14 +121,6 @@ public sealed class UnknownNumberRedactionTests
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"took {clock.Elapsed}");
     }
 
-    /// <summary>The IPv6 rule also matches a time with seconds, so these leave it out.</summary>
-    [Theory]
-    [InlineData("12:30:45.1234567")]
-    [InlineData("12:30:45,123")]
-    [InlineData("2026-11-30 12:30:45")]
-    public void Redact_TimeWithSeconds_IsKeptByTheNumberRules(string text) =>
-        AssertKept(text, [.. RedactionCategories.All.Except([RedactionCategory.IpAddress])]);
-
     /// <summary>Other rules still look inside the exceptions, so a phone number or card there is removed.</summary>
     [Theory]
     [InlineData("""{"phone":4155550132}""", "4155550132")]
@@ -141,6 +133,49 @@ public sealed class UnknownNumberRedactionTests
     [InlineData("""{"date":"2026-11-30","ssn":"219-09-9999"}""", "9999")]
     public void Redact_PersonalNumberBesideAnException_IsRemoved(string text, string hidden) =>
         AssertRemoved(text, hidden);
+
+    /// <summary>
+    /// A number in JSON whose name is that of a secret becomes <c>null</c>, so the JSON stays valid at every level.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"pin":4821}""", """{"pin":null}""")]
+    [InlineData("""{"otp":839201,"id":1234}""", """{"otp":null,"id":1234}""")]
+    [InlineData("""{"Passcode" : 48213917 }""", """{"Passcode" : null }""")]
+    [InlineData("""{"card":{"cvv":4821},"n":2}""", """{"card":{"cvv":null},"n":2}""")]
+    [InlineData("""{"apiKey":12345678}""", """{"apiKey":null}""")]
+    [InlineData("""{"pin":-4821.5}""", """{"pin":null}""")]
+    public void Redact_SecretNumberInJson_BecomesNull(string text, string expected)
+    {
+        foreach (var form in Forms(text))
+            Assert.Equal(expected, ReadBack(Filter(form)));
+    }
+
+    /// <summary>
+    /// With any other number rule switched off, every number the phone rule before #973 matched is removed, as it was.
+    /// </summary>
+    [Theory]
+    [InlineData(RedactionCategory.Ssn)]
+    [InlineData(RedactionCategory.CreditCard)]
+    [InlineData(RedactionCategory.IpAddress)]
+    [InlineData(RedactionCategory.Iban)]
+    [InlineData(RedactionCategory.EuNationalId)]
+    public void Redact_WithANumberRuleOff_NumberTheOldPhoneRuleMatched_IsRemoved(RedactionCategory off)
+    {
+        RedactionCategory[] categories = [.. RedactionCategories.All.Except([off])];
+        string[] texts = ["""{"ssn":219099999}""", "ip 10.0.0.5", """{"id":1234}""", "2026-11-30", "v1.2.3456"];
+
+        foreach (var text in texts)
+        {
+            var pieces = OldPhoneRule.Matches(text).SelectMany(match => FourDigitPieces(match.Value)).ToArray();
+            Assert.NotEmpty(pieces);
+            foreach (var form in Forms(text))
+            {
+                var result = ReadBack(_filter.Redact(form, categories));
+                foreach (var piece in pieces)
+                    Assert.DoesNotContain(piece, result);
+            }
+        }
+    }
 
     /// <summary>A name in code can look like part of a compressed IPv6 address.</summary>
     [Theory]

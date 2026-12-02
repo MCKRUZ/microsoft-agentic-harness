@@ -39,26 +39,22 @@ namespace Infrastructure.AI.Telemetry.Redaction;
 /// </para>
 /// <para>
 /// <b>Numbers in no known format are still redacted.</b> The last number rule (<see cref="UnknownNumbers"/>) finds almost
-/// any four or more digits, as the phone rule did before #973, and labels them as a phone number. It passes over plain
-/// numbers in JSON, dates, times, version numbers and hexadecimal ids, which the other rules still search.
+/// any four or more digits, as the phone rule did before #973, and labels them as a phone number. While every other
+/// number rule is on, it passes over plain numbers in JSON, dates, times, version numbers and hexadecimal ids, which those
+/// rules still search, and it replaces a plain number in JSON named like a secret with <c>null</c>.
 /// </para>
 /// <para>
-/// The rule set is intentionally over-redactive: false positives (e.g. a
-/// random 9-digit string flagged as an SSN, an internal-only IP getting
-/// masked) are acceptable; false negatives that leak PII into a span are
-/// not.
+/// The rule set is intentionally over-redactive: false positives (e.g. a random 9-digit string flagged as an SSN, an
+/// internal-only IP getting masked) are acceptable. No set of patterns finds everything, so it is not a guarantee.
 /// </para>
 /// </remarks>
 public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
 {
-    /// <summary>
-    /// The name of a group that a rule's pattern can use for text the rule passes over. A match in which the group took
-    /// part is not replaced, and the rule searches again after it.
-    /// </summary>
-    internal const string PassOverGroup = "passover";
-
     /// <summary>How many digits a part of a match needs, when marks that can separate JSON values split the match.</summary>
     private const int MinPartDigits = 4;
+
+    /// <summary>What a number in the <see cref="UnknownNumbers.NullGroup"/> group becomes.</summary>
+    private const string JsonNull = "null";
 
     private readonly ImmutableArray<CompiledRule> _rules;
 
@@ -80,7 +76,7 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
 
         var enabled = new HashSet<RedactionCategory>(categories);
         var stages = _rules
-            .Where(rule => enabled.Contains(rule.Category))
+            .Where(rule => enabled.Contains(rule.Category) && rule.AppliesWith(enabled))
             .GroupBy(rule => rule.ReadsJsonCodes ? null : rule);
         var result = content;
         foreach (var stage in stages)
@@ -236,11 +232,14 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
             "[REDACTED:IpAddress]",
             Ipv6Addresses.CompressedLength));
 
-        // Any other number. Last, so a number another rule also matches is labelled by that rule.
+        // Any other number. Last, so a number another rule also matches is labelled by that rule. It passes over ordinary
+        // numbers only while the rules that still search them are on.
         b.Add(CompileNumber(RedactionCategory.Phone,
             UnknownNumbers.Pattern,
             "[REDACTED:Phone]",
-            UnlessInHexId));
+            UnlessInHexId) with { AppliesWith = UnknownNumbers.IsSearchedElsewhere });
+        b.Add(CompileNumber(RedactionCategory.Phone, UnknownNumbers.AnyNumber, "[REDACTED:Phone]")
+            with { AppliesWith = enabled => !UnknownNumbers.IsSearchedElsewhere(enabled) });
 
         // Generic credential patterns.
         b.Add(Compile(RedactionCategory.Generic,
@@ -318,8 +317,7 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
 
     /// <summary>
     /// Replaces everything that any of the <paramref name="rules"/> find in the same text. Returns the same string when
-    /// they find nothing. Matches that overlap are replaced together, with the replacement of the longer one, or of the
-    /// first rule when they are the same length.
+    /// they find nothing. Matches that overlap are replaced together (<see cref="ReplacementOf"/>).
     /// </summary>
     private static string ApplyConfirmed(JsonCodeText text, IEnumerable<CompiledRule> rules)
     {
@@ -333,10 +331,7 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
             }
 
             var last = merged[^1];
-            merged[^1] = new Found(
-                last.Start,
-                Math.Max(last.End, found.End),
-                found.End - found.Start > last.End - last.Start ? found.Replacement : last.Replacement);
+            merged[^1] = new Found(last.Start, Math.Max(last.End, found.End), ReplacementOf(last, found));
         }
 
         if (merged.Count == 0)
@@ -359,7 +354,8 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
     /// one that does is kept up to the end of its genuine part, and the search resumes right after it. One pass would
     /// miss an identifier whose start a look-alike token swallowed ("REF AB12 DE89 …") and the second of two in a row,
     /// since a match can end partway through the next one. Each search sees the real text around it, so the checks on
-    /// what comes before and after a value stay true. A match in the <see cref="PassOverGroup"/> group is skipped whole.
+    /// what comes before and after a value stay true. A match in the <see cref="UnknownNumbers.PassOverGroup"/> group is
+    /// skipped whole, and one in the <see cref="UnknownNumbers.NullGroup"/> group becomes <see cref="JsonNull"/>.
     /// </summary>
     /// <remarks>
     /// A match with marks that can separate JSON values is replaced in parts, and the search resumes after the first.
@@ -370,9 +366,16 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
         var position = 0;
         while (rule.Pattern.Match(text, position) is { Success: true } match)
         {
-            if (match.Groups[PassOverGroup].Success)
+            if (match.Groups[UnknownNumbers.PassOverGroup].Success)
             {
                 position = match.Index + Math.Max(match.Length, 1);
+                continue;
+            }
+
+            if (match.Groups[UnknownNumbers.NullGroup].Success)
+            {
+                yield return new Found(match.Index, match.Index + match.Length, JsonNull);
+                position = match.Index + match.Length;
                 continue;
             }
 
@@ -394,6 +397,19 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
         }
     }
 
+    /// <summary>
+    /// The replacement for two overlapping matches: that of the longer one, or of the first when they are the same length,
+    /// unless the second keeps JSON valid.
+    /// </summary>
+    private static string ReplacementOf(Found first, Found second)
+    {
+        var (firstLength, secondLength) = (first.End - first.Start, second.End - second.Start);
+        if (firstLength != secondLength)
+            return secondLength > firstLength ? second.Replacement : first.Replacement;
+
+        return second.Replacement == JsonNull ? JsonNull : first.Replacement;
+    }
+
     /// <summary>Part of a text to replace, from <paramref name="Start"/> up to <paramref name="End"/>.</summary>
     private readonly record struct Found(int Start, int End, string Replacement);
 
@@ -402,7 +418,8 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
     /// <param name="Replacement">What a redacted value becomes.</param>
     /// <param name="GenuineLength">
     /// For a rule whose matches must be confirmed: how many leading characters of a match, found in the given text,
-    /// are genuine, or 0 for none. A match in the <see cref="PassOverGroup"/> group is never checked.
+    /// are genuine, or 0 for none. A match in the <see cref="UnknownNumbers.PassOverGroup"/> or
+    /// <see cref="UnknownNumbers.NullGroup"/> group is never checked.
     /// <see langword="null"/> when every match is redacted whole.
     /// </param>
     private sealed record CompiledRule(
@@ -410,5 +427,8 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
     {
         /// <summary>Whether the rule searches the text with its JSON escapes read as characters.</summary>
         public bool ReadsJsonCodes { get; init; }
+
+        /// <summary>Whether the rule runs, given every category switched on. Every rule runs unless it says otherwise.</summary>
+        public Func<IReadOnlySet<RedactionCategory>, bool> AppliesWith { get; init; } = static _ => true;
     }
 }

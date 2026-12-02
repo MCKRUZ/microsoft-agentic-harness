@@ -318,7 +318,7 @@ it is attached. The eleven `RedactionCategory` values:
 | Category | Masks |
 |---|---|
 | `Email` | Email addresses (RFC 5322 simplified) |
-| `Phone` | Phone numbers, and any other four or more digits that are not a plain JSON number, date, time, version or hex id |
+| `Phone` | Phone numbers, and any other four or more digits that are not a plain JSON number, date, time, version or hex id. A plain JSON number named like a secret (a PIN, code or key) becomes `null` |
 | `Ssn` | US Social Security Numbers |
 | `CreditCard` | Credit-card PANs: 13 or more digits, Luhn-checked when the separators are unusual |
 | `IpAddress` | IPv4 / IPv6 addresses |
@@ -339,8 +339,8 @@ it is.
 
 **What no pattern catches.** Names and postal addresses have no reliable
 shape, and purely numeric national ids (a German tax id, a Dutch BSN, a Polish
-PESEL) look like any other number; the last are masked by the broad digit rules
-and labelled as phone numbers. A deployment that must redact names or addresses registers its own
+PESEL) look like any other number; the last are masked by the broad digit rules,
+under the label of the rule that finds them. A deployment that must redact names or addresses registers its own
 `IContentRedactionFilter` (a named-entity recogniser, Azure AI Language PII
 detection) before the harness's: the default is registered with
 `TryAddSingleton`, so the replacement is used on every redaction path.

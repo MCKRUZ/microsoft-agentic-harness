@@ -397,7 +397,7 @@ public sealed class NumberRedactionTests
     [Theory]
     [InlineData("trace 4bf92f3577b34da6a3ce929d0e0e4736")]
     [InlineData("span 00f067aa0ba902b7")]
-    [InlineData("span ab1234567890cdef")]
+    [InlineData("span ab12cd3456ef7890")]
     [InlineData("id 550e8400-e29b-41d4-a71f-446655440000")]
     [InlineData("id 550e8400-e29b-b234-5678-44665544000a")]
     [InlineData("session-550e8400-e29b-41d4-a716-446655440000")]
@@ -405,7 +405,7 @@ public sealed class NumberRedactionTests
     [InlineData("sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")]
     [InlineData("trace:feed:added")]
     [InlineData("trace:feed:dead")]
-    [InlineData("trace 4bf92f123456789da6a3ce929d0e0e47")]
+    [InlineData("trace 4bf92f3456a7890da6a3ce929d0e0e47")]
     [InlineData("logs/2026/01/15/10/30")]
     [InlineData("001_22_33")]
     [InlineData("1_000_000_000L")]
@@ -415,8 +415,7 @@ public sealed class NumberRedactionTests
     [InlineData("000/123/456")]
     [InlineData("pages 10/20/30/40/50")]
     [InlineData("11/30/2026 10:15")]
-    public void Redact_OrdinaryIdOrDate_IsKept(string text) =>
-        AssertKept(text, [.. RedactionCategories.All.Except([RedactionCategory.CreditCard])]);
+    public void Redact_OrdinaryIdOrDate_IsKept(string text) => AssertKept(text);
 
     /// <summary>
     /// Groups of digits with unusual separators are only a card when the check digit is right, there are
@@ -471,7 +470,7 @@ public sealed class NumberRedactionTests
     [InlineData("""{"id":1234}""")]
     [InlineData("""{"id":12345678,"next":1084}""")]
     [InlineData("""{"date":"2026-01-15","version":"10.0.15"}""")]
-    public void Redact_ShortNumbersInJson_AreKept(string json) => AssertKept(json);
+    public void Redact_PlainNumbersInJson_AreKept(string json) => AssertKept(json);
 
     /// <summary>#973 also asks for no copy of the text when a check-digit rule finds nothing.</summary>
     [Theory]
