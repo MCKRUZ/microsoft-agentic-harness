@@ -45,23 +45,32 @@ internal static class UnknownNumbers
     private const string SecretWord = "(?i:pin|otp|passcode|password|passwd|pwd|secret|token|key|cvv|cvc|code)";
 
     /// <summary>
+    /// A <see cref="SecretWord"/> that ends almost no harmless word, so it marks a secret however the name is joined
+    /// (<c>userpassword</c>, <c>csrftoken</c>). Only <c>pin</c>, <c>key</c> and <c>code</c> are left out: they end
+    /// <c>spin</c>, <c>monkey</c> and <c>zipcode</c>.
+    /// </summary>
+    private const string StrongWord = "(?i:otp|passcode|password|passwd|pwd|secret|token|cvv|cvc)";
+
+    /// <summary>
     /// A word that names a secret when joined to <see cref="SecretWord"/> with no mark or case change, in any case
-    /// (<c>apikey</c>, <c>otpcode</c>, <c>ACCESSTOKEN</c>). A list, because a joined name has no word boundary to find:
-    /// <c>zipcode</c>, <c>barcode</c> and <c>monkey</c> end the same way and are kept. <c>pin</c>, <c>otp</c> and
+    /// (<c>apikey</c>, <c>otpcode</c>, <c>PINCODE</c>). A list, because a joined name has no word boundary to find:
+    /// <c>zipcode</c>, <c>barcode</c> and <c>keycode</c> end the same way and are kept. <c>pin</c>, <c>otp</c> and
     /// <c>secret</c> are in both lists on purpose: as the first word they make <c>pincode</c> and <c>otpcode</c>.
+    /// <c>totp</c> comes before <c>otp</c> so the longer word is tried first.
     /// </summary>
     private const string JoinedPrefix =
-        "(?i:api|app|auth|access|otp|sms|mfa|totp|secret|private|client|session|refresh|security|verification|verify" +
+        "(?i:api|app|auth|access|totp|otp|sms|mfa|secret|private|client|session|refresh|security|verification|verify" +
         "|login|reset|pin|master|bearer|signing|encryption|recovery|backup|unlock|confirmation|card|atm|onetime|device)";
 
     /// <summary>
-    /// The end of a name whose last word is <see cref="SecretWord"/>, alone or joined to <see cref="JoinedPrefix"/>: the
-    /// whole name, or the word after a mark that is not a letter, after a small letter followed by a capital, or as the
-    /// capitalised word after a run of capitals (<c>pin</c>, <c>access_token</c>, <c>apiKey</c>, <c>SMSCode</c>,
-    /// <c>otpcode</c>, <c>userApikey</c>). In JSON stored inside a string, backslashes come before the closing quote.
+    /// The end of a name that marks a secret: a <see cref="StrongWord"/>, or a <see cref="SecretWord"/>, alone or joined
+    /// to <see cref="JoinedPrefix"/>, that is the whole name or starts after a mark that is not a letter, after a small
+    /// letter followed by a capital, or as the capitalised word after a run of capitals (<c>pin</c>,
+    /// <c>access_token</c>, <c>apiKey</c>, <c>SMSCode</c>, <c>authcode</c>). The prefix is tried last, so a name found
+    /// without it costs no extra search. In JSON stored inside a string, backslashes come before the closing quote.
     /// </summary>
     private const string SecretName =
-        $@"(?:[^A-Za-z]|[a-z](?=[A-Z])|[A-Z](?=[A-Z][a-z])){JoinedPrefix}?{SecretWord}\\*""";
+        $@"(?:(?:[^A-Za-z]|[a-z](?=[A-Z])|[A-Z](?=[A-Z][a-z])){JoinedPrefix}??{SecretWord}|{StrongWord})\\*""";
 
     /// <summary>A plain number in JSON with four or more digits, after a name that marks it as a secret.</summary>
     private const string SecretJsonNumber =

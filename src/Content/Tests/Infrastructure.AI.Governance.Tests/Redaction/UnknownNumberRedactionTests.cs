@@ -101,7 +101,7 @@ public sealed class UnknownNumberRedactionTests
     [InlineData("""{"keyCount":1234,"shipping":5678,"token_cost":0.0012}""")]
     [InlineData("""{"monkey":1234,"pinned":5678}""")]
     [InlineData("""{"barcode":12345678,"Turkey":1234}""")]
-    [InlineData("""{"zipcode":12345,"keycode":4821,"statuscode":5000,"hockey":1234}""")]
+    [InlineData("""{"zipcode":12345,"keycode":4821,"statuscode":5000,"hockey":1234,"spin":1234}""")]
     public void Redact_PlainJsonNumberDateTimeVersionOrHexId_IsKept(string text) => AssertKept(text);
 
     /// <summary>Indented JSON puts many spaces and a line break before each value in a list.</summary>
@@ -179,6 +179,8 @@ public sealed class UnknownNumberRedactionTests
     [InlineData("""{"authcode":123456,"pincode":4821}""", """{"authcode":null,"pincode":null}""")]
     [InlineData("""{"x.accesstoken":87654321,"userApikey":12345678}""", """{"x.accesstoken":null,"userApikey":null}""")]
     [InlineData("""{"refreshtoken":87654321,"ACCESSTOKEN":12345678}""", """{"refreshtoken":null,"ACCESSTOKEN":null}""")]
+    [InlineData("""{"userpassword":12345678,"csrftoken":87654321}""", """{"userpassword":null,"csrftoken":null}""")]
+    [InlineData("""{"adminsecret":12345678,"dbpwd":56781234}""", """{"adminsecret":null,"dbpwd":null}""")]
     public void Redact_SecretNumberInJson_BecomesNull(string text, string expected)
     {
         foreach (var form in Forms(text))
