@@ -19,8 +19,8 @@ namespace Infrastructure.AI.Governance.Adapters;
 /// </para>
 /// <para>
 /// A kept run is then judged as the same text written with spaces: each filter runs its phrase rules
-/// over a copy from <see cref="SlashesToSpaces"/>, which has the same length as the original so every
-/// position lines up.
+/// again over a copy of the text with every slash turned into a space. The copy has the same length
+/// as the original, so every position lines up.
 /// </para>
 /// </remarks>
 internal static class EncodedRuns
@@ -35,9 +35,9 @@ internal static class EncodedRuns
 
     /// <summary>
     /// Turns the rule's pattern matches into runs. A match that starts on the character after an
-    /// unescaped backslash starts inside a JSON escape (<c>\n</c>, <c>é</c>), so the run starts
-    /// after the escape instead: removing the run then leaves the escape, and the JSON, intact. A
-    /// match too short once the escape is excluded is not a run.
+    /// unescaped backslash starts inside a JSON escape (<c>\n</c>, or a four-digit
+    /// <c>\u</c> escape), so the run starts after the escape instead: removing the run then leaves the
+    /// escape, and the JSON, intact. A match too short once the escape is excluded is not a run.
     /// </summary>
     /// <param name="content">The text the pattern was matched against.</param>
     /// <param name="matches">The rule pattern's matches, already enumerated.</param>
@@ -60,18 +60,6 @@ internal static class EncodedRuns
     /// </summary>
     public static bool IsKept(ReadOnlySpan<char> run) =>
         IsPathShaped(run) && !ReadableDecodeCheck.DecodesToReadableText(run);
-
-    /// <summary>
-    /// A copy of <paramref name="content"/> with every slash inside <paramref name="runs"/> replaced
-    /// by a space. Every other character, and every position, is unchanged.
-    /// </summary>
-    public static string SlashesToSpaces(string content, IEnumerable<Run> runs)
-    {
-        var characters = content.ToCharArray();
-        foreach (var run in runs)
-            characters.AsSpan(run.Index, run.Length).Replace('/', ' ');
-        return new string(characters);
-    }
 
     private static bool IsPathShaped(ReadOnlySpan<char> run)
     {

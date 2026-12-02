@@ -76,11 +76,10 @@ internal sealed partial class McpSecurityScannerAdapter : IMcpSecurityScanner
         ScanForHiddenInstructions(text, threats);
         ScanRules(text, InstructionPoisoningRules, threats);
 
-        // Excluded for long-form content — a multi-thousand-token manifest instructions body routinely
-        // contains a legitimate 40+ character run (a hash, a UUID, an embedded credential placeholder)
-        // that this rule cannot distinguish from an encoded payload. The short-field callers (a tool
-        // description, or a manifest's name/description) keep the rule: those fields are prose-length,
-        // where the same run is genuinely rare and worth flagging.
+        // Long-form content skips this rule: a multi-thousand-token manifest instructions body routinely
+        // holds legitimate 40+ character runs (hashes, UUIDs, credential placeholders). The short-field
+        // callers (a tool description, or a manifest's name and description) keep it, since those
+        // fields are prose-length and a run there is rare and worth flagging.
         if (includeLengthSensitiveRules)
             ScanForEncodedRuns(text, ContentPhraseRules, threats);
 

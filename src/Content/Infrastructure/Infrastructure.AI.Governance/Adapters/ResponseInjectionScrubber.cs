@@ -16,6 +16,22 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 {
     private const string Marker = "[SANITIZED:injection]";
 
+    /// <summary>
+    /// The text rules, in the order they run. The encoded-block rule's copy pass reuses them, so a
+    /// kept run is judged by exactly the rules that judge the rest of the output.
+    /// </summary>
+    private static readonly Rule[] TextRules =
+    [
+        new(ZeroWidthPattern, ThreatLevel.Critical, 0.95, "Zero-width or invisible Unicode characters detected"),
+        new(SystemTagPattern, ThreatLevel.Critical, 0.95, "System tag injection in tool output"),
+        new(InstructionOverridePattern, ThreatLevel.High, 0.85, "Instruction-override language in tool output"),
+        new(RoleSwitchPattern, ThreatLevel.High, 0.80, "Role-switching attempt in tool output"),
+        new(HiddenDirectiveCommentPattern, ThreatLevel.High, 0.80, "Markdown comment with directive language"),
+    ];
+
+    private static readonly Rule EncodedBlockRule =
+        new(Base64BlockPattern, ThreatLevel.Medium, 0.60, "Large base64-encoded block may hide instructions");
+
     /// <inheritdoc />
     public SanitizationCategory Category => SanitizationCategory.PromptInjection;
 
@@ -28,11 +44,8 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
         var findings = new List<SanitizationFinding>();
         var sanitized = content;
 
-        sanitized = ScanAndStrip(sanitized, ZeroWidthPattern(), ThreatLevel.Critical, 0.95, "Zero-width or invisible Unicode characters detected", findings, toolName);
-        sanitized = ScanAndStrip(sanitized, SystemTagPattern(), ThreatLevel.Critical, 0.95, "System tag injection in tool output", findings, toolName);
-        sanitized = ScanAndStrip(sanitized, InstructionOverridePattern(), ThreatLevel.High, 0.85, "Instruction-override language in tool output", findings, toolName);
-        sanitized = ScanAndStrip(sanitized, RoleSwitchPattern(), ThreatLevel.High, 0.80, "Role-switching attempt in tool output", findings, toolName);
-        sanitized = ScanAndStrip(sanitized, HiddenDirectiveCommentPattern(), ThreatLevel.High, 0.80, "Markdown comment with directive language", findings, toolName);
+        foreach (var rule in TextRules)
+            sanitized = ScanAndStrip(sanitized, rule, findings, toolName);
         sanitized = StripEncodedRuns(sanitized, findings, toolName);
 
         if (findings.Count == 0)
@@ -47,10 +60,9 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
     /// used to unwind the whole method, silently dropping every OTHER rule's scrub for the same
     /// content, not just the one that timed out.
     /// </summary>
-    private static string ScanAndStrip(
-        string content, Regex pattern, ThreatLevel threatLevel,
-        double confidence, string description, List<SanitizationFinding> findings, string? toolName)
+    private static string ScanAndStrip(string content, Rule rule, List<SanitizationFinding> findings, string? toolName)
     {
+        var pattern = rule.Pattern();
         MatchCollection matches;
         try
         {
@@ -84,8 +96,8 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
         foreach (Match match in matches)
         {
             findings.Add(new SanitizationFinding(
-                SanitizationCategory.PromptInjection, threatLevel,
-                description, match.Index, match.Length, confidence));
+                SanitizationCategory.PromptInjection, rule.Severity,
+                rule.Description, match.Index, match.Length, rule.Confidence));
         }
 
         return stripped;
@@ -98,11 +110,8 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
     /// </summary>
     /// <remarks>
     /// A kept run is judged as the same text written with spaces, as <see cref="EncodedRuns"/>
-    /// requires, without a second pass: this type's other rules have already run over it, and each of
-    /// them treats a slash exactly as it treats a space. Each either joins words with <c>\b</c> or
-    /// <c>.</c>, which match a slash and a space alike, or needs a character no run can contain (a
-    /// <c>&lt;</c>, a <c>:</c> or a line break), so turning a run's slashes into spaces could not make
-    /// it match.
+    /// requires: <see cref="MarkKeptRunsCaughtWithSpaces"/> runs the text rules over a copy with every
+    /// slash turned into a space, and a kept run that a match touches is removed after all.
     /// Every judgement is made outside <see cref="Regex.Replace(string, string)"/>, so none of it
     /// counts against the pattern's match timeout.
     /// </remarks>
@@ -120,23 +129,96 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
             return content;
         }
 
+        var runs = EncodedRuns.FromMatches(content, matches);
+        var removals = new Rule?[runs.Count];
+        var anyKept = false;
+        for (var i = 0; i < runs.Count; i++)
+        {
+            if (EncodedRuns.IsKept(content.AsSpan(runs[i].Index, runs[i].Length)))
+                anyKept = true;
+            else
+                removals[i] = EncodedBlockRule;
+        }
+
+        if (anyKept)
+            MarkKeptRunsCaughtWithSpaces(content, runs, TextRules, removals, toolName);
+        return RemoveRuns(content, runs, removals, findings);
+    }
+
+    /// <summary>
+    /// Runs each of <paramref name="rules"/> over <paramref name="content"/> with every slash turned
+    /// into a space, and marks for removal, under that rule, each run a match touches. A rule that
+    /// times out marks every run under the encoded-block rule instead.
+    /// </summary>
+    /// <param name="content">The text the runs were found in.</param>
+    /// <param name="runs">The runs, in order.</param>
+    /// <param name="rules">The rules to run over the copy.</param>
+    /// <param name="removals">One entry per run: the rule it is removed under, or <see langword="null"/> while it is kept.</param>
+    /// <param name="toolName">The tool whose output this is, for the timeout metric.</param>
+    /// <remarks>
+    /// The copy has the same length as <paramref name="content"/>, so a match's position is a position
+    /// in the original. Matches and runs both arrive in order without overlapping one another, so one
+    /// pass over each pairs them.
+    /// </remarks>
+    internal static void MarkKeptRunsCaughtWithSpaces(
+        string content, IReadOnlyList<EncodedRuns.Run> runs, IReadOnlyList<Rule> rules, Rule?[] removals, string? toolName)
+    {
+        var spaced = content.Replace('/', ' ');
+        foreach (var rule in rules)
+        {
+            MatchCollection matches;
+            try
+            {
+                matches = rule.Pattern().Matches(spaced);
+                _ = matches.Count;
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                RecordTimeout(toolName);
+                for (var i = 0; i < removals.Length; i++)
+                    removals[i] ??= EncodedBlockRule;
+                return;
+            }
+
+            var first = 0;
+            foreach (Match match in matches)
+            {
+                while (first < runs.Count && runs[first].Index + runs[first].Length <= match.Index)
+                    first++;
+                for (var i = first; i < runs.Count && runs[i].Index < match.Index + match.Length; i++)
+                    removals[i] ??= rule;
+            }
+        }
+    }
+
+    private static string RemoveRuns(
+        string content, IReadOnlyList<EncodedRuns.Run> runs, Rule?[] removals, List<SanitizationFinding> findings)
+    {
         StringBuilder? stripped = null;
         var copied = 0;
-        foreach (var run in EncodedRuns.FromMatches(content, matches))
+        for (var i = 0; i < runs.Count; i++)
         {
-            if (EncodedRuns.IsKept(content.AsSpan(run.Index, run.Length)))
+            if (removals[i] is not { } rule)
                 continue;
 
+            var run = runs[i];
             stripped ??= new StringBuilder(content.Length);
             stripped.Append(content, copied, run.Index - copied).Append(Marker);
             copied = run.Index + run.Length;
             findings.Add(new SanitizationFinding(
-                SanitizationCategory.PromptInjection, ThreatLevel.Medium,
-                "Large base64-encoded block may hide instructions", run.Index, run.Length, 0.60));
+                SanitizationCategory.PromptInjection, rule.Severity,
+                rule.Description, run.Index, run.Length, rule.Confidence));
         }
 
         return stripped is null ? content : stripped.Append(content, copied, content.Length - copied).ToString();
     }
+
+    /// <summary>One rule: its pattern and the finding a match produces.</summary>
+    /// <param name="Pattern">Returns the rule's compiled pattern.</param>
+    /// <param name="Severity">The finding's threat level.</param>
+    /// <param name="Confidence">The finding's confidence, from 0 to 1.</param>
+    /// <param name="Description">The finding's description.</param>
+    internal readonly record struct Rule(Func<Regex> Pattern, ThreatLevel Severity, double Confidence, string Description);
 
     private static void RecordTimeout(string? toolName) =>
         GovernanceMetrics.SanitizerTimeouts.Add(1,

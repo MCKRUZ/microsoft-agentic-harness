@@ -10,9 +10,10 @@ namespace Infrastructure.AI.Governance.Adapters;
 /// <remarks>
 /// <para>
 /// Every alignment is tried (4 for base64, 8 for base32, 2 for hex), so characters added in front of
-/// a payload do not hide it. Base64 is decoded both with the run's slashes kept, since <c>/</c> is a
-/// base64 character, and with them dropped, since slashes may have been inserted to make the run
-/// look like a path. Base32 and hex are decoded per stretch of their own alphabet.
+/// a payload do not hide it. Base64 is decoded with the run's slashes kept, since <c>/</c> is a
+/// base64 character; with them dropped, since slashes may have been inserted to make the run look
+/// like a path; and along the most readable mix of the two, chosen by
+/// <see cref="SlashChoiceDecoder"/>. Base32 and hex are decoded per stretch of their own alphabet.
 /// </para>
 /// <para>
 /// The decoded bytes are judged by their most readable window, not their overall share: junk bytes
@@ -27,10 +28,10 @@ namespace Infrastructure.AI.Governance.Adapters;
 internal static class ReadableDecodeCheck
 {
     /// <summary>Bytes in the sliding window, after punctuation is skipped.</summary>
-    internal const int WindowBytes = 32;
+    private const int WindowBytes = 32;
 
     /// <summary>Fewest decoded bytes, after punctuation is skipped, that are judged at all.</summary>
-    internal const int MinimumDecodedBytes = 20;
+    private const int MinimumDecodedBytes = 20;
 
     // A window is readable when at least 4 of every 5 of its bytes are readable (80%).
     private const int ReadableNumerator = 4;
@@ -53,6 +54,7 @@ internal static class ReadableDecodeCheck
             var unslashed = withoutSlashes.AsSpan(0, RemoveSlashes(body, withoutSlashes));
             return Base64HasReadableWindow(body, decoded)
                 || Base64HasReadableWindow(unslashed, decoded)
+                || (body.Contains('/') && HasReadableWindow(decoded, SlashChoiceDecoder.Decode(body, decoded)))
                 || StretchesHaveReadableWindow(unslashed, decoded, IsBase32Char, 8, DecodeBase32)
                 || StretchesHaveReadableWindow(unslashed, decoded, char.IsAsciiHexDigit, 2, DecodeHex);
         }
@@ -143,7 +145,8 @@ internal static class ReadableDecodeCheck
         return count;
     }
 
-    private static int Base64Value(char c) => c switch
+    /// <summary>The 6-bit value of a base64-alphabet character.</summary>
+    internal static int Base64Value(char c) => c switch
     {
         >= 'A' and <= 'Z' => c - 'A',
         >= 'a' and <= 'z' => c - 'a' + 26,
@@ -227,7 +230,10 @@ internal static class ReadableDecodeCheck
         return sequence;
     }
 
-    private static bool IsReadableAscii(byte b) =>
+    /// <summary>
+    /// <see langword="true"/> for an ASCII letter, digit, space, newline or one of <c>.,;:!?()-</c>.
+    /// </summary>
+    internal static bool IsReadableAscii(byte b) =>
         char.IsAsciiLetterOrDigit((char)b) || b is (byte)' ' or (byte)'\n' or (byte)'.' or (byte)','
             or (byte)';' or (byte)':' or (byte)'!' or (byte)'?' or (byte)'(' or (byte)')' or (byte)'-';
 

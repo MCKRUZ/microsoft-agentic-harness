@@ -21,14 +21,14 @@ internal sealed partial class McpSecurityScannerAdapter
     /// as sent and does match after folding. Running it against the shadow would invent findings.
     /// </para>
     /// <para>
-    /// When every run is kept, <paramref name="phraseRules"/> run again over a copy with the kept runs'
-    /// slashes turned into spaces, raw and folded, exactly as they ran over the original. Words joined
-    /// by slashes are then flagged by the same rule that flags them joined by spaces. A rule that
-    /// already fired on the original is not reported twice.
+    /// When every run is kept, <paramref name="phraseRules"/> run again over a copy with every slash
+    /// turned into a space, raw and folded, exactly as they ran over the original. Words joined by
+    /// slashes, inside a run or running into one, are then flagged by the same rule that flags them
+    /// joined by spaces. A rule that already fired on the original is not reported twice.
     /// </para>
     /// <para>
-    /// Finding the runs fails open on a timeout, like every rule in this type. A timeout while judging
-    /// the copy flags the content instead: the run that pass was judging must not be kept unjudged.
+    /// A timeout while finding the runs is handled as every rule in this type handles one. A timeout
+    /// while judging the copy flags the content: a run that pass was judging is never kept unjudged.
     /// </para>
     /// </remarks>
     private static void ScanForEncodedRuns(
@@ -59,21 +59,20 @@ internal sealed partial class McpSecurityScannerAdapter
         }
 
         if (runs.Count > 0)
-            ScanSlashesAsSpaces(raw, runs, phraseRules, threats);
+            ScanSlashesAsSpaces(raw, phraseRules, threats);
     }
 
     /// <summary>
-    /// Runs <paramref name="phraseRules"/> over <paramref name="raw"/> with the slashes inside
-    /// <paramref name="runs"/> turned into spaces, raw and folded, and adds a finding for each rule
-    /// that matches and has not already fired. A rule that times out flags the content instead.
+    /// Runs <paramref name="phraseRules"/> over <paramref name="raw"/> with every slash turned into a
+    /// space, raw and folded, and adds a finding for each rule that matches and has not already fired.
+    /// A rule that times out flags the content instead.
     /// </summary>
     internal static void ScanSlashesAsSpaces(
         string raw,
-        IReadOnlyList<EncodedRuns.Run> runs,
         IReadOnlyList<(Func<Regex> Pattern, McpThreatType Type, ThreatLevel Severity, string Message, double Confidence)> phraseRules,
         List<McpToolThreat> threats)
     {
-        var spaced = EncodedRuns.SlashesToSpaces(raw, runs);
+        var spaced = raw.Replace('/', ' ');
         var folded = ScannerCanonicalizer.Canonicalize(spaced);
 
         foreach (var rule in phraseRules)
