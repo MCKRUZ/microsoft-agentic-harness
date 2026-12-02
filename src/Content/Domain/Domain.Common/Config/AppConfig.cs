@@ -126,9 +126,13 @@ public class AppConfig
 }
 
 /// <summary>
-/// Configuration for agent execution including timeouts, content safety,
-/// and token budget defaults.
+/// Configuration for agent request execution: the default MediatR request timeout.
 /// </summary>
+/// <remarks>
+/// Token budgets are not configured here. The per-turn budget is
+/// <c>AppConfig:AI:AgentFramework:DefaultTokenBudget</c> and the whole-conversation budget is
+/// <c>AppConfig:AI:AgentFramework:ConversationTokenBudget</c> (see <c>AgentFrameworkConfig</c>).
+/// </remarks>
 public class AgentConfig
 {
     /// <summary>
@@ -137,13 +141,6 @@ public class AgentConfig
     /// </summary>
     /// <value>Default: 30 seconds.</value>
     public int DefaultRequestTimeoutSec { get; set; } = 30;
-
-    /// <summary>
-    /// Gets or sets the default token budget per agent session.
-    /// Applied by <c>TokenBudgetBehavior</c> when no per-agent budget is configured.
-    /// </summary>
-    /// <value>Default: 128,000 tokens.</value>
-    public long DefaultTokenBudget { get; set; } = 128_000;
 }
 
 /// <summary>
