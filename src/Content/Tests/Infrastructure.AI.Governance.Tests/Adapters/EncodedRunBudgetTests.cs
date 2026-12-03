@@ -56,6 +56,33 @@ public sealed class EncodedRunBudgetTests
         Assert.False(_scanner.ScanContent("listing", Lines(RunsWithinBudget + 1), includeLengthSensitiveRules: true).IsSafe);
     }
 
+    [Fact]
+    public void IsKept_PathRunExactlyFillingTheBudget_IsJudgedAndUsesItUp()
+    {
+        var budget = PathRun.Length;
+
+        Assert.True(EncodedRuns.IsKept(PathRun, ref budget));
+        Assert.Equal(0, budget);
+    }
+
+    [Fact]
+    public void IsKept_PathRunOneCharacterOverTheBudget_IsNotKeptAndLeavesTheBudget()
+    {
+        var budget = PathRun.Length - 1;
+
+        Assert.False(EncodedRuns.IsKept(PathRun, ref budget));
+        Assert.Equal(PathRun.Length - 1, budget);
+    }
+
+    [Fact]
+    public void IsKept_RunThatIsNotPathShaped_LeavesTheBudgetUntouched()
+    {
+        var budget = EncodedRuns.JudgingBudget;
+
+        Assert.False(EncodedRuns.IsKept(new string('A', 60), ref budget));
+        Assert.Equal(EncodedRuns.JudgingBudget, budget);
+    }
+
     private static string Lines(int count) => string.Join('\n', Enumerable.Repeat(PathRun, count));
 
     private static int Occurrences(string text, string value)
