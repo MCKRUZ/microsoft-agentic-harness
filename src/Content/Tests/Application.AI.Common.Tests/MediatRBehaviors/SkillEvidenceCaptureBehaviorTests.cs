@@ -235,6 +235,8 @@ public sealed class SkillEvidenceCaptureBehaviorTests
 
     [Theory]
     [InlineData(SkillEvidenceConfig.MaxTaskGistChars + 1, 30)]
+    [InlineData(0, 30)]
+    [InlineData(280, -1)]
     [InlineData(280, 0)]
     [InlineData(280, SkillEvidenceConfig.MaxRetentionDays + 1)]
     public async Task Handle_LimitOutOfRangeAfterReload_StoresNothing(int gistMaxChars, int retentionDays)
@@ -254,6 +256,18 @@ public sealed class SkillEvidenceCaptureBehaviorTests
         // Startup validation rejects a null list but never sees a reload. The turn has already succeeded by the time
         // capture decides anything, so nothing in that decision may fail it.
         _appConfig.AI.SkillEvidence.ContributingTenants = null!;
+        var result = CreateResult(["researcher"]);
+
+        var returned = await RunTurnAsync(result);
+
+        returned.Should().BeSameAs(result);
+        await AssertNothingSavedAsync();
+    }
+
+    [Fact]
+    public async Task Handle_SkillEvidenceSectionNullAfterReload_ReturnsTheTurnAndStoresNothing()
+    {
+        _appConfig.AI.SkillEvidence = null!;
         var result = CreateResult(["researcher"]);
 
         var returned = await RunTurnAsync(result);

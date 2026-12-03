@@ -71,4 +71,27 @@ public sealed class SkillEvidenceStoreStartupGuardTests
         result.IsSuccess.Should().Be(shouldSave);
         (await graph.GetAllNodesAsync()).Any().Should().Be(shouldSave);
     }
+
+    /// <summary>
+    /// Startup checks the store name only when capture is on. A host that starts with capture off and a misspelled
+    /// name, then switches capture on by a reload, must get no store at all, never a silent stand-in: the capture
+    /// step's background save then fails, is logged, and stores nothing.
+    /// </summary>
+    [Fact]
+    public void SkillEvidenceStore_ComposedWithCaptureOffAndUnknownStoreName_CannotBeResolved()
+    {
+        var config = new AppConfig();
+        config.AI.Rag.GraphRag.GraphProvider = "in_memory";
+        config.AI.SkillEvidence.Enabled = false;
+        config.AI.SkillEvidence.StoreProvider = "not-a-store";
+
+        var services = new ServiceCollection().AddLogging();
+        services.AddKnowledgeGraphDependencies(config);
+        services.AddSingleton<IAmbientRequestScope>(StubAmbientRequestScope.None());
+        using var provider = services.BuildServiceProvider();
+
+        var resolve = () => provider.GetRequiredService<ISkillEvidenceStore>();
+
+        resolve.Should().Throw<InvalidOperationException>();
+    }
 }
