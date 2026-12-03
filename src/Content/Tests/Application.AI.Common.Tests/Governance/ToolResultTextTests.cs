@@ -557,6 +557,26 @@ public sealed class ToolResultTextTests
     }
 
     [Fact]
+    public void Bound_AlwaysEmbedMarkerOnAJsonString_AppendsTheMarker()
+    {
+        object element = JsonSerializer.SerializeToElement("abc");
+
+        var (result, _) = ToolResultText.Bound(element, 100, "[cut]", alwaysEmbedMarker: true);
+
+        ToolResultText.ExtractText(result).Should().Be("abc[cut]");
+    }
+
+    [Fact]
+    public void Bound_AlwaysEmbedMarkerOnABareToolResultBlock_AppendsTheMarker()
+    {
+        var block = new FunctionResultContent("call-1", new TextContent("abc"));
+
+        var (result, _) = ToolResultText.Bound(block, 100, "[cut]", alwaysEmbedMarker: true);
+
+        ToolResultText.ExtractText(result).Should().EndWith("abc[cut]");
+    }
+
+    [Fact]
     public void Bound_AlwaysEmbedMarkerOnASerializedContentArray_AppendsOnceAndStaysWithinTheCeiling()
     {
         object structured = JsonSerializer.SerializeToElement(new

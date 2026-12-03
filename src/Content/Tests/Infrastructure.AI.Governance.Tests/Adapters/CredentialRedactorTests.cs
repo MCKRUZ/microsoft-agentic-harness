@@ -125,6 +125,14 @@ public sealed class CredentialRedactorTests
         Assert.DoesNotContain("MMMM", result.SanitizedContent);
     }
 
+    [Theory]
+    [InlineData("sk-" + "abcdefghij--klmnopqrstuvwx", "[REDACTED:api_key]")]
+    [InlineData("password=ab--cd->ef", "[REDACTED:generic_secret]")]
+    public void Sanitize_SecretHoldingDashesNotFollowedByACloser_IsRedactedWhole(string secret, string placeholder)
+    {
+        Assert.Equal(placeholder, _redactor.Sanitize(secret).SanitizedContent);
+    }
+
     [Fact]
     public void Sanitize_UnclosedBeginMarkerOverMillionsOfCharacters_IsRedactedQuickly()
     {

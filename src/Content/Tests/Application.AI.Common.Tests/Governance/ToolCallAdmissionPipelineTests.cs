@@ -749,6 +749,25 @@ public sealed class ToolCallAdmissionPipelineTests
     }
 
     [Fact]
+    public async Task ApplyOutputPolicy_PreCutDropWhoseFilteredTextNearlyFillsTheCeiling_StillOffersTheRetrievalId()
+    {
+        // Sanitizing leaves 9,990 characters under a 10,000 ceiling: the survivor fits, but not with the
+        // retrieval marker after it. The re-cut on the spill path has to make room for that marker even
+        // though its own cut would not fire, or the model loses the way to fetch the rest.
+        var pipeline = AdmissionHarness.Pipeline(
+            outputCeiling: 10_000,
+            sanitizer: AdmissionHarness.SubstitutingSanitizer("z", string.Empty),
+            resultStore: AdmissionHarness.PersistedResultStore());
+
+        var result = await pipeline.ApplyOutputPolicyAsync(
+            ToolCallAdmission.Allow(), Tool, new string('A', 9_990) + new string('z', 50_000), CancellationToken.None);
+
+        var text = result.Should().BeOfType<string>().Subject;
+        text.Should().Contain("tool_result_fetch");
+        text.Length.Should().BeLessThanOrEqualTo(10_000);
+    }
+
+    [Fact]
     public async Task ApplyOutputPolicy_TextWithinTheCeiling_IsReturnedWhole()
     {
         // Control. Without this, a bound that cut EVERYTHING would satisfy the two tests above while

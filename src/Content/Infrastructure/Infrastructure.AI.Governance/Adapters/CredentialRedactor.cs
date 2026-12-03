@@ -151,16 +151,16 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
     [GeneratedRegex(@"AKIA[0-9A-Z]{16}", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex AwsKeyPattern();
 
-    [GeneratedRegex(@"DefaultEndpointsProtocol=\S+AccountKey=\S+", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
+    [GeneratedRegex(@"DefaultEndpointsProtocol=" + ValueChar + @"+AccountKey=" + ValueChar + "+", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex AzureConnectionStringPattern();
 
-    [GeneratedRegex(@"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
+    [GeneratedRegex(@"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\." + TokenChar + "+", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex JwtPattern();
 
     [GeneratedRegex(@"ghp_[A-Za-z0-9]{30,}", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex GitHubPatPattern();
 
-    [GeneratedRegex(@"sk-[A-Za-z0-9_-]{20,}", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
+    [GeneratedRegex(@"sk-" + TokenChar + "{20,}", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex ApiKeyPattern();
 
     [GeneratedRegex(@"xoxb-[0-9]{10,}-[A-Za-z0-9]+", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
@@ -193,9 +193,20 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
     /// <summary>The key types both private-key rules accept, so the two cannot drift apart.</summary>
     private const string PrivateKeyTypes = "(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?";
 
+    // A secret's value ends before a markdown comment closer. A value that ran on into "-->" would
+    // replace the closer along with the secret, leaving the comment unclosed, and
+    // ResponseInjectionScrubber, which runs next, would then remove the ordinary text after it.
+    // A value holding "-->" is cut short there; no real key or token contains it.
+
+    /// <summary>One non-space character of a secret's value that does not start a comment closer.</summary>
+    private const string ValueChar = @"(?:(?!-->)\S)";
+
+    /// <summary>One base64url character of a token that does not start a comment closer.</summary>
+    private const string TokenChar = "(?:(?!-->)[A-Za-z0-9_-])";
+
     [GeneratedRegex(@"Basic [A-Za-z0-9+/]{10,}={0,2}", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex BasicAuthPattern();
 
-    [GeneratedRegex(@"(?:password|secret|token|api_key)\s*[=:]\s*(?!\[REDACTED)\S+", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
+    [GeneratedRegex(@"(?:password|secret|token|api_key)\s*[=:]\s*(?!\[REDACTED)" + ValueChar + "+", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
     private static partial Regex GenericSecretPattern();
 }

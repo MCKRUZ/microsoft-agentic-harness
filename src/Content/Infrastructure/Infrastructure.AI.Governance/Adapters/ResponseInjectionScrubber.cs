@@ -157,6 +157,11 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
     /// <summary>
     /// Whether <paramref name="text"/> holds a directive word outside <see cref="GenericSecretPlaceholder"/>.
     /// </summary>
+    /// <remarks>
+    /// A directive word written as a secret's value (<c>token: must</c>) is inside the placeholder by the
+    /// time this runs, so it no longer counts. That matches a comment with no directive word at all,
+    /// which this rule keeps too.
+    /// </remarks>
     private static bool HasDirectiveWord(ReadOnlySpan<char> text)
     {
         foreach (var match in DirectiveKeywordPattern().EnumerateMatches(text))

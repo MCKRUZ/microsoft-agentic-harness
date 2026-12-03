@@ -239,8 +239,9 @@ internal static class ToolResultText
     /// <param name="isFromMcp">Whether the result came from an MCP tool, which decides how a serialized content array is recognized.</param>
     /// <param name="alwaysEmbedMarker">
     /// When <see langword="true"/>, the marker appears in the result even when this call cuts nothing:
-    /// it is appended to the last text-carrying block, and that block is cut only as far as needed to
-    /// make room. For a caller that already knows text was dropped earlier — the pipeline's scan-cost
+    /// when the text fits it is appended to the last text-carrying block, and when the text fits only
+    /// without it the cut lands early enough to make room, emptying any blocks after the cut as an
+    /// ordinary cut does. For a caller that already knows text was dropped earlier — the pipeline's scan-cost
     /// pre-cut — but whose sanitizers may have removed everything from some point to the end of the
     /// scanned text, taking any marker placed at that earlier cut with it. The emitted total still never
     /// exceeds <paramref name="ceiling"/>; a ceiling too small to hold the marker drops it, as an
@@ -330,7 +331,7 @@ internal static class ToolResultText
         var budget = Math.Max(0, ceiling - SeparatorReserve(result, isFromMcp));
         // alwaysEmbedMarker holds the marker's length back from the text, so appending it when nothing
         // else is cut cannot push the total past the ceiling. A cut hands the held-back room to its own
-        // marker instead, so the cut lands exactly where an ordinary one would at the same ceiling.
+        // marker instead, so text that would have been cut anyway is cut where an ordinary cut would.
         var markerReserve = alwaysEmbedMarker ? Math.Min(marker.Length, budget) : 0;
         var remaining = budget - markerReserve;
         var dropped = false;

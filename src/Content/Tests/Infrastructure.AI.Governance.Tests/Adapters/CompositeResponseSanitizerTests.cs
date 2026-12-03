@@ -155,6 +155,24 @@ public sealed class CompositeResponseSanitizerTests
         Assert.DoesNotContain("hunter2", result.SanitizedContent);
     }
 
+    [Theory]
+    [InlineData("token=abc123")]
+    [InlineData("sk-" + "abcdefghijklmnopqrstuvwx")]
+    [InlineData("eyJ" + "hbGciOiJIUzI1NiJ9.eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0.abcDEF123xyz")]
+    [InlineData("DefaultEndpointsProtocol=https;AccountName=a;Account" + "Key=abc123==")]
+    public void Sanitize_SecretRightBeforeACommentCloser_KeepsTheTextAfterTheComment(string secret)
+    {
+        // A credential value that ran on into the closer would leave the comment unclosed, and the
+        // unclosed-comment rule would then remove the ordinary text after it. The comment itself may
+        // still go: the closed-comment rule reads "secret" in the generic placeholder as a directive.
+        var composite = BuildComposite();
+
+        var result = composite.Sanitize($"<!-- {secret}-->\nYou must restart the service.");
+
+        Assert.EndsWith("\nYou must restart the service.", result.SanitizedContent);
+        Assert.DoesNotContain(secret, result.SanitizedContent);
+    }
+
     [Fact]
     public void Sanitize_UnclosedCommentWithADirectiveWordBesideARedactionPlaceholder_IsStillStripped()
     {
