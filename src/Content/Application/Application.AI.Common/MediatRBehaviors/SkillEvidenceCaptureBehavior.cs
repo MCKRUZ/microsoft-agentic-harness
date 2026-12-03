@@ -90,25 +90,45 @@ public sealed class SkillEvidenceCaptureBehavior<TRequest, TResponse>
     {
         var response = await next();
 
+        // The turn has already succeeded: nothing in deciding whether to record it may fail it, including a
+        // reloaded setting startup validation never saw.
+        try
+        {
+            StartCaptureIfDue(request, response);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Skill evidence not captured: deciding whether to capture the turn failed");
+        }
+
+        return response;
+    }
+
+    /// <summary>
+    /// Records the turn in the background when capture is on, the turn is a real user's and names a skill, and its
+    /// tenant contributes. Returns at once; the save runs after the turn's response.
+    /// </summary>
+    private void StartCaptureIfDue(TRequest request, TResponse response)
+    {
         var config = _appConfig.CurrentValue.AI.SkillEvidence;
         if (!config.Enabled)
-            return response;
+            return;
 
         if (request is not IAgentTurnRequest turnRequest || response is not IAgentTurnResult turnResult)
-            return response;
+            return;
 
         // Evaluation, skill-training and test turns share this pipeline; only a turn its entry point marked as a
         // real user's counts as production evidence.
         if (!turnRequest.IsUserTurn)
-            return response;
+            return;
 
         if (turnResult.SkillIds.Count == 0)
-            return response;
+            return;
 
         var tenantId = ScopeIdentity.Canonicalize(
             _ambientScope.Current?.GetService<IKnowledgeScope>()?.TenantId);
         if (!IsContributing(config, tenantId))
-            return response;
+            return;
 
         if (!LimitsInRange(config))
         {
@@ -116,7 +136,7 @@ public sealed class SkillEvidenceCaptureBehavior<TRequest, TResponse>
             _logger.LogWarning(
                 "Skill evidence not captured: TaskGistMaxChars {GistMax} or RetentionDays {RetentionDays} is out of range",
                 config.TaskGistMaxChars, config.RetentionDays);
-            return response;
+            return;
         }
 
         var now = _timeProvider.GetUtcNow();
@@ -134,8 +154,6 @@ public sealed class SkillEvidenceCaptureBehavior<TRequest, TResponse>
             config.TaskGistMaxChars);
 
         _ = Task.Run(() => PersistAsync(capture));
-
-        return response;
     }
 
     /// <summary>

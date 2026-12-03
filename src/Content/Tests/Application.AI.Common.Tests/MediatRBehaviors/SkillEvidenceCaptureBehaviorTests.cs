@@ -41,6 +41,7 @@ public sealed class SkillEvidenceCaptureBehaviorTests
     private IContentRedactionFilter? _redactor = new MarkerRedactor();
     private IPromptInjectionScanner? _scanner = new FixedScanner(isInjection: false);
     private string? _tenantId = Tenant;
+    private Exception? _tenantLookupFailure;
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 2, 10, 0, 0, TimeSpan.Zero));
 
     public SkillEvidenceCaptureBehaviorTests()
@@ -247,6 +248,32 @@ public sealed class SkillEvidenceCaptureBehaviorTests
         await AssertNothingSavedAsync();
     }
 
+    [Fact]
+    public async Task Handle_ContributingTenantsNullAfterReload_ReturnsTheTurnAndStoresNothing()
+    {
+        // Startup validation rejects a null list but never sees a reload. The turn has already succeeded by the time
+        // capture decides anything, so nothing in that decision may fail it.
+        _appConfig.AI.SkillEvidence.ContributingTenants = null!;
+        var result = CreateResult(["researcher"]);
+
+        var returned = await RunTurnAsync(result);
+
+        returned.Should().BeSameAs(result);
+        await AssertNothingSavedAsync();
+    }
+
+    [Fact]
+    public async Task Handle_DecidingWhetherToCaptureThrows_ReturnsTheTurnAndStoresNothing()
+    {
+        _tenantLookupFailure = new InvalidOperationException("scope unavailable");
+        var result = CreateResult(["researcher"]);
+
+        var returned = await RunTurnAsync(result);
+
+        returned.Should().BeSameAs(result);
+        await AssertNothingSavedAsync();
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]
@@ -375,7 +402,7 @@ public sealed class SkillEvidenceCaptureBehaviorTests
     private IAmbientRequestScope BuildAmbientScope()
     {
         var knowledgeScope = new Mock<IKnowledgeScope>();
-        knowledgeScope.SetupGet(s => s.TenantId).Returns(() => _tenantId);
+        knowledgeScope.SetupGet(s => s.TenantId).Returns(() => _tenantLookupFailure is null ? _tenantId : throw _tenantLookupFailure);
 
         var requestServices = new Mock<IServiceProvider>();
         requestServices.Setup(p => p.GetService(typeof(IKnowledgeScope))).Returns(knowledgeScope.Object);
