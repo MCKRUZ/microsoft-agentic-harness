@@ -48,7 +48,7 @@ public sealed class ToolResultTextTests
         var input = "perfectly ordinary tool output";
 
         ToolResultText.Sanitize(input, sanitizer, ToolName).Should().BeSameAs(input);
-        Mock.Get(sanitizer).Verify(s => s.Sanitize(input, ToolName), Times.Once);
+        Mock.Get(sanitizer).Verify(s => s.Sanitize(input, ToolName, It.IsAny<SanitizationBudget?>()), Times.Once);
     }
 
     [Fact]
@@ -176,7 +176,7 @@ public sealed class ToolResultTextTests
         // exception out of nearly every tool call this fix now touches.
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
         sanitizer
-            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
             .Returns(new SanitizationResult(true, null!, "input", [], ThreatLevel.None));
 
         var result = ToolResultText.Sanitize("input", sanitizer.Object, ToolName);

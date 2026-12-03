@@ -25,8 +25,8 @@ internal static class TestSanitizer
     private static ICompositeResponseSanitizer BuildPassthrough()
     {
         var mock = new Mock<ICompositeResponseSanitizer>();
-        mock.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns((string content, string? _) => SanitizationResult.Clean(content));
+        mock.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns((string content, string? _, SanitizationBudget? _) => SanitizationResult.Clean(content));
         return mock.Object;
     }
 }

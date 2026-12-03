@@ -40,6 +40,6 @@ internal sealed class NoOpMcpToolSurfaceScanner : IMcpToolSurfaceScanner
 /// <summary>No-op response sanitizer used when governance is disabled.</summary>
 internal sealed class NoOpResponseSanitizer : ICompositeResponseSanitizer
 {
-    public SanitizationResult Sanitize(string content, string? toolName = null) =>
+    public SanitizationResult Sanitize(string content, string? toolName = null, SanitizationBudget? budget = null) =>
         SanitizationResult.Clean(content ?? string.Empty);
 }
