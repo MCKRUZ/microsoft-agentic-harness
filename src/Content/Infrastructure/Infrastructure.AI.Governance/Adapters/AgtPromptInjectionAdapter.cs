@@ -12,6 +12,8 @@ internal sealed class AgtPromptInjectionAdapter : IPromptInjectionScanner
 
     public AgtPromptInjectionAdapter(PromptInjectionDetector detector) => _detector = detector;
 
+    public bool InspectsInput => true;
+
     public InjectionScanResult Scan(string input)
     {
         var result = _detector.Detect(input);

@@ -193,6 +193,7 @@ public sealed partial class ConversationOrchestrator
         {
             AgentName = dispatchAgentName,
             UserMessage = pending.Text,
+            IsUserTurn = true,
             ConversationHistory = ToMeaiHistory(history),
             ConversationId = conversationId,
             TurnNumber = turnNumber,

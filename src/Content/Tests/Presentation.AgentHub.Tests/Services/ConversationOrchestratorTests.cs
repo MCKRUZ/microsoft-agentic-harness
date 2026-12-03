@@ -947,6 +947,7 @@ public class ConversationOrchestratorTests
             "conn1", "c1", oldAnswer, "user1", null, CancellationToken.None);
 
         sent().UserMessage.Should().Be("Original");
+        sent().IsUserTurn.Should().BeTrue("a hub chat turn carries the person's own message");
         sent().ConversationHistory.Select(m => m.Text).Should().Equal("reply");
     }
 
