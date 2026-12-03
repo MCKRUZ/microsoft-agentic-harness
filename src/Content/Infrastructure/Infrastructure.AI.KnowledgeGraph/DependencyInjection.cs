@@ -348,12 +348,14 @@ public static partial class DependencyInjection
 
         // --- Skill-Evidence Store (keyed DI) ---
 
+        // Read now, alongside the retention sweep's registration above, not when the store is first resolved.
+        var retentionSweepRegistered = appConfig.AI.Rag.GraphRag.ComplianceEnabled;
         services.AddKeyedSingleton<ISkillEvidenceStore>(SkillEvidenceConfig.GraphStoreProvider, (sp, _) =>
             new SkillEvidence.GraphSkillEvidenceStore(
                 sp.GetRequiredService<IKnowledgeGraphStore>(),
                 sp.GetRequiredService<Application.AI.Common.Interfaces.IAmbientRequestScope>(),
                 sp.GetService<TimeProvider>() ?? TimeProvider.System,
-                expiredRecordsAreDeleted: appConfig.AI.Rag.GraphRag.ComplianceEnabled,
+                expiredRecordsAreDeleted: retentionSweepRegistered,
                 sp.GetRequiredService<ILogger<SkillEvidence.GraphSkillEvidenceStore>>()));
 
         services.AddKeyedSingleton<ISkillEvidenceStore>(SkillEvidenceConfig.InMemoryStoreProvider, (sp, _) =>

@@ -49,7 +49,7 @@ public sealed class SkillEvidenceStoreStartupGuardTests
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, true)]
-    public async Task GraphStore_ComposedWithCaptureOff_WritesOnlyWhenComplianceWasOnAtStartup(
+    public async Task SaveAsync_GraphStoreComposedWithCaptureOff_WritesOnlyWhenComplianceWasOnAtStartup(
         bool complianceEnabled, bool shouldSave)
     {
         var config = new AppConfig();
