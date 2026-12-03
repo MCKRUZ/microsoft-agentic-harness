@@ -1,6 +1,6 @@
 # Infrastructure.Observability
 
-LLM-powered agents are notoriously hard to debug. A single conversation can generate hundreds of spans across tool calls, sub-agents, and LLM invocations -- and a trace that goes sideways is invisible from the outside. This project makes the invisible visible by providing the finalization stage of the OpenTelemetry pipeline: PII scrubbing, rate limiting, LLM cost tracking, tool effectiveness measurement, and multi-backend export (Jaeger, Azure Monitor, Prometheus).
+LLM-powered agents are notoriously hard to debug. A single conversation can generate hundreds of spans across tool calls, sub-agents, and LLM invocations -- and a trace that goes sideways is invisible from the outside. This project makes the invisible visible by providing the finalization stage of the OpenTelemetry pipeline: PII scrubbing, rate limiting, LLM cost tracking, tool effectiveness measurement, and multi-backend export (OTLP, Azure Monitor, Prometheus).
 
 > **Trace sampling is a Collector-tier concern, not an in-app one.** The SDK exports every span; the OpenTelemetry Collector's `tail_sampling` processor decides what to keep. A prior in-app tail sampler was removed because an OTel `BaseProcessor.OnEnd` no-op cannot prevent the OTLP / Azure Monitor exporters from having already enqueued the span — it exported 100% regardless of the configured rate. See the observability architecture guide for the concrete collector `tail_sampling` config.
 
@@ -17,7 +17,7 @@ Order 100: Application.AI.Common.AiTelemetryConfigurator
 
 Order 300: Infrastructure.Observability.ObservabilityTelemetryConfigurator  ← THIS PROJECT
            → Adds processors (PII → Rate Limit → Token Track → Tool Effectiveness → Causal)
-           → Configures exporters (OTLP/Jaeger, Azure Monitor)
+           → Configures exporters (OTLP, Azure Monitor)
 
                          ┌──────────────────────────────┐
         Activity Span    │  PiiFilteringProcessor       │  Scrub sensitive attributes
@@ -28,7 +28,7 @@ Order 300: Infrastructure.Observability.ObservabilityTelemetryConfigurator  ← 
              ▼           │  CausalSpanAttributionProcessor │  Cross-span attribute bridging
              │           └──────────────────────────────┘
              ▼
-        [Exporters]  →  OTLP (Jaeger/Tempo) | Azure Monitor | Prometheus
+        [Exporters]  →  OTLP (OTel Collector → Tempo) | Azure Monitor | Prometheus
              │
              ▼
         [Collector]  →  tail_sampling processor decides keep/drop (see architecture guide)
@@ -56,7 +56,7 @@ Scans span attributes for sensitive patterns (auth headers, emails, user IDs) an
 
 #### 2. Rate Limiting Processor
 
-Token bucket algorithm preventing trace storms from overwhelming export backends. A complex orchestrated task can generate hundreds of spans -- without throttling, it could saturate Jaeger.
+Token bucket algorithm preventing trace storms from overwhelming export backends. A complex orchestrated task can generate hundreds of spans -- without throttling, it could saturate the trace backend.
 
 ```csharp
 // Config: AppConfig.Observability.RateLimiting.Enabled = true
@@ -96,7 +96,7 @@ The `ObservabilityTelemetryConfigurator` configures conditional export:
 
 | Target | Protocol | When Active |
 |--------|----------|-------------|
-| OTLP (Jaeger/Tempo) | gRPC | `Exporters.Otlp.Enabled = true` + endpoint configured |
+| OTLP (OTel Collector → Tempo) | gRPC | `Exporters.Otlp.Enabled = true` + endpoint configured |
 | Azure Monitor | Application Insights SDK | `Exporters.AzureMonitor.Enabled = true` + connection string |
 | Prometheus | HTTP scrape endpoint (`/metrics`) | Always (configured in Presentation.Common) |
 
@@ -177,13 +177,13 @@ Infrastructure.Observability/
 This is a class library consumed by Presentation hosts. To see observability in action:
 
 ```bash
-# Start infrastructure (PostgreSQL, Jaeger, Prometheus)
+# Start infrastructure (OTel Collector, Tempo, PostgreSQL, Prometheus, Grafana)
 .\scripts\start-infrastructure.ps1
 
-# Run AgentHub (exports traces to Jaeger on localhost:4317)
+# Run AgentHub (exports traces over OTLP to the collector on localhost:4317)
 dotnet run --project src/Content/Presentation/Presentation.AgentHub
 
-# View traces: http://localhost:16686 (Jaeger UI)
+# View traces: http://localhost:3000 (Grafana, Explore > Tempo)
 # View metrics: http://localhost:52000/metrics (Prometheus scrape endpoint)
 ```
 
