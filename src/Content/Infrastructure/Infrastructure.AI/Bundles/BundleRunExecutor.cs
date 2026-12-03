@@ -1,5 +1,6 @@
 using Application.AI.Common.Interfaces;
 using Application.AI.Common.Interfaces.Bundles;
+using Application.AI.Common.Interfaces.KnowledgeGraph;
 using Application.AI.Common.Services.Bundles;
 using Application.AI.Common.Services.Governance;
 using Application.AI.Common.Services.Tools;
@@ -31,7 +32,10 @@ namespace Infrastructure.AI.Bundles;
 /// <para>
 /// <strong>Ambients.</strong> The capability envelope and overlay are re-published for the duration of the
 /// drive; the envelope's presence is what makes the tool-invocation governor enforce, so omitting it would
-/// fail the gate open. The scope wraps the whole <see cref="RunConversationCommand"/>, which returns a fully
+/// fail the gate open. The caller's identity (the record's owner and tenant) is published through
+/// <see cref="IKnowledgeScopeWriter"/> for the whole run, and a host that registers no writer fails the run
+/// rather than running it unscoped. The run's one DI scope wraps the whole
+/// <see cref="RunConversationCommand"/>, which returns a fully
 /// materialised result — assistant text is streamed out-of-band through the ambient turn-stream sink while the
 /// command runs, so there is no deferred enumeration outliving the scope.
 /// </para>
@@ -117,6 +121,20 @@ public sealed class BundleRunExecutor : IBundleRunExecutor
         if (record.Status != BundleRunStatus.Queued)
             return BundleRunExecution.AlreadyClaimed(record);
 
+        // One DI scope for the whole run. Required, not optional: a host that registers no scope writer cannot
+        // tell the run who it is acting for, and the run would act as no one, which the knowledge stores read
+        // as the shared default tenant.
+        await using var runScope = _scopeFactory.CreateAsyncScope();
+        var scopeWriter = runScope.ServiceProvider.GetService<IKnowledgeScopeWriter>();
+        if (scopeWriter is null)
+        {
+            _logger.LogError(
+                "Bundle run {JobId} cannot execute: this host registers no {Writer}, so the run's identity "
+                + "cannot be established and it must not run unscoped.",
+                jobId, nameof(IKnowledgeScopeWriter));
+            return FailBeforeStart(record, "This host cannot establish the run's identity.");
+        }
+
         // Acquire the handle BEFORE claiming Running: a run whose handle expired before pickup is failed
         // straight from Queued (never stamped with a start time). While the run holds the lease the sweeper
         // cannot delete the staging directory out from under the ephemeral agent.
@@ -126,14 +144,7 @@ public sealed class BundleRunExecutor : IBundleRunExecutor
             _logger.LogWarning(
                 "Bundle run {JobId} could not start: handle {Handle} expired before the run began.",
                 jobId, record.Handle);
-            var failed = record with
-            {
-                Status = BundleRunStatus.Failed,
-                Error = "The bundle handle expired before the run started.",
-                CompletedAt = _time.GetUtcNow()
-            };
-            _jobStore.Update(failed);
-            return BundleRunExecution.Ran(failed);
+            return FailBeforeStart(record, "The bundle handle expired before the run started.");
         }
 
         // Atomically claim the run. If another driver won the race, stand down and release the lease. The
@@ -143,15 +154,33 @@ public sealed class BundleRunExecutor : IBundleRunExecutor
         if (running is null)
             return BundleRunExecution.AlreadyClaimed(record);
 
-        return await DriveAsync(running, lease, cancellationToken).ConfigureAwait(false);
+        return await DriveAsync(running, lease, new RunServices(runScope.ServiceProvider, scopeWriter), cancellationToken)
+            .ConfigureAwait(false);
     }
 
+    /// <summary>Fails a run straight from <see cref="BundleRunStatus.Queued"/>, so it never carries a start time.</summary>
+    private BundleRunExecution FailBeforeStart(BundleRunRecord record, string error)
+    {
+        var failed = record with
+        {
+            Status = BundleRunStatus.Failed,
+            Error = error,
+            CompletedAt = _time.GetUtcNow()
+        };
+        _jobStore.Update(failed);
+        return BundleRunExecution.Ran(failed);
+    }
+
+    /// <summary>The run's DI scope and the writer that publishes the caller's identity for it.</summary>
+    private sealed record RunServices(IServiceProvider Provider, IKnowledgeScopeWriter ScopeWriter);
+
     private async Task<BundleRunExecution> DriveAsync(
-        BundleRunRecord running, IBundleHandleLease lease, CancellationToken cancellationToken)
+        BundleRunRecord running, IBundleHandleLease lease, RunServices services, CancellationToken cancellationToken)
     {
         try
         {
-            var result = await RunConversationAsync(running, lease.Bundle, cancellationToken).ConfigureAwait(false);
+            var result = await RunConversationAsync(running, lease.Bundle, services, cancellationToken)
+                .ConfigureAwait(false);
 
             var succeeded = running with
             {
@@ -191,6 +220,7 @@ public sealed class BundleRunExecutor : IBundleRunExecutor
     private async Task<ConversationResult> RunConversationAsync(
         BundleRunRecord record,
         StagedBundle staged,
+        RunServices services,
         CancellationToken cancellationToken)
     {
         // Armed around the WHOLE run, not just the conversation core below: WithBundleOwnedToolGrantsAsync
@@ -198,11 +228,19 @@ public sealed class BundleRunExecutor : IBundleRunExecutor
         // ambients is armed, and that first contact is exactly where a bundle-owned stdio server's
         // session gets created and cached — it must see the same run id every later resolution inside
         // the conversation does, or McpConnectionManager has nothing to scope the session to.
+        //
+        // The caller's identity is armed for the same span. A queued run arrives here through a channel
+        // that carries only its job id, so nothing of the request that started it is ambient; without this,
+        // every knowledge write the run makes, including work its turns leave running in the background,
+        // is attributed to no user and the default tenant. For a streamed run it restates the identity the
+        // request already set, and disposing restores whatever was ambient before.
         using (BundleRunIdAccessor.Begin(record.JobId))
+        using (services.ScopeWriter.SetScope(record.OwnerId, record.TenantId))
         {
             try
             {
-                return await RunConversationCoreAsync(record, staged, cancellationToken).ConfigureAwait(false);
+                return await RunConversationCoreAsync(record, staged, services.Provider, cancellationToken)
+                    .ConfigureAwait(false);
             }
             finally
             {
@@ -226,7 +264,7 @@ public sealed class BundleRunExecutor : IBundleRunExecutor
     /// isn't nested four levels deep around the actual conversation logic.
     /// </summary>
     private async Task<ConversationResult> RunConversationCoreAsync(
-        BundleRunRecord record, StagedBundle staged, CancellationToken cancellationToken)
+        BundleRunRecord record, StagedBundle staged, IServiceProvider services, CancellationToken cancellationToken)
     {
         var overlay = new EphemeralAgentOverlay
         {
@@ -237,8 +275,7 @@ public sealed class BundleRunExecutor : IBundleRunExecutor
         var envelope = await WithBundleOwnedToolGrantsAsync(record.Envelope, staged, cancellationToken)
             .ConfigureAwait(false);
 
-        await using var scope = _scopeFactory.CreateAsyncScope();
-        var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
+        var mediator = services.GetRequiredService<IMediator>();
 
         // Arm BOTH ambients for the whole conversation: the overlay so the ephemeral agent + its owned skills
         // resolve, and the envelope so the governor enforces the per-caller grant. Disposed in reverse when the

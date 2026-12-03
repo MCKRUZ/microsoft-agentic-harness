@@ -1,5 +1,7 @@
 using Application.AI.Common.Interfaces;
+using Application.AI.Common.Interfaces.Agent;
 using Application.AI.Common.Interfaces.Bundles;
+using Application.AI.Common.Interfaces.KnowledgeGraph;
 using Application.AI.Common.Services.Bundles;
 using Application.Core.CQRS.Agents.RunConversation;
 using Domain.AI.Agents;
@@ -7,6 +9,7 @@ using Domain.AI.Bundles;
 using Domain.Common.Config;
 using FluentAssertions;
 using Infrastructure.AI.Bundles;
+using Infrastructure.AI.KnowledgeGraph.Scoping;
 using MediatR;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -54,6 +57,7 @@ public sealed class BundleRunExecutorTests : IDisposable
 
         var services = new ServiceCollection();
         services.AddSingleton(mediator);
+        services.AddScoped<IKnowledgeScopeWriter>(_ => new KnowledgeScopeAccessor(Mock.Of<IAgentExecutionContext>(), monitor));
         var scopeFactory = services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
 
         var executor = new BundleRunExecutor(
