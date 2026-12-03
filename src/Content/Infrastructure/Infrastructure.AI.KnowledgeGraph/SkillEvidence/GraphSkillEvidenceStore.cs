@@ -62,6 +62,7 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
     private readonly IKnowledgeGraphStore _graphStore;
     private readonly IAmbientRequestScope _ambientScope;
     private readonly TimeProvider _timeProvider;
+    private readonly bool _expiredRecordsAreDeleted;
     private readonly ILogger<GraphSkillEvidenceStore> _logger;
 
     private const string NodePrefix = "skillevidence:";
@@ -82,11 +83,16 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
     /// <param name="ambientScope">The ambient request scope used to resolve the caller's owner
     /// per-operation for owner stamping (see the class remarks).</param>
     /// <param name="timeProvider">The clock a record's expiry is checked against.</param>
+    /// <param name="expiredRecordsAreDeleted">Whether this host started the retention sweep that deletes graph nodes
+    /// at their <c>ExpiresAt</c>. It is decided once, when the host is composed, because the sweep is registered then
+    /// and a later configuration reload cannot start it. When <see langword="false"/>, <see cref="SaveAsync"/> refuses
+    /// every record: a record that would never be deleted must not be written.</param>
     /// <param name="logger">Logger for recording skill-evidence persistence operations.</param>
     public GraphSkillEvidenceStore(
         IKnowledgeGraphStore graphStore,
         IAmbientRequestScope ambientScope,
         TimeProvider timeProvider,
+        bool expiredRecordsAreDeleted,
         ILogger<GraphSkillEvidenceStore> logger)
     {
         ArgumentNullException.ThrowIfNull(graphStore);
@@ -97,6 +103,7 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
         _graphStore = graphStore;
         _ambientScope = ambientScope;
         _timeProvider = timeProvider;
+        _expiredRecordsAreDeleted = expiredRecordsAreDeleted;
         _logger = logger;
     }
 
@@ -117,6 +124,17 @@ public sealed class GraphSkillEvidenceStore : ISkillEvidenceStore
     public async Task<Result> SaveAsync(SkillTurnEvidence evidence, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(evidence);
+        if (!_expiredRecordsAreDeleted)
+        {
+            // Startup refuses this combination when capture is on from the start; this covers capture switched on by a
+            // configuration reload afterwards, which startup never sees.
+            _logger.LogWarning(
+                "Skill evidence {EvidenceId} was not saved: the graph store needs AppConfig:AI:Rag:GraphRag:ComplianceEnabled " +
+                "at startup, so expired records are deleted.",
+                evidence.EvidenceId);
+            return Result.Fail("The graph skill-evidence store is unavailable: compliance was off when the host started.");
+        }
+
         try
         {
             var nodeId = ToNodeId(evidence.EvidenceId);

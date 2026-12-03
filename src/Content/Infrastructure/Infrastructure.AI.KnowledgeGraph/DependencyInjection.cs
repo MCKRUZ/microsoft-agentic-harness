@@ -353,6 +353,7 @@ public static partial class DependencyInjection
                 sp.GetRequiredService<IKnowledgeGraphStore>(),
                 sp.GetRequiredService<Application.AI.Common.Interfaces.IAmbientRequestScope>(),
                 sp.GetService<TimeProvider>() ?? TimeProvider.System,
+                expiredRecordsAreDeleted: appConfig.AI.Rag.GraphRag.ComplianceEnabled,
                 sp.GetRequiredService<ILogger<SkillEvidence.GraphSkillEvidenceStore>>()));
 
         services.AddKeyedSingleton<ISkillEvidenceStore>(SkillEvidenceConfig.InMemoryStoreProvider, (sp, _) =>

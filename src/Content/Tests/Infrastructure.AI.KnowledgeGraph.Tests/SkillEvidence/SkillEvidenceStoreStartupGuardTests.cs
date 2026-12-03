@@ -1,7 +1,13 @@
+using Application.AI.Common.Interfaces;
+using Application.AI.Common.Interfaces.KnowledgeGraph;
+using Application.AI.Common.Interfaces.SkillEvidence;
 using Domain.Common.Config;
 using Domain.Common.Config.AI.SkillEvidence;
 using FluentAssertions;
+using Infrastructure.AI.KnowledgeGraph.InMemory;
+using Infrastructure.AI.KnowledgeGraph.Tests.TestSupport;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace Infrastructure.AI.KnowledgeGraph.Tests.SkillEvidence;
@@ -33,5 +39,36 @@ public sealed class SkillEvidenceStoreStartupGuardTests
             act.Should().Throw<InvalidOperationException>().WithMessage("*ComplianceEnabled*");
         else
             act.Should().NotThrow();
+    }
+
+    /// <summary>
+    /// The startup guard above sees only the settings at startup. A host that starts with capture off passes it
+    /// whatever compliance is, then may switch capture on by reloading its configuration. The graph store composed
+    /// here must therefore carry the startup compliance setting itself and refuse to write when it was off.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task GraphStore_ComposedWithCaptureOff_WritesOnlyWhenComplianceWasOnAtStartup(
+        bool complianceEnabled, bool shouldSave)
+    {
+        var config = new AppConfig();
+        config.AI.Rag.GraphRag.GraphProvider = "in_memory";
+        config.AI.Rag.GraphRag.ComplianceEnabled = complianceEnabled;
+        config.AI.SkillEvidence.Enabled = false;
+        config.AI.SkillEvidence.StoreProvider = SkillEvidenceConfig.GraphStoreProvider;
+        var graph = new InMemoryGraphStore(NullLogger<InMemoryGraphStore>.Instance);
+
+        var services = new ServiceCollection().AddLogging();
+        services.AddKnowledgeGraphDependencies(config);
+        services.AddSingleton<IKnowledgeGraphStore>(graph);
+        services.AddSingleton<IAmbientRequestScope>(StubAmbientRequestScope.None());
+        using var provider = services.BuildServiceProvider();
+        var store = provider.GetRequiredKeyedService<ISkillEvidenceStore>(SkillEvidenceConfig.GraphStoreProvider);
+
+        var result = await store.SaveAsync(SkillEvidenceTestData.Build(), CancellationToken.None);
+
+        result.IsSuccess.Should().Be(shouldSave);
+        (await graph.GetAllNodesAsync()).Any().Should().Be(shouldSave);
     }
 }

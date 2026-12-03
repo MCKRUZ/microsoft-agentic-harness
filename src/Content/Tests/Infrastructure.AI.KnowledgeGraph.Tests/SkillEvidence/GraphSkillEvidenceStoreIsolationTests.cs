@@ -102,6 +102,7 @@ public sealed class GraphSkillEvidenceStoreIsolationTests
             _time,
             NullLogger<ComplianceAwareGraphStore>.Instance);
 
-        return new GraphSkillEvidenceStore(compliant, ambient, _time, NullLogger<GraphSkillEvidenceStore>.Instance);
+        return new GraphSkillEvidenceStore(
+            compliant, ambient, _time, expiredRecordsAreDeleted: true, NullLogger<GraphSkillEvidenceStore>.Instance);
     }
 }

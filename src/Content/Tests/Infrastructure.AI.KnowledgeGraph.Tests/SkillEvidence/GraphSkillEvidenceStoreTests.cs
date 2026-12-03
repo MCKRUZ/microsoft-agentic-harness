@@ -25,8 +25,24 @@ public sealed class GraphSkillEvidenceStoreTests
         _sut = NewStore(StubAmbientRequestScope.None());
     }
 
-    private GraphSkillEvidenceStore NewStore(StubAmbientRequestScope ambient) =>
-        new(_graphStore, ambient, _time, Mock.Of<ILogger<GraphSkillEvidenceStore>>());
+    private GraphSkillEvidenceStore NewStore(StubAmbientRequestScope ambient, bool expiredRecordsAreDeleted = true) =>
+        new(_graphStore, ambient, _time, expiredRecordsAreDeleted, Mock.Of<ILogger<GraphSkillEvidenceStore>>());
+
+    /// <summary>
+    /// A host that started with compliance off has no retention sweep, and switching capture on later by a
+    /// configuration reload does not start one. Startup cannot see that switch, so the store itself must refuse:
+    /// a record written here would outlive its retention period for good.
+    /// </summary>
+    [Fact]
+    public async Task SaveAsync_HostStartedWithoutTheRetentionSweep_RefusesAndWritesNothing()
+    {
+        var store = NewStore(StubAmbientRequestScope.None(), expiredRecordsAreDeleted: false);
+
+        var result = await store.SaveAsync(Build(), CancellationToken.None);
+
+        result.IsSuccess.Should().BeFalse();
+        (await _graphStore.GetAllNodesAsync()).Should().BeEmpty("nothing may be written that will never be deleted");
+    }
 
     private static SkillEvidenceSearchCriteria For(string skillId, int maxResults = 500) => new()
     {
