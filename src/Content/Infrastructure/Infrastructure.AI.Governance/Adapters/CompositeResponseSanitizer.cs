@@ -51,7 +51,7 @@ internal sealed class CompositeResponseSanitizer : ICompositeResponseSanitizer
             .ToArray();
     }
 
-    public SanitizationResult Sanitize(string content, string? toolName = null)
+    public SanitizationResult Sanitize(string content, string? toolName = null, SanitizationBudget? budget = null)
     {
         if (string.IsNullOrEmpty(content))
             return SanitizationResult.Clean(content ?? string.Empty);
@@ -66,7 +66,7 @@ internal sealed class CompositeResponseSanitizer : ICompositeResponseSanitizer
             SanitizationResult result;
             try
             {
-                result = sanitizer.Sanitize(currentContent, toolName);
+                result = sanitizer.Sanitize(currentContent, toolName, budget);
             }
             catch (RegexMatchTimeoutException ex)
             {

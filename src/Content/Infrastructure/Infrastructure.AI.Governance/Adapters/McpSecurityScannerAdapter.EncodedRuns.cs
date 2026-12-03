@@ -51,10 +51,10 @@ internal sealed partial class McpSecurityScannerAdapter
         }
 
         var runs = EncodedRuns.FromMatches(raw, matches);
-        var budget = EncodedRuns.JudgingBudget;
+        var budget = new SanitizationBudget();
         foreach (var run in runs)
         {
-            if (!EncodedRuns.IsKept(raw.AsSpan(run.Index, run.Length), ref budget))
+            if (!EncodedRuns.IsKept(raw.AsSpan(run.Index, run.Length), budget))
             {
                 AddEncodedRunThreat(threats);
                 return;

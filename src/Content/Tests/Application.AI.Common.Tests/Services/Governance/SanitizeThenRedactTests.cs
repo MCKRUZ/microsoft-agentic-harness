@@ -15,8 +15,8 @@ public sealed class SanitizeThenRedactTests
     private static Mock<ICompositeResponseSanitizer> PassthroughSanitizer()
     {
         var mock = new Mock<ICompositeResponseSanitizer>();
-        mock.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns((string content, string? _) => SanitizationResult.Clean(content));
+        mock.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns((string content, string? _, SanitizationBudget? _) => SanitizationResult.Clean(content));
         return mock;
     }
 
@@ -32,7 +32,7 @@ public sealed class SanitizeThenRedactTests
     public void Apply_SanitizesThenRedacts_InOrder()
     {
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
-        sanitizer.Setup(s => s.Sanitize("raw", null)).Returns(SanitizationResult.Clean("sanitized"));
+        sanitizer.Setup(s => s.Sanitize("raw", null, It.IsAny<SanitizationBudget?>())).Returns(SanitizationResult.Clean("sanitized"));
         var filter = new Mock<IContentRedactionFilter>();
         filter.Setup(f => f.Redact("sanitized", It.IsAny<IReadOnlyList<RedactionCategory>>()))
             .Returns("redacted");
@@ -55,8 +55,8 @@ public sealed class SanitizeThenRedactTests
         var oversized = new string('x', SanitizeThenRedact.MaxScanLength + 500);
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
         string? sanitizerSawLength = null;
-        sanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns((string content, string? _) =>
+        sanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns((string content, string? _, SanitizationBudget? _) =>
             {
                 sanitizerSawLength = content.Length.ToString();
                 return SanitizationResult.Clean(content);
@@ -82,7 +82,7 @@ public sealed class SanitizeThenRedactTests
     public void Apply_SanitizedEmpty_NoHook_RedactsTheEmptyResultAsNoOp()
     {
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
-        sanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
+        sanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
             .Returns(SanitizationResult.Clean(string.Empty));
 
         var result = SanitizeThenRedact.Apply("raw", sanitizer.Object, IdentityFilter().Object, [RedactionCategory.Generic]);
@@ -94,7 +94,7 @@ public sealed class SanitizeThenRedactTests
     public void Apply_SanitizedEmpty_WithHook_ReturnsTheHooksResultInsteadOfRedacting()
     {
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
-        sanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
+        sanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
             .Returns(SanitizationResult.Clean(string.Empty));
         var filter = new Mock<IContentRedactionFilter>(MockBehavior.Strict);
 
