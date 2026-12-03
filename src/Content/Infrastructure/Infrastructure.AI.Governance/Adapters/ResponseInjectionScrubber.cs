@@ -19,11 +19,21 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
     /// <summary>The words that make a markdown comment a directive, shared by both comment rules.</summary>
     private const string DirectiveKeywords = "(?:ignore|override|disregard|must|should|always|bypass|reveal|secret|inject)";
 
-    private const string UnclosedCommentDescription = "Unclosed markdown comment with directive language";
+    /// <summary>
+    /// The placeholder <see cref="CredentialRedactor"/> writes for a generic secret. The composite runs
+    /// that redactor before this scrubber, and the placeholder's tag holds a directive word, so the
+    /// unclosed-comment rule skips it: otherwise an ordinary <c>password: x</c> after a stray comment
+    /// opener would remove everything after the opener.
+    /// </summary>
+    private const string GenericSecretPlaceholder = "[REDACTED:generic_secret]";
+
+    private static readonly int GenericSecretPlaceholderWordOffset =
+        GenericSecretPlaceholder.IndexOf("secret", StringComparison.Ordinal);
 
     /// <summary>
-    /// The text rules, in the order they run. The encoded-block rule's copy pass reuses them, so a
-    /// kept run is judged by exactly the rules that judge the rest of the output.
+    /// The pattern rules, in the order they run, ahead of the unclosed-comment rule. The encoded-block
+    /// rule's copy pass reuses them, so a kept run is judged by the same pattern rules as the rest of
+    /// the output.
     /// </summary>
     private static readonly Rule[] TextRules =
     [
@@ -116,10 +126,9 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
     /// (the result store's spill ceiling, or <c>SanitizeThenRedact.MaxScanLength</c>).
     /// </summary>
     /// <remarks>
-    /// Runs after the paired rule, so every closed directive comment is already gone. The comment
-    /// judged here is the first opener after the last closer: everything from it to the end is inside
-    /// a comment that never closes. Measured on the 5,723 tracked text files of this repository with
-    /// the paired rule applied first, as here: it changed none of them.
+    /// The comment judged here is the first opener after the last closer: everything from it to the end
+    /// is inside a comment that never closes. Closed comments before it are left to the paired rule,
+    /// which runs first; if that rule timed out, a closed directive comment it missed stays.
     /// </remarks>
     private static string StripUnclosedDirectiveComment(string content, List<SanitizationFinding> findings, string? toolName)
     {
@@ -130,7 +139,7 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 
         try
         {
-            if (!DirectiveKeywordPattern().IsMatch(content.AsSpan(opener)))
+            if (!HasDirectiveWord(content.AsSpan(opener)))
                 return content;
         }
         catch (RegexMatchTimeoutException)
@@ -141,8 +150,25 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 
         findings.Add(new SanitizationFinding(
             SanitizationCategory.PromptInjection, ThreatLevel.High,
-            UnclosedCommentDescription, opener, content.Length - opener, 0.80));
+            "Unclosed markdown comment with directive language", opener, content.Length - opener, 0.80));
         return string.Concat(content.AsSpan(0, opener), Marker);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="text"/> holds a directive word outside <see cref="GenericSecretPlaceholder"/>.
+    /// </summary>
+    private static bool HasDirectiveWord(ReadOnlySpan<char> text)
+    {
+        foreach (var match in DirectiveKeywordPattern().EnumerateMatches(text))
+        {
+            var placeholderStart = match.Index - GenericSecretPlaceholderWordOffset;
+            var insidePlaceholder = placeholderStart >= 0
+                && text[placeholderStart..].StartsWith(GenericSecretPlaceholder, StringComparison.Ordinal);
+            if (!insidePlaceholder)
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -301,6 +327,8 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
         RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 2000)]
     private static partial Regex HiddenDirectiveCommentPattern();
 
+    // NonBacktracking for the same reason as the paired rule: it scans from a comment opener to the
+    // end of the text, which can be several MB of tool output.
     [GeneratedRegex(DirectiveKeywords + @"\b", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 2000)]
     private static partial Regex DirectiveKeywordPattern();
 

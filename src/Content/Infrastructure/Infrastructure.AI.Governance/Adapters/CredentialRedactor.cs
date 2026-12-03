@@ -106,10 +106,9 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
     /// <c>SanitizeThenRedact.MaxScanLength</c>) would otherwise keep its body in plain text.
     /// </summary>
     /// <remarks>
-    /// Runs after the paired rule, so every header still present has no END marker after it, and the
-    /// first one starts everything left unclosed. Measured on the 5,723 tracked text files of this
-    /// repository with the paired rule applied first, as here: it changed one, an evaluation prompt
-    /// that ends on a bare header on purpose.
+    /// Runs after the paired rule, which redacts every closed key, so the first header still present
+    /// starts everything left unclosed. If the paired rule timed out, a closed key is still present and
+    /// this redacts from its header to the end: more than needed, but nothing leaks.
     /// </remarks>
     private static string RedactUnclosedPrivateKey(string content, List<SanitizationFinding> findings, string? toolName)
     {
@@ -187,6 +186,7 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
         RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 2000)]
     private static partial Regex PrivateKeyPattern();
 
+    // A fixed string with one optional group, so the default engine already runs in linear time.
     [GeneratedRegex(@"-----BEGIN " + PrivateKeyTypes + @"PRIVATE KEY-----", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex PrivateKeyHeaderPattern();
 

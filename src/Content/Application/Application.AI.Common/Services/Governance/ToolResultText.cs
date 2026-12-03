@@ -233,11 +233,22 @@ internal static class ToolResultText
     /// truncation happened, since (unlike <see cref="PreCutForScan(object?, int, int, string, bool?)"/>'s
     /// caller) nothing else here reports it (#521: the pipeline's <c>object?</c>-shaped cut needed this
     /// to decide whether to spill the full text for later retrieval; before, it had no truncation
-    /// signal of its own).
+    /// signal of its own). <c>false</c> when <paramref name="alwaysEmbedMarker"/> only appended the
+    /// marker, since nothing was cut by this call.
     /// </returns>
+    /// <param name="isFromMcp">Whether the result came from an MCP tool, which decides how a serialized content array is recognized.</param>
+    /// <param name="alwaysEmbedMarker">
+    /// When <see langword="true"/>, the marker appears in the result even when this call cuts nothing:
+    /// it is appended to the last text-carrying block, and that block is cut only as far as needed to
+    /// make room. For a caller that already knows text was dropped earlier — the pipeline's scan-cost
+    /// pre-cut — but whose sanitizers may have removed everything from some point to the end of the
+    /// scanned text, taking any marker placed at that earlier cut with it. The emitted total still never
+    /// exceeds <paramref name="ceiling"/>; a ceiling too small to hold the marker drops it, as an
+    /// ordinary cut does.
+    /// </param>
     public static (object? Result, bool Dropped) Bound(
-        object? result, int ceiling, string marker, bool? isFromMcp = null) =>
-        BudgetedCut(result, ceiling, marker, isFromMcp);
+        object? result, int ceiling, string marker, bool? isFromMcp = null, bool alwaysEmbedMarker = false) =>
+        BudgetedCut(result, ceiling, marker, isFromMcp, alwaysEmbedMarker);
 
     /// <summary>
     /// Cuts the free text carried by <paramref name="result"/> to a scan-cost-bounded region — the total
@@ -259,7 +270,10 @@ internal static class ToolResultText
     /// reports truncation through its own out-parameter instead (OR the returned <c>Dropped</c> flag
     /// into it) — the marker the model sees then comes from the later <see cref="Bound"/> call alone,
     /// and a second one here would be redundant noise inside the still-scanned region.
-    /// <strong>A caller with no such out-parameter must pass a real marker</strong>, or a drop this
+    /// The same holds when the caller passes the returned <c>Dropped</c> flag to
+    /// <see cref="Bound"/>'s <c>alwaysEmbedMarker</c>, which places the marker after sanitizing and
+    /// so cannot lose it to a sanitizer that removes text up to the end of the scanned region.
+    /// <strong>A caller with neither must pass a real marker</strong>, or a drop this
     /// method makes is invisible whenever the sanitize/redact pass that follows shrinks the surviving
     /// text back under <paramref name="ceiling"/> — the one case <see cref="Bound"/>'s own cut never
     /// fires to leave a marker of its own. This is what ties a prefix DIRECTLY to being reported as one,
@@ -301,7 +315,7 @@ internal static class ToolResultText
     /// <c>Dropped</c> back, not in how the walk itself works.
     /// </summary>
     private static (object? Result, bool Dropped) BudgetedCut(
-        object? result, int ceiling, string marker, bool? isFromMcp)
+        object? result, int ceiling, string marker, bool? isFromMcp, bool alwaysEmbedMarker = false)
     {
         // #565: ExtractText rejoins a multi-block result with Environment.NewLine between blocks, but
         // this per-block walk previously summed only raw block lengths against `ceiling` — under-
@@ -313,7 +327,12 @@ internal static class ToolResultText
         // settlement that originally surfaced the gap. Math.Max floors at 0 rather than going negative
         // when the reserve alone would exceed the ceiling — every block then gets cut to nothing on
         // first touch, which is the correct degenerate answer for an unreasonably small ceiling.
-        var remaining = Math.Max(0, ceiling - SeparatorReserve(result, isFromMcp));
+        var budget = Math.Max(0, ceiling - SeparatorReserve(result, isFromMcp));
+        // alwaysEmbedMarker holds the marker's length back from the text, so appending it when nothing
+        // else is cut cannot push the total past the ceiling. A cut hands the held-back room to its own
+        // marker instead, so the cut lands exactly where an ordinary one would at the same ceiling.
+        var markerReserve = alwaysEmbedMarker ? Math.Min(marker.Length, budget) : 0;
+        var remaining = budget - markerReserve;
         var dropped = false;
 
         var transformed = Transform(result, text =>
@@ -325,12 +344,33 @@ internal static class ToolResultText
             }
 
             dropped = true;
-            var (cut, _) = BoundedText.Cap(text, remaining, marker);
+            var (cut, _) = BoundedText.Cap(text, remaining + markerReserve, marker, alwaysEmbedMarker);
             remaining = 0;
+            markerReserve = 0;
             return cut;
         }, isFromMcp);
 
+        if (alwaysEmbedMarker && !dropped && markerReserve == marker.Length)
+            transformed = AppendToLastTextBlock(transformed, marker, isFromMcp);
+
         return (transformed, dropped);
+    }
+
+    /// <summary>
+    /// Appends <paramref name="marker"/> to the last text value <see cref="Transform"/> visits in
+    /// <paramref name="result"/>, keeping its shape. Leaves a result with no text value unchanged.
+    /// </summary>
+    private static object? AppendToLastTextBlock(object? result, string marker, bool? isFromMcp)
+    {
+        var textBlocks = 0;
+        Transform(result, text =>
+        {
+            textBlocks++;
+            return text;
+        }, isFromMcp);
+
+        var visited = 0;
+        return Transform(result, text => ++visited == textBlocks ? text + marker : text, isFromMcp);
     }
 
     /// <summary>

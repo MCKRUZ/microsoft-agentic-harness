@@ -128,16 +128,21 @@ public sealed class CredentialRedactorTests
     [Fact]
     public void Sanitize_UnclosedBeginMarkerOverMillionsOfCharacters_IsRedactedQuickly()
     {
-        // The ReDoS this pattern is exposed to: a BEGIN marker with no matching END makes the paired
-        // pattern search to the end of the text for a marker that never arrives. NonBacktracking keeps
-        // that search linear; the unclosed-key rule then redacts the body instead of passing it.
-        var content = "-----BEGIN RSA " + "PRIVATE KEY-----\n" + new string('M', 3_000_000);
+        // The ReDoS this pattern is exposed to: with no END marker, the paired pattern searches to the
+        // end of the text once per BEGIN header, so many headers make the cost quadratic under the
+        // default engine. NonBacktracking keeps it linear; the unclosed-key rule then redacts the body
+        // instead of passing it. Without NonBacktracking the paired rule times out, which it reports and
+        // survives, so the timeout count is what catches it.
+        var content = string.Concat(Enumerable.Repeat("-----BEGIN RSA " + "PRIVATE KEY-----\nMMMMMMMM\n", 70_000));
+        var tool = $"unclosed-key-{Guid.NewGuid():N}";
+        SanitizationResult? result = null;
 
         var timer = System.Diagnostics.Stopwatch.StartNew();
-        var result = _redactor.Sanitize(content);
+        var timeouts = RegexTimeoutAssertions.CountTimeouts(tool, () => result = _redactor.Sanitize(content, tool));
         timer.Stop();
 
-        Assert.Equal("[REDACTED:private_key]", result.SanitizedContent);
+        Assert.Equal("[REDACTED:private_key]", result!.SanitizedContent);
+        Assert.Equal(0, timeouts);
         Assert.True(timer.ElapsedMilliseconds < 2000, $"took {timer.ElapsedMilliseconds} ms");
     }
 

@@ -209,8 +209,9 @@ public sealed partial class FileSystemToolResultStore : IToolResultStore
         // treat a missing closing marker as never closed: a directive comment or a private key with no
         // closer after it is removed from its opener to the end of the region
         // (ResponseInjectionScrubber.StripUnclosedDirectiveComment,
-        // CredentialRedactor.RedactUnclosedPrivateKey), so this cut cannot leave the first half of
-        // either in the stored copy. The same holds for SanitizeThenRedact.MaxScanLength and
+        // CredentialRedactor.RedactUnclosedPrivateKey), so this cut does not leave the first half of
+        // either in the stored copy unless that rule's own regex times out (each rule fails open on a
+        // timeout and records it). The same holds for SanitizeThenRedact.MaxScanLength and
         // ToolCallAdmissionPipeline's pre-cut, which also cut before sanitizing.
         // Sanitize runs BEFORE redact, mirroring ToolResultText.SanitizeAndRedact's own ordering: an
         // injection payload is stripped before the now-shorter, already-inert text is scanned for

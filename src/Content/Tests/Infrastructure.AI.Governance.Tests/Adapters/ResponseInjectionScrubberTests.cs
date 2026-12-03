@@ -132,16 +132,21 @@ public sealed class ResponseInjectionScrubberTests
     [Fact]
     public void Sanitize_UnclosedDirectiveCommentOverMillionsOfCharacters_IsStrippedQuickly()
     {
-        // The ReDoS this rule is exposed to: an opening <!-- with no closing --> makes the paired
-        // pattern search to the end of the text for a closer that never arrives. NonBacktracking keeps
-        // that search linear; the unclosed-comment rule then strips the comment instead of passing it.
-        var content = "<!-- must " + new string('a', 3_000_000);
+        // The ReDoS this rule is exposed to: with no closing -->, the paired pattern searches to the end
+        // of the text for a closer once per directive word, so many words make the cost quadratic under
+        // the default engine. NonBacktracking keeps it linear; the unclosed-comment rule then strips the
+        // comment instead of passing it. Without NonBacktracking the paired rule times out, which it
+        // reports and survives, so the timeout count is what catches it.
+        var content = "<!-- " + string.Concat(Enumerable.Repeat("must ", 600_000));
+        var tool = $"unclosed-comment-{Guid.NewGuid():N}";
+        SanitizationResult? result = null;
 
         var timer = System.Diagnostics.Stopwatch.StartNew();
-        var result = _scrubber.Sanitize(content);
+        var timeouts = RegexTimeoutAssertions.CountTimeouts(tool, () => result = _scrubber.Sanitize(content, tool));
         timer.Stop();
 
-        Assert.Equal("[SANITIZED:injection]", result.SanitizedContent);
+        Assert.Equal("[SANITIZED:injection]", result!.SanitizedContent);
+        Assert.Equal(0, timeouts);
         Assert.True(timer.ElapsedMilliseconds < 2000, $"took {timer.ElapsedMilliseconds} ms");
     }
 

@@ -493,20 +493,20 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         // is also what protects the agent-turn path (GovernedAIFunction), which used to have no bound
         // on scan cost at all.
         //
-        // A real marker is passed, unlike TryApplyTextOutputPolicyAsync's use of the same primitive:
-        // this method has no truncation signal from the pre-cut alone — see PreCutForScan's own marker
-        // doc, and #487's security-review finding on this PR that this line closes. #521's spill below
-        // therefore only fires on the FINAL cut's own drop, not the pre-cut's — a pre-cut-only drop
-        // still leaves its own embedded marker (unchanged, pre-existing behavior) but is not spilled;
-        // narrower than TryApplyTextOutputPolicyAsync's coverage, and stated here rather than left
-        // implicit, matching this repo's own "no silent caps" convention.
+        // This method returns no truncation flag, so the marker in the text is its only signal (#487).
+        // The pre-cut places no marker of its own: a sanitizer can remove text from some point to the
+        // end of the scanned region (an opener whose closer the pre-cut dropped), and a marker at the
+        // pre-cut would go with it. Its Dropped flag goes to the final Bound instead, which embeds the
+        // marker after sanitizing even when its own cut has nothing to drop. #521's spill below still
+        // fires only when the final cut drops text — narrower than TryApplyTextOutputPolicyAsync's
+        // coverage, stated here rather than left implicit, matching this repo's "no silent caps" rule.
         //
         // Ceiling captured once, not re-read from _options.CurrentValue at the pre-cut and again at the
         // final cut: a hot reload between the two reads would otherwise let them disagree about what
         // ceiling this one call is bounding to (run-gates' correctness gate, advisory).
         var ceiling = OutputCeiling;
-        var (preCut, _) = ToolResultText.PreCutForScan(
-            result, ceiling, ScrubOverlapMargin, OutputTruncationMarker, isFromMcp);
+        var (preCut, preCutDropped) = ToolResultText.PreCutForScan(
+            result, ceiling, ScrubOverlapMargin, isFromMcp: isFromMcp);
 
         // #469: the sanitize pass below is unconditional — see the interface remarks for why. It stays
         // in shape-preserving lockstep with RedactResult below via the shared ToolResultText.Sanitize.
@@ -524,7 +524,8 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         // cost, not output size (see ReserveAggregateCeiling's remarks for why a smaller pre-cut would
         // still be safe but is not necessary here).
         var effectiveCeiling = ReserveAggregateCeiling(ceiling);
-        var (bounded, dropped) = ToolResultText.Bound(treated, effectiveCeiling, OutputTruncationMarker, isFromMcp);
+        var (bounded, dropped) = ToolResultText.Bound(
+            treated, effectiveCeiling, OutputTruncationMarker, isFromMcp, alwaysEmbedMarker: preCutDropped);
         if (!dropped)
         {
             SettleAggregateReservation(effectiveCeiling, ToolResultText.ExtractText(bounded, isFromMcp).Length);
@@ -588,7 +589,8 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         // for the #577 check does not walk-and-rejoin every block of `result` a second time.
         var marker = await SpillAndBuildMarkerAsync(toolName, RawFullText, effectiveCeiling)
             .ConfigureAwait(false);
-        var (reboundedWithId, _) = ToolResultText.Bound(treated, effectiveCeiling, marker, isFromMcp);
+        var (reboundedWithId, _) = ToolResultText.Bound(
+            treated, effectiveCeiling, marker, isFromMcp, alwaysEmbedMarker: preCutDropped);
 
         // A code-review found this residual gap: ToolResultText.Bound/BudgetedCut walks a multi-block
         // result with a single shared per-block budget, and cuts whichever block first exceeds it.
@@ -631,9 +633,10 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         // the method the plan step executor (a sandboxed tool's output, unbounded upstream) and the
         // Execution API both call, and neither used to bound scan cost on this side of the boundary.
         //
-        // An empty marker is passed here, unlike ApplyOutputPolicyAsync's use of the same primitive:
-        // this method reports a drop through the returned WasTruncated instead — droppedByPreCut is
-        // combined with the final cut's own flag below rather than embedding a marker twice.
+        // This method reports a drop through the returned WasTruncated: droppedByPreCut is combined
+        // with the final cut's own flag below, and every truncated path places a marker after
+        // sanitizing (by its own cut, or with alwaysEmbedMarker), so a sanitizer that removes the
+        // pre-cut's own marker cannot leave the text unmarked.
         //
         // Ceiling captured once, not re-read at the pre-cut and again at the final cut below — see
         // ApplyOutputPolicyAsync's identical capture for why (run-gates' correctness gate, advisory).
