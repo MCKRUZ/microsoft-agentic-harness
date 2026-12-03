@@ -121,19 +121,11 @@ public sealed class BundleRunExecutor : IBundleRunExecutor
         if (record.Status != BundleRunStatus.Queued)
             return BundleRunExecution.AlreadyClaimed(record);
 
-        // One DI scope for the whole run. Required, not optional: a host that registers no scope writer cannot
-        // tell the run who it is acting for, and the run would act as no one, which the knowledge stores read
-        // as the shared default tenant.
-        await using var runScope = _scopeFactory.CreateAsyncScope();
-        var scopeWriter = runScope.ServiceProvider.GetService<IKnowledgeScopeWriter>();
+        // One DI scope for the whole run, holding the writer that publishes the caller's identity for it.
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var scopeWriter = ResolveScopeWriter(scope.ServiceProvider, jobId);
         if (scopeWriter is null)
-        {
-            _logger.LogError(
-                "Bundle run {JobId} cannot execute: this host registers no {Writer}, so the run's identity "
-                + "cannot be established and it must not run unscoped.",
-                jobId, nameof(IKnowledgeScopeWriter));
             return FailBeforeStart(record, "This host cannot establish the run's identity.");
-        }
 
         // Acquire the handle BEFORE claiming Running: a run whose handle expired before pickup is failed
         // straight from Queued (never stamped with a start time). While the run holds the lease the sweeper
@@ -154,8 +146,27 @@ public sealed class BundleRunExecutor : IBundleRunExecutor
         if (running is null)
             return BundleRunExecution.AlreadyClaimed(record);
 
-        return await DriveAsync(running, lease, new RunServices(runScope.ServiceProvider, scopeWriter), cancellationToken)
+        return await DriveAsync(running, lease, new RunScope(scope.ServiceProvider, scopeWriter), cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Resolves the writer that publishes the run's identity. Required, not optional: a host that registers none
+    /// cannot tell the run who it is acting for, and the run would act as no one, which the knowledge stores read
+    /// as the shared default tenant. Returns null, after logging, so the caller refuses the run.
+    /// </summary>
+    private IKnowledgeScopeWriter? ResolveScopeWriter(IServiceProvider services, string jobId)
+    {
+        var scopeWriter = services.GetService<IKnowledgeScopeWriter>();
+        if (scopeWriter is null)
+        {
+            _logger.LogError(
+                "Bundle run {JobId} cannot execute: this host registers no {Writer}, so the run's identity "
+                + "cannot be established and it must not run unscoped.",
+                jobId, nameof(IKnowledgeScopeWriter));
+        }
+
+        return scopeWriter;
     }
 
     /// <summary>Fails a run straight from <see cref="BundleRunStatus.Queued"/>, so it never carries a start time.</summary>
@@ -172,10 +183,10 @@ public sealed class BundleRunExecutor : IBundleRunExecutor
     }
 
     /// <summary>The run's DI scope and the writer that publishes the caller's identity for it.</summary>
-    private sealed record RunServices(IServiceProvider Provider, IKnowledgeScopeWriter ScopeWriter);
+    private sealed record RunScope(IServiceProvider Provider, IKnowledgeScopeWriter ScopeWriter);
 
     private async Task<BundleRunExecution> DriveAsync(
-        BundleRunRecord running, IBundleHandleLease lease, RunServices services, CancellationToken cancellationToken)
+        BundleRunRecord running, IBundleHandleLease lease, RunScope services, CancellationToken cancellationToken)
     {
         try
         {
@@ -220,7 +231,7 @@ public sealed class BundleRunExecutor : IBundleRunExecutor
     private async Task<ConversationResult> RunConversationAsync(
         BundleRunRecord record,
         StagedBundle staged,
-        RunServices services,
+        RunScope services,
         CancellationToken cancellationToken)
     {
         // Armed around the WHOLE run, not just the conversation core below: WithBundleOwnedToolGrantsAsync

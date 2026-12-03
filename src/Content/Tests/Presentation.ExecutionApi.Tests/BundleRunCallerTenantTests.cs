@@ -31,7 +31,7 @@ public sealed class BundleRunCallerTenantTests
                         HeaderIdentityAuthenticationHandler.SchemeName, _ => { });
                 services.AddSingleton<IRequestHandler<RunBundleCommand, Result<RunBundleResult>>>(capture);
             }));
-        var client = factory.CreateClient();
+        using var client = factory.CreateClient();
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/bundles/handle-1/runs")
         {
@@ -39,7 +39,7 @@ public sealed class BundleRunCallerTenantTests
         };
         request.Headers.Add(HeaderIdentityAuthenticationHandler.UserHeader, "user-a");
         request.Headers.Add(HeaderIdentityAuthenticationHandler.TenantHeader, "tenant-a");
-        await client.SendAsync(request);
+        using var response = await client.SendAsync(request);
 
         capture.Received.Should().NotBeNull("the run command must reach its handler");
         capture.Received!.OwnerId.Should().Be("user-a");
