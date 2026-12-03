@@ -32,6 +32,7 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
         sanitized = ScanAndRedact(sanitized, ApiKeyPattern(), "api_key", ThreatLevel.High, 0.90, findings, toolName);
         sanitized = ScanAndRedact(sanitized, SlackTokenPattern(), "slack_token", ThreatLevel.High, 0.95, findings, toolName);
         sanitized = ScanAndRedact(sanitized, PrivateKeyPattern(), "private_key", ThreatLevel.High, 0.95, findings, toolName);
+        sanitized = RedactUnclosedPrivateKey(sanitized, findings, toolName);
         sanitized = ScanAndRedact(sanitized, BasicAuthPattern(), "basic_auth", ThreatLevel.High, 0.85, findings, toolName);
         sanitized = ScanAndRedact(sanitized, GenericSecretPattern(), "generic_secret", ThreatLevel.High, 0.70, findings, toolName);
 
@@ -43,7 +44,7 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
 
     /// <summary>
     /// Security-review finding (HIGH): <see cref="CompositeResponseSanitizer"/>'s own per-sanitizer
-    /// catch fails open at the wrong granularity — a timeout on ONE pattern here (nine run per call)
+    /// catch fails open at the wrong granularity — a timeout on ONE pattern here (several run per call)
     /// used to unwind this whole method, silently dropping redaction for every OTHER pattern in the
     /// same call, not just the one that timed out. Catching per pattern, here, means a timeout costs
     /// exactly one rule; the composite's own catch remains as a floor for a consumer-supplied
@@ -68,9 +69,7 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
         }
         catch (RegexMatchTimeoutException)
         {
-            GovernanceMetrics.SanitizerTimeouts.Add(1,
-                new KeyValuePair<string, object?>(GovernanceConventions.SanitizationCategoryTag, SanitizationCategory.CredentialLeak.ToString()),
-                new KeyValuePair<string, object?>(GovernanceConventions.ToolName, toolName ?? "unknown"));
+            RecordTimeout(toolName);
             return content;
         }
 
@@ -86,9 +85,7 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
         }
         catch (RegexMatchTimeoutException)
         {
-            GovernanceMetrics.SanitizerTimeouts.Add(1,
-                new KeyValuePair<string, object?>(GovernanceConventions.SanitizationCategoryTag, SanitizationCategory.CredentialLeak.ToString()),
-                new KeyValuePair<string, object?>(GovernanceConventions.ToolName, toolName ?? "unknown"));
+            RecordTimeout(toolName);
             return content;
         }
 
@@ -101,6 +98,45 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
 
         return redacted;
     }
+
+    /// <summary>
+    /// Redacts a private key whose END marker never arrives, from its BEGIN header to the end of the
+    /// text. <see cref="PrivateKeyPattern"/> needs both markers, so a key whose END marker a length cut
+    /// removed before this scan (the result store's spill ceiling, or
+    /// <c>SanitizeThenRedact.MaxScanLength</c>) would otherwise keep its body in plain text.
+    /// </summary>
+    /// <remarks>
+    /// Runs after the paired rule, so every header still present has no END marker after it, and the
+    /// first one starts everything left unclosed. Measured on the 5,723 tracked text files of this
+    /// repository with the paired rule applied first, as here: it changed one, an evaluation prompt
+    /// that ends on a bare header on purpose.
+    /// </remarks>
+    private static string RedactUnclosedPrivateKey(string content, List<SanitizationFinding> findings, string? toolName)
+    {
+        Match header;
+        try
+        {
+            header = PrivateKeyHeaderPattern().Match(content);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            RecordTimeout(toolName);
+            return content;
+        }
+
+        if (!header.Success)
+            return content;
+
+        findings.Add(new SanitizationFinding(
+            SanitizationCategory.CredentialLeak, ThreatLevel.High,
+            "Detected private_key with no end marker in tool output", header.Index, content.Length - header.Index, 0.95));
+        return string.Concat(content.AsSpan(0, header.Index), "[REDACTED:private_key]");
+    }
+
+    private static void RecordTimeout(string? toolName) =>
+        GovernanceMetrics.SanitizerTimeouts.Add(1,
+            new KeyValuePair<string, object?>(GovernanceConventions.SanitizationCategoryTag, SanitizationCategory.CredentialLeak.ToString()),
+            new KeyValuePair<string, object?>(GovernanceConventions.ToolName, toolName ?? "unknown"));
 
     // Security-review finding: FileSystemToolResultStore's write-time scan (#559-563) runs this chain
     // over up to MaxSpillChars+8KB of attacker-influenceable tool output — several MB by default, far
@@ -141,16 +177,21 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
     // RedactionCategory has no private-key member, so this pattern is the ONLY control for
     // "-----BEGIN ... PRIVATE KEY-----" — nothing else in the chain backs it up.
     // RegexOptions.NonBacktracking fixes the actual ReDoS (linear time by construction, no distance
-    // cap needed) without trading away coverage: a 2.9 MB unclosed BEGIN marker (the pathological
-    // non-matching case) completes in single-digit milliseconds, and a key body of any real size still
-    // matches in full.
+    // cap needed) without trading away coverage: a key body of any real size still matches in full.
+    // A key with no END marker never matches here; RedactUnclosedPrivateKey handles it.
     // Also widened the key-type prefix to cover OpenSSH's own format (`ssh-keygen`'s default since
     // 2014) and an encrypted PKCS8 container, neither of which the original three-type list covered —
     // both are common private-key export formats this pattern previously let through unredacted.
     [GeneratedRegex(
-        @"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----",
+        @"-----BEGIN " + PrivateKeyTypes + @"PRIVATE KEY-----[\s\S]*?-----END " + PrivateKeyTypes + @"PRIVATE KEY-----",
         RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 2000)]
     private static partial Regex PrivateKeyPattern();
+
+    [GeneratedRegex(@"-----BEGIN " + PrivateKeyTypes + @"PRIVATE KEY-----", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex PrivateKeyHeaderPattern();
+
+    /// <summary>The key types both private-key rules accept, so the two cannot drift apart.</summary>
+    private const string PrivateKeyTypes = "(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?";
 
     [GeneratedRegex(@"Basic [A-Za-z0-9+/]{10,}={0,2}", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex BasicAuthPattern();

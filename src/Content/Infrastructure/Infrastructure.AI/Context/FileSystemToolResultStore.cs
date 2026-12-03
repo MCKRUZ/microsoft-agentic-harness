@@ -204,15 +204,14 @@ public sealed partial class FileSystemToolResultStore : IToolResultStore
         // revision noted below). Sanitizing here, unconditionally, over the same widened scan region,
         // before ANY page boundary exists, closes the SPECIFIC bypass this revision targets — a
         // page-fetch offset the caller chooses can no longer split a pattern that no longer exists in
-        // the stored copy. It does not, by itself, make a pattern's own MATCH window unbounded: a
-        // sanitizer rule that itself requires two markers within one scan (e.g. an opening and closing
-        // HTML comment tag) can still be defeated by padding between them past scanCeiling, the same
-        // scan-window limitation ToolCallAdmissionPipeline's own bounded pre-cut already had before
-        // this revision, just at a much larger default ceiling now (MaxSpillChars, not the model-facing
-        // ceiling). Tracked as a follow-up rather than fixed here: raising the ceiling further trades
-        // directly against unbounded regex scan cost on attacker-controlled input, the same tension
-        // SanitizeThenRedact.MaxScanLength already exists to bound elsewhere, and resolving it properly
-        // means redesigning the affected patterns, not widening this one call site further.
+        // the stored copy. The scan reads only scanRegion, so a rule that pairs an opening marker with a
+        // closing one can find the closing marker cut off at scanCeiling. The production sanitizers
+        // treat a missing closing marker as never closed: a directive comment or a private key with no
+        // closer after it is removed from its opener to the end of the region
+        // (ResponseInjectionScrubber.StripUnclosedDirectiveComment,
+        // CredentialRedactor.RedactUnclosedPrivateKey), so this cut cannot leave the first half of
+        // either in the stored copy. The same holds for SanitizeThenRedact.MaxScanLength and
+        // ToolCallAdmissionPipeline's pre-cut, which also cut before sanitizing.
         // Sanitize runs BEFORE redact, mirroring ToolResultText.SanitizeAndRedact's own ordering: an
         // injection payload is stripped before the now-shorter, already-inert text is scanned for
         // secret patterns.
