@@ -1,3 +1,4 @@
+using Domain.AI.Governance;
 using Infrastructure.AI.Governance.Adapters;
 using Xunit;
 
@@ -5,9 +6,9 @@ namespace Infrastructure.AI.Governance.Tests.Adapters;
 
 /// <summary>
 /// The judging budget shared by <see cref="ResponseInjectionScrubber"/> and
-/// <see cref="McpSecurityScannerAdapter"/>: one call judges at most
-/// <see cref="EncodedRuns.JudgingBudget"/> characters of path-shaped runs, so the cost of judging a
-/// large response is bounded. Runs past the budget fall back to the encoded-block rule unjudged:
+/// <see cref="McpSecurityScannerAdapter"/>: one response judges at most
+/// <see cref="SanitizationBudget.JudgingCharacters"/> characters of path-shaped runs, so the cost of
+/// judging a large response is bounded. Runs past the budget fall back to the encoded-block rule unjudged:
 /// the scrubber removes them and the scanner flags the content.
 /// </summary>
 public sealed class EncodedRunBudgetTests
@@ -15,7 +16,7 @@ public sealed class EncodedRunBudgetTests
     /// <summary>A path run both filters keep when it is judged.</summary>
     private const string PathRun = "AI/Orchestration/Magentic/MagenticHitlBridge";
 
-    private static readonly int RunsWithinBudget = EncodedRuns.JudgingBudget / PathRun.Length;
+    private static readonly int RunsWithinBudget = SanitizationBudget.JudgingCharacters / PathRun.Length;
 
     private readonly ResponseInjectionScrubber _scrubber = new();
     private readonly McpSecurityScannerAdapter _scanner = new();
@@ -59,28 +60,35 @@ public sealed class EncodedRunBudgetTests
     [Fact]
     public void IsKept_PathRunExactlyFillingTheBudget_IsJudgedAndUsesItUp()
     {
-        var budget = PathRun.Length;
+        var budget = BudgetWithRemaining(PathRun.Length);
 
-        Assert.True(EncodedRuns.IsKept(PathRun, ref budget));
-        Assert.Equal(0, budget);
+        Assert.True(EncodedRuns.IsKept(PathRun, budget));
+        Assert.Equal(0, budget.RemainingJudgingCharacters);
     }
 
     [Fact]
     public void IsKept_PathRunOneCharacterOverTheBudget_IsNotKeptAndLeavesTheBudget()
     {
-        var budget = PathRun.Length - 1;
+        var budget = BudgetWithRemaining(PathRun.Length - 1);
 
-        Assert.False(EncodedRuns.IsKept(PathRun, ref budget));
-        Assert.Equal(PathRun.Length - 1, budget);
+        Assert.False(EncodedRuns.IsKept(PathRun, budget));
+        Assert.Equal(PathRun.Length - 1, budget.RemainingJudgingCharacters);
     }
 
     [Fact]
     public void IsKept_RunThatIsNotPathShaped_LeavesTheBudgetUntouched()
     {
-        var budget = EncodedRuns.JudgingBudget;
+        var budget = new SanitizationBudget();
 
-        Assert.False(EncodedRuns.IsKept(new string('A', 60), ref budget));
-        Assert.Equal(EncodedRuns.JudgingBudget, budget);
+        Assert.False(EncodedRuns.IsKept(new string('A', 60), budget));
+        Assert.Equal(SanitizationBudget.JudgingCharacters, budget.RemainingJudgingCharacters);
+    }
+
+    private static SanitizationBudget BudgetWithRemaining(int remaining)
+    {
+        var budget = new SanitizationBudget();
+        Assert.True(budget.TrySpendJudging(SanitizationBudget.JudgingCharacters - remaining));
+        return budget;
     }
 
     private static string Lines(int count) => string.Join('\n', Enumerable.Repeat(PathRun, count));

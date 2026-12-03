@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Domain.AI.Governance;
 
 namespace Infrastructure.AI.Governance.Adapters;
 
@@ -15,9 +16,9 @@ namespace Infrastructure.AI.Governance.Adapters;
 /// piece between slashes is under <see cref="MinimumLength"/> characters (the length at which the
 /// same piece written with spaces would itself be a run), and
 /// <see cref="ReadableDecodeCheck.DecodesToReadableText"/> finds no readable decoding. A run ending
-/// in <c>=</c> padding, or longer than <see cref="MaximumPathLength"/>, is never kept. One call
-/// judges at most <see cref="JudgingBudget"/> characters of path-shaped runs; a run past that is not
-/// kept either.
+/// in <c>=</c> padding, or longer than <see cref="MaximumPathLength"/>, is never kept. Judging a
+/// path-shaped run spends its length from the response's <see cref="SanitizationBudget"/>; a run
+/// that does not fit in what is left is not kept either.
 /// </para>
 /// <para>
 /// A kept run is then judged as the same text written with spaces: each filter runs its phrase rules
@@ -36,13 +37,6 @@ internal static class EncodedRuns
     /// to its length.
     /// </summary>
     internal const int MaximumPathLength = 4096;
-
-    /// <summary>
-    /// The most characters of path-shaped runs one call judges. Judging costs time in proportion to
-    /// the characters judged, so this bounds the cost of a large response; a run past the budget is
-    /// not kept, and the encoded-block rule applies to it as if it were not path-shaped.
-    /// </summary>
-    internal const int JudgingBudget = 256 * 1024;
 
     /// <summary>A run's position in the text it was found in.</summary>
     /// <param name="Index">Zero-based index of the run's first character.</param>
@@ -73,17 +67,16 @@ internal static class EncodedRuns
     /// <summary>
     /// <see langword="true"/> when <paramref name="run"/> reads like slash-separated words and does
     /// not decode to readable text. A path-shaped run is judged only while it fits in
-    /// <paramref name="budget"/>, which it then uses up; one that does not fit is not kept.
+    /// <paramref name="budget"/>, which it then spends; one that does not fit is not kept.
+    /// Judging costs time in proportion to the characters judged, so the budget bounds the cost of
+    /// judging one response.
     /// </summary>
     /// <param name="run">The run to judge.</param>
-    /// <param name="budget">
-    /// Characters left to judge in this call: start each call at <see cref="JudgingBudget"/>.
-    /// </param>
-    internal static bool IsKept(ReadOnlySpan<char> run, ref int budget)
+    /// <param name="budget">The judging allowance of the response the run belongs to.</param>
+    internal static bool IsKept(ReadOnlySpan<char> run, SanitizationBudget budget)
     {
-        if (!IsPathShaped(run) || run.Length > budget)
+        if (!IsPathShaped(run) || !budget.TrySpendJudging(run.Length))
             return false;
-        budget -= run.Length;
         return !ReadableDecodeCheck.DecodesToReadableText(run);
     }
 

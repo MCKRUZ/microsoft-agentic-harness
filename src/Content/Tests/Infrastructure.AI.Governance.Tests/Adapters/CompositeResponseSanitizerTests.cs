@@ -52,7 +52,7 @@ public sealed class CompositeResponseSanitizerTests
     {
         public SanitizationCategory Category => category;
 
-        public SanitizationResult Sanitize(string content, string? toolName = null) =>
+        public SanitizationResult Sanitize(string content, string? toolName = null, SanitizationBudget? budget = null) =>
             throw new RegexMatchTimeoutException();
     }
 

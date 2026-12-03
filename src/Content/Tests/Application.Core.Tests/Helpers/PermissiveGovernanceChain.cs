@@ -73,8 +73,8 @@ public static class PermissiveGovernanceChain
 
         var sanitizerMock = new Mock<ICompositeResponseSanitizer>();
         sanitizerMock
-            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns((string content, string? _) => SanitizationResult.Clean(content));
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns((string content, string? _, SanitizationBudget? _) => SanitizationResult.Clean(content));
         services.AddScoped(_ => sanitizerMock.Object);
 
         var redactionFilterMock = new Mock<IContentRedactionFilter>();

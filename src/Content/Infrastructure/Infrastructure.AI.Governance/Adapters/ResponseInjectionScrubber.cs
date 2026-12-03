@@ -36,7 +36,7 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
     public SanitizationCategory Category => SanitizationCategory.PromptInjection;
 
     /// <inheritdoc />
-    public SanitizationResult Sanitize(string content, string? toolName = null)
+    public SanitizationResult Sanitize(string content, string? toolName = null, SanitizationBudget? budget = null)
     {
         if (string.IsNullOrEmpty(content))
             return SanitizationResult.Clean(content ?? string.Empty);
@@ -46,7 +46,7 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 
         foreach (var rule in TextRules)
             sanitized = ScanAndStrip(sanitized, rule, findings, toolName);
-        sanitized = StripEncodedRuns(sanitized, findings, toolName);
+        sanitized = StripEncodedRuns(sanitized, findings, toolName, budget ?? new SanitizationBudget());
 
         if (findings.Count == 0)
             return SanitizationResult.Clean(content);
@@ -115,7 +115,8 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
     /// Every judgement is made outside <see cref="Regex.Replace(string, string)"/>, so none of it
     /// counts against the pattern's match timeout.
     /// </remarks>
-    private static string StripEncodedRuns(string content, List<SanitizationFinding> findings, string? toolName)
+    private static string StripEncodedRuns(
+        string content, List<SanitizationFinding> findings, string? toolName, SanitizationBudget budget)
     {
         MatchCollection matches;
         try
@@ -132,10 +133,9 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
         var runs = EncodedRuns.FromMatches(content, matches);
         var removals = new Rule?[runs.Count];
         var anyKept = false;
-        var budget = EncodedRuns.JudgingBudget;
         for (var i = 0; i < runs.Count; i++)
         {
-            if (EncodedRuns.IsKept(content.AsSpan(runs[i].Index, runs[i].Length), ref budget))
+            if (EncodedRuns.IsKept(content.AsSpan(runs[i].Index, runs[i].Length), budget))
                 anyKept = true;
             else
                 removals[i] = EncodedBlockRule;
