@@ -60,6 +60,7 @@ internal sealed class CompositeResponseSanitizer : ICompositeResponseSanitizer
         var originalContent = content;
         var currentContent = content;
         var allFindings = new List<SanitizationFinding>();
+        budget ??= new SanitizationBudget();
 
         foreach (var sanitizer in _sanitizers)
         {

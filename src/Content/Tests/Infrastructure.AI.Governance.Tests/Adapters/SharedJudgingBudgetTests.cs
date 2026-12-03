@@ -54,7 +54,7 @@ public sealed class SharedJudgingBudgetTests
     }
 
     [Fact]
-    public void Composite_PiecesSharingABudget_RemovesTheRunPastIt()
+    public void Sanitize_ChainPiecesSharingABudget_RemovesTheRunPastIt()
     {
         var composite = new CompositeResponseSanitizer(new IResponseSanitizer[]
         {
@@ -71,5 +71,44 @@ public sealed class SharedJudgingBudgetTests
         Assert.DoesNotContain(PathRun, second.SanitizedContent);
     }
 
+    [Fact]
+    public void Sanitize_ChainWithABudget_HandsThatBudgetToEverySanitizer()
+    {
+        var first = new RecordingSanitizer(SanitizationCategory.CredentialLeak);
+        var second = new RecordingSanitizer(SanitizationCategory.PromptInjection);
+        var budget = new SanitizationBudget();
+
+        new CompositeResponseSanitizer(new IResponseSanitizer[] { first, second }).Sanitize("text", "tool", budget);
+
+        Assert.Same(budget, first.Received);
+        Assert.Same(budget, second.Received);
+    }
+
+    [Fact]
+    public void Sanitize_ChainWithoutABudget_HandsEverySanitizerTheSameFreshOne()
+    {
+        var first = new RecordingSanitizer(SanitizationCategory.CredentialLeak);
+        var second = new RecordingSanitizer(SanitizationCategory.PromptInjection);
+
+        new CompositeResponseSanitizer(new IResponseSanitizer[] { first, second }).Sanitize("text", "tool");
+
+        Assert.NotNull(first.Received);
+        Assert.Same(first.Received, second.Received);
+    }
+
     private static string Lines(int count) => string.Join('\n', Enumerable.Repeat(PathRun, count));
+
+    /// <summary>Records the budget it receives and changes nothing.</summary>
+    private sealed class RecordingSanitizer(SanitizationCategory category) : IResponseSanitizer
+    {
+        public SanitizationBudget? Received { get; private set; }
+
+        public SanitizationCategory Category => category;
+
+        public SanitizationResult Sanitize(string content, string? toolName = null, SanitizationBudget? budget = null)
+        {
+            Received = budget;
+            return SanitizationResult.Clean(content);
+        }
+    }
 }

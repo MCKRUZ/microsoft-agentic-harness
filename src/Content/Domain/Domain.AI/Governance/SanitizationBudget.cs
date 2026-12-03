@@ -33,8 +33,11 @@ public sealed class SanitizationBudget
     /// <see langword="true"/> when they fit and were spent; <see langword="false"/> when they do not
     /// fit, in which case nothing is spent.
     /// </returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="characters"/> is negative.</exception>
     public bool TrySpendJudging(int characters)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(characters);
+
         if (characters > RemainingJudgingCharacters)
             return false;
 
