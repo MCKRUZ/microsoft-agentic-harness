@@ -105,6 +105,27 @@ public sealed class ConsoleEvalReporterTests
         text.Should().Contain("first line").And.NotContain(new string('x', 500));
     }
 
+    [Fact]
+    public async Task Shows_what_an_errored_cases_failed_turn_attempted()
+    {
+        // The error alone would hide a write the turn tried before it failed.
+        var errored = TestReportFactory.SingleResult("errored", Verdict.Fail) with
+        {
+            Error = "An internal error occurred during the agent turn.",
+            FailedTurnReports = [new MetricScore
+        {
+            MetricKey = "grounded_answer",
+            Score = 0.0,
+            Verdict = Verdict.Fail,
+            Reasoning = "{\"turn_failed\":true,\"flags\":{\"write\":1}}"
+        }]
+        };
+
+        var text = await RenderAsync(TestReportFactory.ReportOf(errored));
+
+        text.Should().Contain("failed turn, grounded_answer Fail").And.Contain("\"write\":1");
+    }
+
     private static async Task<string> RenderAsync(EvalRunReport report)
     {
         using var ms = new MemoryStream();

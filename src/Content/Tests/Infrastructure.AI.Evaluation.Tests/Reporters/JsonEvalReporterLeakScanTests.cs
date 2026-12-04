@@ -41,7 +41,7 @@ public sealed class JsonEvalReporterLeakScanTests
         "retrieved_context", "tags", "invocation_overrides", "metric_specs", "metric_key", "threshold", "parameters",
         // EvalResult
         "case", "output_per_repeat", "scores_per_repeat", "aggregated_scores", "verdict", "cost_usd", "error",
-        "invocation_failure_per_repeat",
+        "invocation_failure_per_repeat", "failed_turn_reports",
         // MetricScore
         "score", "reasoning", "raw_output", "consensus", "spread", "violated_clause", "evidence",
     ];
