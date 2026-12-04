@@ -27,8 +27,6 @@ namespace Infrastructure.AI.Security;
 public sealed class PatternSecretRedactor : ISecretRedactor
 {
     private readonly IReadOnlyList<string> _denylistPatterns;
-    private readonly IReadOnlyList<(Regex Pattern, string Replacement)> _redactionPatterns;
-    private readonly IReadOnlyList<(Regex Pattern, string Replacement)> _rawJsonPatterns;
 
     /// <summary>
     /// Initializes a new instance using the meta-harness configuration for the denylist.
@@ -52,8 +50,6 @@ public sealed class PatternSecretRedactor : ISecretRedactor
     public PatternSecretRedactor(IReadOnlyList<string> denylistPatterns)
     {
         _denylistPatterns = denylistPatterns;
-        _redactionPatterns = Array.AsReadOnly(BuildRedactionPatterns(CodeKeywordValue));
-        _rawJsonPatterns = Array.AsReadOnly(BuildRedactionPatterns(CodeKeywordValueInEscapedText));
     }
 
     /// <summary>
@@ -135,7 +131,7 @@ public sealed class PatternSecretRedactor : ISecretRedactor
             //    materialized (RedactObject's ToArray() call) — a genuinely third-party-controlled
             //    shape (an MCP server or HTTP tool response), not something to fail the caller over.
             //  - RegexMatchTimeoutException: RedactStringLeaf's RedactFreeText call scans every JSON
-            //    string leaf against every pattern in _redactionPatterns, each with its own
+            //    string leaf against every pattern in PlainTextPatterns, each with its own
             //    MatchTimeout — a large tree has many leaves, so the walk's aggregate exposure to a
             //    single pathological leaf tripping a timeout is real, where the single flat scan this
             //    pass supplements only ever risked it once per Redact() call.
@@ -176,7 +172,8 @@ public sealed class PatternSecretRedactor : ISecretRedactor
     /// </summary>
     private static bool IsWellFormedJson(string input)
     {
-        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(input));
+        var reader = new Utf8JsonReader(
+            Encoding.UTF8.GetBytes(input), new JsonReaderOptions { MaxDepth = StructuralParseOptions.MaxDepth });
         try
         {
             while (reader.Read())
@@ -197,7 +194,7 @@ public sealed class PatternSecretRedactor : ISecretRedactor
     /// non-JSON input and as the leaf-level scan <see cref="RedactNode"/> runs over each decoded JSON
     /// string value. Input that looks like JSON but is not walked goes to <see cref="RedactRawJson"/>.
     /// </summary>
-    private string RedactFreeText(string input) => ApplyPatterns(input, _redactionPatterns);
+    private static string RedactFreeText(string input) => ApplyPatterns(input, PlainTextPatterns);
 
     /// <summary>
     /// The regex-only pass for well-formed JSON that is not walked structurally (too large, or
@@ -205,7 +202,7 @@ public sealed class PatternSecretRedactor : ISecretRedactor
     /// the two characters <c>\n</c>; these patterns accept that as the end of the
     /// keyword (<see cref="SecretRuleFragments.CodeKeywordValueInEscapedText"/>).
     /// </summary>
-    private string RedactRawJson(string input) => ApplyPatterns(input, _rawJsonPatterns);
+    private static string RedactRawJson(string input) => ApplyPatterns(input, RawJsonPatterns);
 
     private static string ApplyPatterns(string input, IReadOnlyList<(Regex Pattern, string Replacement)> patterns)
     {
@@ -343,8 +340,8 @@ public sealed class PatternSecretRedactor : ISecretRedactor
     // 100ms was too tight in practice: reproduced RegexMatchTimeoutException on a 20-CHARACTER input
     // ("AccountKey=[REDACTED]") under nothing more exotic than a full-solution parallel test run —
     // CPU scheduling contention alone, not backtracking, pushed a trivial match past the deadline.
-    // RegexMatchTimeoutException propagates uncaught from RedactFreeText and RedactRawJson (the regex-only paths have no
-    // exception handling of its own — see Redact's fail-loud contract), so a timeout this tight risks
+    // RegexMatchTimeoutException propagates uncaught from RedactFreeText and RedactRawJson (the
+    // regex-only paths have no exception handling — see Redact's fail-loud contract), so a timeout this tight risks
     // throwing out of every caller under ordinary production load, not just synthetic pathological
     // input. 2 seconds still bounds a genuinely catastrophic pattern (today's patterns would need
     // orders of magnitude worse backtracking to approach even the old 100ms) while sitting far clear
@@ -377,6 +374,14 @@ public sealed class PatternSecretRedactor : ISecretRedactor
         $"^(?:{SecretKeyAlternation})$", RegexOptions.Compiled | RegexOptions.IgnoreCase, MatchTimeout);
 
     private static bool IsSecretKeyName(string key) => SecretKeyNameRegex.IsMatch(key.Trim());
+
+    // Built once per process (declared after MatchTimeout, which the patterns read). Regex instances
+    // are safe to share across threads.
+    private static readonly IReadOnlyList<(Regex Pattern, string Replacement)> PlainTextPatterns =
+        Array.AsReadOnly(BuildRedactionPatterns(CodeKeywordValue));
+
+    private static readonly IReadOnlyList<(Regex Pattern, string Replacement)> RawJsonPatterns =
+        Array.AsReadOnly(BuildRedactionPatterns(CodeKeywordValueInEscapedText));
 
     /// <param name="codeKeywordCheck">
     /// The keyword-value lookahead: <see cref="SecretRuleFragments.CodeKeywordValue"/> for plain and
