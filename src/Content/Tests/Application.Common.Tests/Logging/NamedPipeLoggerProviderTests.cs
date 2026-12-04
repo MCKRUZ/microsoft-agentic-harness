@@ -1,5 +1,6 @@
 using Application.Common.Logging;
 using Domain.Common.Config;
+using System.IO.Pipes;
 using FluentAssertions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -125,5 +126,51 @@ public sealed class NamedPipeLoggerProviderTests
         var act = () => provider.CreateLogger("PostDispose");
 
         act.Should().NotThrow();
+    }
+
+    [Fact]
+    public void Dispose_WorkerOutlivesTheJoinWritingToAStalledClient_WorkerExitsCleanlyAndReleasesThePipe()
+    {
+        // A log viewer that connects and stops reading blocks the worker inside a write that cancellation cannot
+        // interrupt, so Dispose's bounded join times out. When the viewer goes away the worker resumes after
+        // Dispose has returned. If Dispose freed the worker's token source and queue, the worker's next touch of
+        // them throws on a dedicated thread and kills the whole process (the test host crash in the console
+        // telemetry PR's gate run). The worker must instead finish and release the pipe.
+        var pipeName = $"stalled-{Guid.NewGuid():N}";
+        var provider = new NamedPipeLoggerProvider(CreateConfig(pipeName));
+        var logger = provider.CreateLogger("Stall");
+        var client = new NamedPipeClientStream(".", pipeName, PipeDirection.In);
+        client.Connect(5000);
+
+        // Far more than any pipe or Unix-socket buffer, so the worker blocks mid-write on every platform.
+        var oneLine = new string('x', 64 * 1024);
+        for (var i = 0; i < 64; i++)
+            logger.LogWarning("{Line}", oneLine);
+        Thread.Sleep(500);
+
+        provider.Dispose();
+        client.Dispose();
+
+        CanServe(pipeName, TimeSpan.FromSeconds(10)).Should().BeTrue(
+            "the worker should exit and dispose its pipe once its blocked write fails");
+    }
+
+    private static bool CanServe(string pipeName, TimeSpan within)
+    {
+        var deadline = DateTime.UtcNow + within;
+        while (DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                using var probe = new NamedPipeServerStream(pipeName, PipeDirection.Out, 1);
+                return true;
+            }
+            catch (IOException)
+            {
+                Thread.Sleep(50);
+            }
+        }
+
+        return false;
     }
 }

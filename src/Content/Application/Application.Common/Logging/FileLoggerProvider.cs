@@ -110,6 +110,9 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
     /// <param name="phase">Optional phase name for subdirectory organization.</param>
     public void StartNewRun(string runId, string? phase = null)
     {
+        // Stop the previous run's drain thread BEFORE taking the lock — see StopDrainThread.
+        StopDrainThread();
+
         lock (_lock)
         {
             CloseCurrentRun();
@@ -144,8 +147,10 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
 
             _currentRunId = runId;
             _logEntryCount = 0;
+            AbandonRacingDrainThread();
             _cts = new CancellationTokenSource();
-            _backgroundThread = new Thread(ProcessMessageQueue)
+            var token = _cts.Token;
+            _backgroundThread = new Thread(() => ProcessMessageQueue(token))
             {
                 IsBackground = true,
                 Name = $"FileLogger-{runId}"
@@ -161,6 +166,8 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
     /// <param name="manifest">The run manifest to serialize.</param>
     public void CompleteRun(RunManifest? manifest = null)
     {
+        StopDrainThread();
+
         lock (_lock)
         {
             try
@@ -199,11 +206,11 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
             Interlocked.Increment(ref _logEntryCount);
     }
 
-    private void ProcessMessageQueue()
+    private void ProcessMessageQueue(CancellationToken token)
     {
         try
         {
-            foreach (var (structured, console) in _messageQueue.GetConsumingEnumerable(_cts!.Token))
+            foreach (var (structured, console) in _messageQueue.GetConsumingEnumerable(token))
             {
                 lock (_lock)
                 {
@@ -247,11 +254,69 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
         }
     }
 
+    /// <summary>
+    /// Signals the drain thread to stop and waits for it to finish the entry it may already have
+    /// dequeued.
+    /// </summary>
+    /// <remarks>
+    /// <b>Must be called WITHOUT holding <c>_lock</c>.</b> <see cref="ProcessMessageQueue"/> takes an
+    /// entry off the queue and then acquires <c>_lock</c> to write it, so joining that thread while
+    /// holding the lock deadlocks the two until the timeout elapses — and the writers are disposed
+    /// immediately afterwards, silently dropping the in-flight entry. Cancelling the token only
+    /// unblocks the queue wait; a thread that has already dequeued still writes its entry first, which
+    /// is exactly why the join has to happen out here where it can actually make progress.
+    /// <para>
+    /// The token source is disposed only if the join succeeds, and a timed-out join also stops
+    /// <see cref="Dispose"/> from disposing the queue: a thread that outlives the join (blocked on a slow
+    /// disk, or starved of CPU) would otherwise hit the freed objects, and an exception on a dedicated
+    /// thread kills the process. It is a background thread and exits on its own once it sees
+    /// cancellation, so the two are left to it and the GC.
+    /// </para>
+    /// </remarks>
+    private void StopDrainThread()
+    {
+        Thread? thread;
+        CancellationTokenSource? cts;
+        lock (_lock)
+        {
+            cts = _cts;
+            thread = _backgroundThread;
+            _cts = null;
+            _backgroundThread = null;
+            cts?.Cancel();
+        }
+
+        if (thread is not null && !thread.Join(TimeSpan.FromSeconds(2)))
+        {
+            _drainThreadOutlivedJoin = true;
+            return;
+        }
+
+        cts?.Dispose();
+    }
+
+    /// <summary>
+    /// Cancels a drain thread that a concurrent <see cref="StartNewRun"/> started after this call's
+    /// <see cref="StopDrainThread"/>, so that thread is never left running with nothing to stop it.
+    /// </summary>
+    /// <remarks>
+    /// Callers hold <c>_lock</c>, so the thread cannot be joined here (it needs the lock to write). It is treated as one
+    /// that outlived its join: its token source and the queue are left to it and the GC.
+    /// </remarks>
+    private void AbandonRacingDrainThread()
+    {
+        if (_backgroundThread is null)
+            return;
+
+        _cts?.Cancel();
+        _cts = null;
+        _backgroundThread = null;
+        _drainThreadOutlivedJoin = true;
+    }
+
+    /// <summary>Disposes the current run's output files. Callers hold <c>_lock</c> and have stopped the drain thread.</summary>
     private void CloseCurrentRun()
     {
-        _cts?.Cancel();
-        _backgroundThread?.Join(TimeSpan.FromSeconds(2));
-
         _structuredWriter?.Dispose();
         _consoleWriter?.Dispose();
         _structuredWriter = null;
@@ -260,8 +325,6 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
         if (_currentRunRoot is not null)
             LogRunFolder.EndRun(_currentRunRoot);
         _currentRunRoot = null;
-        _cts?.Dispose();
-        _cts = null;
     }
 
     /// <inheritdoc />
@@ -275,8 +338,12 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
             return;
 
         CompleteRun();
-        _messageQueue.Dispose();
+
+        // A drain thread from any run that outlived its join may still be reading the queue; see StopDrainThread.
+        if (!_drainThreadOutlivedJoin)
+            _messageQueue.Dispose();
     }
 
     private int _disposed;
+    private volatile bool _drainThreadOutlivedJoin;
 }

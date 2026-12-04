@@ -122,8 +122,10 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
 
             _currentRunRoot = runRoot;
 
+            AbandonRacingDrainThread();
             _cts = new CancellationTokenSource();
-            _backgroundThread = new Thread(ProcessMessageQueue)
+            var token = _cts.Token;
+            _backgroundThread = new Thread(() => ProcessMessageQueue(token))
             {
                 IsBackground = true,
                 Name = $"JsonLogger-{runId}"
@@ -156,11 +158,11 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
         _messageQueue.TryAdd(json);
     }
 
-    private void ProcessMessageQueue()
+    private void ProcessMessageQueue(CancellationToken token)
     {
         try
         {
-            foreach (var json in _messageQueue.GetConsumingEnumerable(_cts!.Token))
+            foreach (var json in _messageQueue.GetConsumingEnumerable(token))
             {
                 lock (_lock)
                 {
@@ -198,26 +200,53 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
     /// immediately afterwards, silently dropping the in-flight entry. Cancelling the token only
     /// unblocks the queue wait; a thread that has already dequeued still writes its entry first, which
     /// is exactly why the join has to happen out here where it can actually make progress.
+    /// <para>
+    /// The token source is disposed only if the join succeeds, and a timed-out join also stops
+    /// <see cref="Dispose"/> from disposing the queue: a thread that outlives the join (blocked on a slow
+    /// disk, or starved of CPU) would otherwise hit the freed objects, and an exception on a dedicated
+    /// thread kills the process. It is a background thread and exits on its own once it sees
+    /// cancellation, so the two are left to it and the GC.
+    /// </para>
     /// </remarks>
     private void StopDrainThread()
     {
         Thread? thread;
+        CancellationTokenSource? cts;
         lock (_lock)
         {
-            _cts?.Cancel();
+            cts = _cts;
             thread = _backgroundThread;
-            _backgroundThread = null;
-        }
-
-        thread?.Join(TimeSpan.FromSeconds(2));
-
-        // Dispose the token only after the join: this method owns the drain thread and the token that
-        // stops it, start to finish, so no other method has to reason about their lifetime.
-        lock (_lock)
-        {
-            _cts?.Dispose();
             _cts = null;
+            _backgroundThread = null;
+            cts?.Cancel();
         }
+
+        if (thread is not null && !thread.Join(TimeSpan.FromSeconds(2)))
+        {
+            _drainThreadOutlivedJoin = true;
+            return;
+        }
+
+        cts?.Dispose();
+    }
+
+    /// <summary>
+    /// Cancels a drain thread that a concurrent <see cref="StartNewRun"/> started after this call's
+    /// <see cref="StopDrainThread"/>, so that thread is never left running with nothing to stop it.
+    /// </summary>
+    /// <remarks>
+    /// Callers hold <c>_lock</c>, so the thread cannot be joined here (it needs the lock to write). It is treated as one
+    /// that outlived its join: its token source and the queue are left to it and the GC.
+    /// </remarks>
+    private void AbandonRacingDrainThread()
+    {
+        if (_backgroundThread is null)
+            return;
+
+        _cts?.Cancel();
+        _cts = null;
+        _backgroundThread = null;
+        _drainThreadOutlivedJoin = true;
     }
 
     /// <summary>Disposes the current run's output file. Callers hold <c>_lock</c>.</summary>
@@ -241,8 +270,12 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
             return;
 
         CompleteRun();
-        _messageQueue.Dispose();
+
+        // A drain thread from any run that outlived its join may still be reading the queue; see StopDrainThread.
+        if (!_drainThreadOutlivedJoin)
+            _messageQueue.Dispose();
     }
 
     private int _disposed;
+    private volatile bool _drainThreadOutlivedJoin;
 }
