@@ -57,7 +57,7 @@ public sealed class ToolInvocationGovernorEnvelopeTests
         _context.Setup(x => x.AgentId).Returns(Agent);
         _permissions
             .Setup(x => x.ResolvePermissionAsync(It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(PermissionDecision.Deny("outside the envelope"));
         _capabilities
             .Setup(x => x.EnforceAsync(It.IsAny<string>(), It.IsAny<Domain.AI.Sandbox.ToolCapability>(),
@@ -103,7 +103,7 @@ public sealed class ToolInvocationGovernorEnvelopeTests
 
         Assert.True(decision.IsAllowed);
         _permissions.Verify(x => x.ResolvePermissionAsync(It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -117,7 +117,7 @@ public sealed class ToolInvocationGovernorEnvelopeTests
 
         Assert.False(decision.IsAllowed);
         _permissions.Verify(x => x.ResolvePermissionAsync(Agent, Tool,
-            It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()), Times.Once);
+            It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -135,7 +135,7 @@ public sealed class ToolInvocationGovernorEnvelopeTests
         Assert.False(decision.IsAllowed);
         // The permission service is never consulted — we deny before needing an identity.
         _permissions.Verify(x => x.ResolvePermissionAsync(It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -166,7 +166,7 @@ public sealed class ToolInvocationGovernorEnvelopeTests
 
         Assert.True(decision.IsAllowed);
         _permissions.Verify(x => x.ResolvePermissionAsync(It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -181,7 +181,7 @@ public sealed class ToolInvocationGovernorEnvelopeTests
         // the armed envelope never granted. The governor must refuse anyway.
         _permissions
             .Setup(x => x.ResolvePermissionAsync(It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(PermissionDecision.Allow("resolver arbitration bug"));
         var governor = Build();
 
@@ -200,7 +200,7 @@ public sealed class ToolInvocationGovernorEnvelopeTests
         // Without this a "deny unconditionally" regression would leave the test above green.
         _permissions
             .Setup(x => x.ResolvePermissionAsync(It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(PermissionDecision.Allow("granted"));
         var governor = Build();
 
@@ -219,7 +219,7 @@ public sealed class ToolInvocationGovernorEnvelopeTests
         // would deny a legitimately granted tool whose casing differs from the registration.
         _permissions
             .Setup(x => x.ResolvePermissionAsync(It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(PermissionDecision.Allow("granted"));
         var governor = Build();
 
@@ -239,7 +239,7 @@ public sealed class ToolInvocationGovernorEnvelopeTests
     {
         _permissions
             .Setup(x => x.ResolvePermissionAsync(It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(PermissionDecision.Allow("resolver arbitration bug"));
         var governor = Build();
 

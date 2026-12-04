@@ -205,9 +205,12 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
 
         // 2 — the built-in governor. Arguments are passed through as the caller supplied them,
         // null included: the governor distinguishes "no arguments were available" from "the call had
-        // none", and narrows its argument-conditioned rules accordingly.
+        // none", and narrows its argument-conditioned rules accordingly. The operation is passed
+        // separately because one producer (the Execution API) carries it outside the arguments.
         var decision = await _governor
-            .AuthorizeAsync(toolName, cancellationToken, request.Arguments, request.CompositionTaint, request.ResourceRequest)
+            .AuthorizeAsync(
+                toolName, cancellationToken, request.Arguments, request.CompositionTaint, request.ResourceRequest,
+                request.Operation)
             .ConfigureAwait(false);
         if (!decision.IsAllowed)
             return Refuse(decision.DeniedMessage, toolName);

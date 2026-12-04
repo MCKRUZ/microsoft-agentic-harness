@@ -873,11 +873,29 @@
                                 <td><code>TierPolicies</code></td>
                                 <td>—</td>
                                 <td>
-                                    Per-tier overrides. Each entry has a <code>DefaultBehavior</code> and a
+                                    Per-tier defaults. Each entry has a <code>DefaultBehavior</code> and a
                                     <code>ToolOverrides</code> map keyed by tool name. The
                                     <code>Autonomous</code> tier typically defaults to <code>Allow</code>;
-                                    <code>Restricted</code> defaults to <code>Ask</code> with only safe reads
-                                    pre-approved.
+                                    <code>Restricted</code> and <code>Supervised</code> default to
+                                    <code>Ask</code>. An override can only tighten a tier (<code>Deny</code>, or
+                                    <code>Ask</code> under an <code>Allow</code> default); an <code>Allow</code>
+                                    override has no effect and is warned about at startup. Grant with
+                                    <code>Rules</code>.
+                                </td>
+                            </tr>
+                            <tr>
+                                <td><code>Rules</code></td>
+                                <td><code>[]</code></td>
+                                <td>
+                                    Per-agent, per-operation permissions. Each entry has <code>Agents</code>
+                                    (empty = every agent), <code>Tool</code> (exact name, trailing wildcard or
+                                    <code>*</code>), <code>Operations</code> (empty = all) and
+                                    <code>Behavior</code>. Beats the tier default for the calls it names, in
+                                    both directions; safety gates, plugin <code>DeniedTools</code> and a bundle's
+                                    capability envelope still apply. The shipped hosts allow every agent the
+                                    <code>file_system</code> <code>read</code> operation. The host refuses to
+                                    start on an unknown behavior or an operation the named tool lacks. See
+                                    <a href="11-extending.html">Extending</a> for a read-only agent.
                                 </td>
                             </tr>
                             <tr>
@@ -888,7 +906,7 @@
                             <tr>
                                 <td><code>SafetyGatePaths</code></td>
                                 <td><code>.git/, .claude/, .ssh/, .env</code></td>
-                                <td>Paths that always require explicit approval regardless of other rules.</td>
+                                <td>Paths that always require explicit approval regardless of other rules. Checked against the path parameters of each governed tool call; a call whose parameters cannot be read is treated as if it named one.</td>
                             </tr>
                         </tbody>
                     </table>

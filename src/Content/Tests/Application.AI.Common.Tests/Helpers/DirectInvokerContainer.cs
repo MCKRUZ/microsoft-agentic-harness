@@ -138,7 +138,8 @@ internal sealed class RecordingGovernor(IAgentExecutionContext executionContext,
         string toolName, CancellationToken cancellationToken,
         IReadOnlyDictionary<string, object?>? arguments = null,
         ToolCompositionTaint? composition = null,
-        Domain.AI.Sandbox.ToolCallResourceRequest? resourceRequest = null)
+        Domain.AI.Sandbox.ToolCallResourceRequest? resourceRequest = null,
+        Domain.AI.Permissions.ToolCallOperation? operation = null)
     {
         record.AgentIdWhenAuthorizing = executionContext.AgentId;
         record.ConversationIdWhenAuthorizing = executionContext.ConversationId;

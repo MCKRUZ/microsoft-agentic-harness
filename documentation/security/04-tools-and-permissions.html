@@ -213,16 +213,34 @@
                                 <td>
                                     <code>IDenialTracker</code> auto-denies a tool once it crosses the
                                     <code>DenialRateLimitThreshold</code>. Stops a tool that keeps getting denied from
-                                    being retried forever — a runaway agent can't spin on a forbidden call.
+                                    being retried forever — a runaway agent can't spin on a forbidden call. Denials are
+                                    counted per tool <em>and operation</em>, so refused writes never auto-deny the
+                                    same agent's reads.
                                 </td>
                             </tr>
                             <tr>
                                 <td>1</td>
-                                <td><strong>Deny / Safety</strong></td>
+                                <td><strong>Safety / Deny</strong></td>
                                 <td>
-                                    Safety gates are checked <em>first</em> and are bypass-immune. Then Deny rules, in
-                                    lowest-<code>Priority</code>-first order. If anything here matches, the call is
-                                    refused and no later phase runs.
+                                    Safety gates are checked <em>first</em> and are bypass-immune: if the call's
+                                    parameters name a protected path (<code>.git/</code>, <code>.ssh/</code>,
+                                    <code>.env</code> and the rest of <code>SafetyGatePaths</code>), the verdict is
+                                    <strong>Ask</strong> whatever the rules say. Parameters governance cannot read are
+                                    treated the same way, because they may name a protected path once the tool binds
+                                    them. Then ordinary Deny rules, lowest-<code>Priority</code> first. A match here
+                                    ends evaluation.
+                                </td>
+                            </tr>
+                            <tr>
+                                <td>1.5</td>
+                                <td><strong>Authoritative baseline</strong></td>
+                                <td>
+                                    Rules a provider marks as authoritative — a plugin's <code>AutonomyLevel</code> and
+                                    every entry in <code>AI:Permissions:Rules</code> — are weighed together rather than
+                                    first-match. The most specific rule wins: an exact tool name beats a wildcard, then
+                                    a rule naming an operation beats one that covers the whole tool, then the more
+                                    restrictive behavior, then the lower <code>Priority</code>. A matching baseline is
+                                    final, in either direction: it can grant (Allow) or refuse (Deny).
                                 </td>
                             </tr>
                             <tr>
@@ -260,10 +278,29 @@
                         </div>
                     </div>
 
+                    <h2 id="operation-rules">Rules that name an operation</h2>
+                    <p>
+                        A rule can be narrower than a whole tool. Multi-operation tools such as
+                        <code>file_system</code> take an <code>operation</code> argument (<code>read</code>,
+                        <code>list</code>, <code>search</code>, <code>write</code>, ...), and a rule that names
+                        operations applies only to calls carrying one of them. That is how a consumer says "this agent
+                        may read files but never write them" — a promise the agent's instructions make, turned into a
+                        rule the harness enforces on every path that runs a tool: the agent's own turn, a direct
+                        invocation, an MCP call and a plan step.
+                    </p>
+                    <p>
+                        Three edge cases decide whether this is safe. A call with <em>no</em> operation (a single-purpose
+                        tool, most MCP tools) matches no operation-scoped rule, so it falls to the whole-tool rules. A
+                        call whose operation governance <em>could not read</em> — not a string — matches every
+                        restrictive operation-scoped rule and no Allow, because the tool's own binding may still turn it
+                        into <code>write</code>. And operation names are compared ignoring case, matching the tool,
+                        which lower-cases the operation itself, so <code>WRITE</code> is refused like <code>write</code>.
+                    </p>
+
                     <h2 id="rule-sources">Where the rules come from</h2>
                     <p>
                         The resolver does not invent rules; it merges them from <strong>providers</strong>, then sorts
-                        the combined list by <code>Priority</code>. Two providers matter here:
+                        the combined list by <code>Priority</code>. Three providers matter here:
                     </p>
 
                     <div class="def">
@@ -273,7 +310,22 @@
                             Emits the agent's autonomy-tier baseline at <code>Priority 0</code> (the lowest, so it is
                             considered earliest within its phase) plus any per-tool overrides at <code>Priority 10</code>.
                             This is the bridge from <a href="03-autonomy-and-governance.html">Autonomy &amp;
-                            Governance</a> — the tier you set there becomes concrete rules here.
+                            Governance</a> — the tier you set there becomes concrete rules here. A tier's
+                            <code>ToolOverrides</code> can only <em>tighten</em>: a Deny override, or an Ask override under
+                            an Allow tier. An Allow override never changes the outcome, because the tier's own catch-all
+                            Ask or Deny is found in an earlier phase. To grant, use <code>Rules</code> below.
+                        </div>
+                    </div>
+                    <div class="def">
+                        <div class="def-term">ConfigBasedRuleProvider</div>
+                        <div class="def-desc">
+                            <code>src/Content/Infrastructure/Infrastructure.AI/Permissions/ConfigBasedRuleProvider.cs</code>.
+                            Turns each <code>AppConfig:AI:Permissions:Rules</code> entry into authoritative baseline
+                            rules, one per operation, for the agents the entry names (empty means every agent, including
+                            the <code>direct-invoke:&lt;user&gt;</code> ids direct invocations run under). The entry's
+                            position in the list is its <code>Priority</code>. <code>PermissionRulesConfigValidator</code>
+                            refuses to start the host on a blank tool, an unknown behavior, or an operation a first-party
+                            tool does not support, so a typo cannot quietly leave a rule matching nothing.
                         </div>
                     </div>
                     <div class="def">
@@ -470,8 +522,8 @@
                             <p style="margin: 0">
                                 It does not. An auto-approve mode (and the Autonomous tier's Allow default) turns
                                 <em>Ask</em> verdicts into <em>Allow</em> — that is its entire job. <code>DeniedTools</code>
-                                and safety gates are precisely the exceptions: they are Deny-phase, bypass-immune
-                                rules, so the auto-approve machinery never gets a chance to act on them. If you put a
+                                and safety gates are precisely the exceptions: they are phase-1, bypass-immune
+                                checks, so the auto-approve machinery never gets a chance to act on them. If you put a
                                 tool in <code>DeniedTools</code> expecting Autonomous mode to "win," you have the
                                 model backwards — the Deny wins, every time.
                             </p>

@@ -382,7 +382,9 @@ public sealed class ToolUseStepExecutor : IPlanStepExecutor
         CancellationToken ct)
     {
         var admission = await _admissionPipeline
-            .AdmitAsync(new ToolCallAdmissionRequest(toolName, arguments, ResourceRequest: ExtractResourceRequest(firstPartyTool, arguments)), ct);
+            .AdmitAsync(new ToolCallAdmissionRequest(
+                toolName, arguments, ResourceRequest: ExtractResourceRequest(firstPartyTool, arguments),
+                Operation: ToolCallOperationReader.Read(arguments)), ct);
         if (admission.IsAllowed)
             return (admission, null);
 

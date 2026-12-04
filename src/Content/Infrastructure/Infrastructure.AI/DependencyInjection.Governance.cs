@@ -45,6 +45,11 @@ public static partial class DependencyInjection
         // inconsistent (Critical→AutoApprove, Prod→High→AutoApprove, per-skill
         // tier looser than baseline, etc.). No-ops when GradedAutonomy is off.
         services.AddHostedService<AutonomyConfigValidator>();
+
+        // Refuses to boot on a configured permission rule that cannot match what its author wrote (no
+        // tool, an unknown behavior, an operation the named tool lacks). Warns about tier ToolOverrides
+        // that say Allow, which never change an outcome.
+        services.AddHostedService<Permissions.PermissionRulesConfigValidator>();
     }
 
     /// <summary>

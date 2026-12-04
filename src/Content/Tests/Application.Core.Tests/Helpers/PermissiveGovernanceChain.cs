@@ -40,7 +40,7 @@ public static class PermissiveGovernanceChain
     {
         var governorMock = new Mock<IToolInvocationGovernor>();
         governorMock
-            .Setup(g => g.AuthorizeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+            .Setup(g => g.AuthorizeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .ReturnsAsync(ToolInvocationDecision.Allow());
         services.AddScoped(_ => governorMock.Object);
 

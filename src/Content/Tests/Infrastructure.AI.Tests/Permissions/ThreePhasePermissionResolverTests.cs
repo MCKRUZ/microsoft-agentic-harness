@@ -94,7 +94,7 @@ public sealed class ThreePhasePermissionResolverTests
             .Returns(gate);
 
         var parameters = new Dictionary<string, object?> { ["path"] = "/repo/.git/config" };
-        var decision = await resolver.ResolvePermissionAsync("agent-1", "file_system", parameters: parameters);
+        var decision = await resolver.ResolvePermissionAsync("agent-1", "file_system", ToolCallOperation.Of("read", parameters));
 
         decision.Behavior.Should().Be(PermissionBehaviorType.Ask);
         decision.Reason.Should().Contain("Safety gate");

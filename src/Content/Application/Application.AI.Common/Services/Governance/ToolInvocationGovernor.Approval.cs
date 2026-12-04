@@ -57,7 +57,7 @@ public sealed partial class ToolInvocationGovernor
     /// </para>
     /// </remarks>
     private async ValueTask<ApprovalGate> RequestApprovalAsync(
-        string agentId, string toolName, string reason, ToolRiskProfile profile,
+        string agentId, string toolName, string? operation, string reason, ToolRiskProfile profile,
         IReadOnlyDictionary<string, object?>? arguments, CancellationToken cancellationToken)
     {
         var approval = await _approvalRouter
@@ -68,8 +68,10 @@ public sealed partial class ToolInvocationGovernor
             return new ApprovalGate(Block: null, approval.Reason, BuildApprovedCall(agentId, toolName, approval));
 
         // Not approved. Count it against the agent exactly as an unrouted approval verdict always
-        // has, so repeated attempts at a tool nobody will approve still trip the denial tracker.
-        _denialTracker.RecordDenial(agentId, toolName);
+        // has, so repeated attempts at a tool nobody will approve still trip the denial tracker. Counted
+        // per operation, the key the resolver's rate-limit check reads, so refused writes never trip it
+        // for the reads the same agent is allowed.
+        _denialTracker.RecordDenial(agentId, toolName, operation);
         var block = Blocked(toolName, ToolDecisionOutcome.PendingApproval,
             $"requires approval: {reason} ({approval.Reason})", profile.Radius,
             requiredApproval: true, agentId);

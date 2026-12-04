@@ -66,7 +66,7 @@ public sealed class RetrievalPlanStepExecutorTests
 
     /// <summary>Arms the governor to allow (the ungoverned default) or deny retrieval.</summary>
     private void GovernorReturns(bool allowed) =>
-        _governor.Setup(g => g.AuthorizeAsync(PlanCapabilities.Retrieval, It.IsAny<CancellationToken>()))
+        _governor.Setup(g => g.AuthorizeAsync(PlanCapabilities.Retrieval, It.IsAny<CancellationToken>(), null, null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .Returns(ValueTask.FromResult(allowed
                 ? ToolInvocationDecision.Allow()
                 : ToolInvocationDecision.Deny(GovernanceDenials.NotPermitted(PlanCapabilities.Retrieval))));
@@ -113,7 +113,7 @@ public sealed class RetrievalPlanStepExecutorTests
             step, new Dictionary<PlanStepId, string>(), CancellationToken.None);
 
         Assert.Equal(StepExecutionStatus.Completed, result.Status);
-        _governor.Verify(g => g.AuthorizeAsync("rag_retrieval", It.IsAny<CancellationToken>()), Times.Once);
+        _governor.Verify(g => g.AuthorizeAsync("rag_retrieval", It.IsAny<CancellationToken>(), null, null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()), Times.Once);
     }
 
     [Fact]
