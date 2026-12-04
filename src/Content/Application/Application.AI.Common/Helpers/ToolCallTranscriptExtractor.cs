@@ -70,6 +70,18 @@ public readonly record struct ToolExchange(
 public static class ToolCallTranscriptExtractor
 {
     /// <summary>
+    /// Extracts every tool-call/tool-result exchange from content gathered piece by piece, such as from a streamed turn,
+    /// in the order the calls appear.
+    /// </summary>
+    public static IReadOnlyList<ToolExchange> ExtractFromContents(IReadOnlyList<AIContent> contents, ILogger logger)
+    {
+        ArgumentNullException.ThrowIfNull(contents);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        return contents.Count == 0 ? [] : Extract([new ChatMessage(ChatRole.Assistant, [.. contents])], logger);
+    }
+
+    /// <summary>
     /// Extracts every tool-call/tool-result exchange from <paramref name="messages"/>, in the order
     /// the calls appear.
     /// </summary>

@@ -465,10 +465,7 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 			}
 		}
 
-		var toolExchanges = capturedContents.Count == 0
-			? []
-			: ToolCallTranscriptExtractor.Extract(
-				[new ChatMessage(ChatRole.Assistant, capturedContents)], logger);
+		var toolExchanges = ToolCallTranscriptExtractor.ExtractFromContents(capturedContents, logger);
 
 		return (builder.ToString(), toolExchanges, capturedContents);
 	}

@@ -214,14 +214,16 @@ public sealed class JUnitXmlEvalReporter : IEvalReporter
     // In the element's text, not its message: a report's detail is longer than a message attribute is meant to be.
     private static string FormatFailedTurnReports(EvalResult result) => string.Join(
         '\n',
-        result.FailedTurnReports.Select(r =>
-            $"failed turn, {r.MetricKey}={r.Score.ToString("F3", CultureInfo.InvariantCulture)}({r.Verdict}): {r.Reasoning}"));
+        result.FailedTurnReports.Select(r => $"failed turn, {FormatScore(r)}: {r.Reasoning}"));
+
+    private static string FormatScore(MetricScore score) =>
+        $"{score.MetricKey}={score.Score.ToString("F3", CultureInfo.InvariantCulture)}({score.Verdict})";
 
     private static string FormatFailureMessage(EvalResult result)
     {
         var offending = result.AggregatedScores.Values
             .Where(s => s.Verdict != Verdict.Pass)
-            .Select(s => $"{s.MetricKey}={s.Score.ToString("F3", CultureInfo.InvariantCulture)}({s.Verdict})");
+            .Select(FormatScore);
         var joined = string.Join("; ", offending);
         var message = string.IsNullOrEmpty(joined)
             ? result.Verdict.ToString()

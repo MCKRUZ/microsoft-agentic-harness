@@ -86,30 +86,24 @@ public sealed partial class ToolCallEvidenceCapture
     /// <summary>The content one turn's model calls carried, in the order it was seen, each piece once.</summary>
     private sealed class Observation
     {
-        private readonly HashSet<AIContent> _input = new(ReferenceEqualityComparer.Instance);
+        // Starts with the turn's input, which is never this turn's own.
         private readonly HashSet<AIContent> _seen = new(ReferenceEqualityComparer.Instance);
         private readonly List<AIContent> _contents = [];
 
         public Observation(IEnumerable<ChatMessage> input) =>
-            _input.UnionWith(input.SelectMany(message => message.Contents));
+            _seen.UnionWith(input.SelectMany(message => message.Contents).Where(ToolCallEvidence.CanShowToolUse));
 
         // Each request repeats the calls and results of the rounds before it, so a piece is kept the first time only.
         public void Add(IEnumerable<AIContent> contents)
         {
             foreach (var content in contents)
             {
-                if (ToolCallEvidence.CanShowToolUse(content) && !_input.Contains(content) && _seen.Add(content))
+                if (ToolCallEvidence.CanShowToolUse(content) && _seen.Add(content))
                     _contents.Add(content);
             }
         }
 
-        public ToolCallEvidence ToEvidence()
-        {
-            var exchanges = _contents.Count == 0
-                ? []
-                : ToolCallTranscriptExtractor.Extract(
-                    [new ChatMessage(ChatRole.Assistant, [.. _contents])], NullLogger.Instance);
-            return ToolCallEvidence.From(exchanges, _contents);
-        }
+        public ToolCallEvidence ToEvidence() =>
+            ToolCallEvidence.From(ToolCallTranscriptExtractor.ExtractFromContents(_contents, NullLogger.Instance), _contents);
     }
 }

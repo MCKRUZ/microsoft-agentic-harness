@@ -79,23 +79,23 @@ public sealed partial class ToolCallEvidenceCapture
 
         MarkUnseenWork();
         var capture = new ToolCallEvidenceCapture();
-        var completed = false;
+        TResult result;
         try
         {
-            TResult result;
             using (AmbientScope.Begin(s_current, capture))
                 result = await dispatch().ConfigureAwait(false);
-
-            completed = true;
-            var (evidence, failed) = capture.Close(dispatchThrew: false);
-            Deliver(failedTurn, failed);
-            return (result, evidence);
         }
-        finally
+        catch
         {
-            if (!completed)
-                Deliver(failedTurn, capture.Close(dispatchThrew: true).Failed);
+            // Closed first: a null-conditional assignment skips its right-hand side when there is no box.
+            var failedBeforeThrowing = capture.Close(dispatchThrew: true).Failed;
+            failedTurn?.Value = failedBeforeThrowing;
+            throw;
         }
+
+        var (evidence, failed) = capture.Close(dispatchThrew: false);
+        failedTurn?.Value = failed;
+        return (result, evidence);
     }
 
     /// <summary>
@@ -129,12 +129,6 @@ public sealed partial class ToolCallEvidenceCapture
     /// </summary>
     public static void MarkUnseenWork() => s_current.Value?.MarkIncomplete();
 
-    private static void Deliver(StrongBox<FailedTurnToolCallEvidence?>? failedTurn, FailedTurnToolCallEvidence? failed)
-    {
-        if (failedTurn is not null)
-            failedTurn.Value = failed;
-    }
-
     // Kept apart from the evidence because the work can start before there is any.
     private void MarkIncomplete()
     {
@@ -161,9 +155,6 @@ public sealed partial class ToolCallEvidenceCapture
     {
         lock (_gate)
         {
-            if (_closed)
-                return (null, null);
-
             var completed = _evidence;
             var seen = _observation;
             _evidence = null;
