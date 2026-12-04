@@ -115,6 +115,7 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
 
         lock (_lock)
         {
+            AbandonRacingDrainThread();
             CloseCurrentRun();
 
             var basePath = _config.CurrentValue.LogsBasePath;
@@ -147,7 +148,6 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
 
             _currentRunId = runId;
             _logEntryCount = 0;
-            AbandonRacingDrainThread();
             _cts = new CancellationTokenSource();
             var token = _cts.Token;
             _backgroundThread = new Thread(() => ProcessMessageQueue(token))
@@ -170,6 +170,7 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
 
         lock (_lock)
         {
+            AbandonRacingDrainThread();
             try
             {
                 FlushPendingMessages();

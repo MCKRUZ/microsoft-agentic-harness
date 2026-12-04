@@ -92,6 +92,7 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
 
         lock (_lock)
         {
+            AbandonRacingDrainThread();
             // Drain anything the previous run left queued into the previous run's file. The queue is
             // shared across runs, so entries left behind here would otherwise be written into the NEXT
             // run's file and be attributed to the wrong run.
@@ -122,7 +123,6 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
 
             _currentRunRoot = runRoot;
 
-            AbandonRacingDrainThread();
             _cts = new CancellationTokenSource();
             var token = _cts.Token;
             _backgroundThread = new Thread(() => ProcessMessageQueue(token))
@@ -143,6 +143,7 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
 
         lock (_lock)
         {
+            AbandonRacingDrainThread();
             FlushPendingMessages();
             CloseWriter();
         }
