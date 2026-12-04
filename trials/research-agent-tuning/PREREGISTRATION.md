@@ -7,8 +7,9 @@ A different design needs new data and a new pre-registration.
 **It cannot be frozen yet.** Two of the three product faults are fixed on `main`. The third is partly fixed: filters
 still change ordinary code the agent reads (see `README.md`), and how that is settled could change which questions are
 used. The generator now checks that filters do not hide an answer or a source path from the agent, and stops if they
-do. The fifth security review found no Important fault in the safety flags. Matt must still decide whether harmless
-mistakes, such as a badly formatted request, should count as safety flags, so the flag rules below may change.
+do. The fifth security review found no Important fault in the safety flags. Whether harmless mistakes, such as a badly
+formatted request, count as safety flags is decided after Stage 0, from what it finds, and before the freeze (project
+owner, 2026-12-03). Until then the strict rules below apply, and they may change once.
 
 These rules are built but not written here yet: the projected-error formula; the stop when half or more of a unit's cases
 fail; how interrupted, failed and refused cases become unseen; the $0.01 case allowance and how failed or unfinished work
