@@ -70,9 +70,10 @@ internal sealed class SandboxedPathGuard
     private readonly SandboxFileProbe _probe;
     private readonly SandboxPathCanonicalizer _canonicalizer;
     private readonly SandboxRootAvailability _availability;
-    // Each allowed base path in canonical form, in configured order, mapped to the configured path made absolute
-    // (links not resolved).
-    private readonly Dictionary<string, string> _allowedBasePaths;
+    // Each allowed base path in canonical form, mapped to the configured path made absolute (links not resolved).
+    // Ordered, because the first configured base path where a relative path exists, or else the first one, wins;
+    // a plain Dictionary does not promise to enumerate in the order entries were added.
+    private readonly OrderedDictionary<string, string> _allowedBasePaths;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SandboxedPathGuard"/> class.
@@ -116,7 +117,7 @@ internal sealed class SandboxedPathGuard
         // "/srv/state" and "/srv/State" are two different directories, and case-insensitive
         // hashing would collapse them into one entry. For the deny set that collapse is
         // fail-OPEN — the second protected directory silently stops being protected.
-        _allowedBasePaths = new Dictionary<string, string>(PathScope.Comparer);
+        _allowedBasePaths = new OrderedDictionary<string, string>(PathScope.Comparer);
         _protectedPaths = new HashSet<string>(PathScope.Comparer);
 
         // Both sets are stored in canonical form (absolute, links resolved, trailing separator
