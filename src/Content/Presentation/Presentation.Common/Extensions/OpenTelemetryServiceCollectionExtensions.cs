@@ -298,8 +298,9 @@ public static class OpenTelemetryServiceCollectionExtensions
     /// The OTLP exporters come from the same helpers the web path uses, so both host shapes
     /// read <c>Exporters:Otlp</c> identically. Without them a console host's spans and
     /// metrics were built and then discarded in-process, with nothing reporting it.
-    /// Pending data is flushed when the container disposes these provider singletons,
-    /// which is how a console run ends.
+    /// Pending data is flushed at exit, when the container is disposed, within the time
+    /// <see cref="Telemetry.DesktopTelemetryShutdown"/> allows, so a slow or absent
+    /// collector cannot hold the process.
     /// </remarks>
     private static IServiceCollection AddDesktopTelemetry(this IServiceCollection services, AppConfig appConfig)
     {
@@ -348,7 +349,9 @@ public static class OpenTelemetryServiceCollectionExtensions
         // The TracerProvider/MeterProvider singletons above are lazy: their factories run
         // only on first resolution, and nothing in a console/worker host resolves them, so
         // the OTel SDK would never be built and all telemetry would be silently dropped.
-        // This hosted service forces both to materialize at host start.
+        // This hosted service forces both to materialize at host start by resolving the
+        // shutdown guard, which caps their flush when the container is disposed at exit.
+        services.AddSingleton<Telemetry.DesktopTelemetryShutdown>();
         services.AddHostedService<Telemetry.DesktopTelemetryHostedService>();
 
         return services;

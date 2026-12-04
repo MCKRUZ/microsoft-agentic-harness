@@ -132,7 +132,8 @@
                     <p>
                         Every host exports this way, not only the web host: the console app, EvalRunner, ExecutionApi
                         and FoundryHost send their traces and metrics to the same endpoint, and flush what is pending
-                        when they exit. The collector keeps telemetry only from the harness's own hosts, listed by
+                        when they exit. That flush gets at most one second, so a console run with no collector, or a
+                        slow one, still exits promptly; whatever could not be sent in time is dropped. The collector keeps telemetry only from the harness's own hosts, listed by
                         <code>service.name</code> in <code>scripts/otel-collector/config.yaml</code>
                         (<code>filter/app_only</code>), and drops other applications on the machine. A new host
                         must be added to that list. Search Tempo by service name, such as

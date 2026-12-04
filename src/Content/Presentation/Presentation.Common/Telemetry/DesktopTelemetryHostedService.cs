@@ -28,8 +28,9 @@ namespace Presentation.Common.Telemetry;
 /// </para>
 /// <para>
 /// The providers are owned by the DI container (registered as singletons) and are disposed
-/// by the container on shutdown, which flushes any buffered telemetry. This service only
-/// triggers construction; it does not dispose them.
+/// by the container on shutdown, which flushes any buffered telemetry. Starting this service
+/// resolves <see cref="DesktopTelemetryShutdown"/>, which builds both providers and caps that
+/// flush at exit; this service does not dispose anything itself.
 /// </para>
 /// </remarks>
 public sealed class DesktopTelemetryHostedService : IHostedService
@@ -47,21 +48,22 @@ public sealed class DesktopTelemetryHostedService : IHostedService
         ILogger<DesktopTelemetryHostedService> logger)
     {
         _serviceProvider = serviceProvider;
-        _logger = logger;
-    }
+        _logger = logger;    }
 
     /// <summary>
     /// Resolves the <see cref="TracerProvider"/> and <see cref="MeterProvider"/> singletons,
-    /// forcing their lazy factories to build the OTel SDK pipeline and attach listeners.
+    /// forcing their lazy factories to build the OTel SDK pipeline and attach listeners, and
+    /// arms the capped shutdown that flushes them at exit.
     /// </summary>
     /// <param name="cancellationToken">Token to observe while starting.</param>
     /// <returns>A completed task — provider construction is synchronous.</returns>
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        // Resolution is the whole point: it executes the singleton factories that call
-        // Sdk.CreateTracerProviderBuilder()...Build() / Sdk.CreateMeterProviderBuilder()...Build().
-        _ = _serviceProvider.GetRequiredService<TracerProvider>();
-        _ = _serviceProvider.GetRequiredService<MeterProvider>();
+        // Resolution is the whole point. DesktopTelemetryShutdown takes both providers as
+        // constructor arguments, so resolving it runs the singleton factories that call
+        // Sdk.CreateTracerProviderBuilder()...Build() / Sdk.CreateMeterProviderBuilder()...Build(),
+        // and the container then disposes it just before them.
+        _ = _serviceProvider.GetRequiredService<DesktopTelemetryShutdown>();
 
         _logger.LogInformation(
             "Desktop OpenTelemetry providers initialized — tracing and metrics pipelines are live.");

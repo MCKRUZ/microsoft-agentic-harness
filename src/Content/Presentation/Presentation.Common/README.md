@@ -76,7 +76,7 @@ The order is:
 
 **Web hosts** (AgentHub): uses `AddOpenTelemetry().WithTracing().WithMetrics()` with ASP.NET Core instrumentation, HTTP client instrumentation, and `IDeferredTracerProviderBuilder` to avoid the `BuildServiceProvider()` anti-pattern.
 
-**Console hosts** (every host not in `WebTelemetryProjects`: ConsoleUI, EvalRunner, ExecutionApi, FoundryHost): creates standalone `TracerProvider` and `MeterProvider` singletons with the harness source and meter, HTTP client instrumentation and the OTLP exporters, but without ASP.NET Core instrumentation or the Prometheus scrape endpoint. Pending spans and metrics are flushed when the host disposes its service provider on exit.
+**Console hosts** (every host not in `WebTelemetryProjects`: ConsoleUI, EvalRunner, ExecutionApi, FoundryHost): creates standalone `TracerProvider` and `MeterProvider` singletons with the harness source and meter, HTTP client instrumentation and the OTLP exporters, but without ASP.NET Core instrumentation or the Prometheus scrape endpoint. Pending spans and metrics (and log records, when log export is on) are flushed when the host disposes its service provider on exit, within one second (`DesktopTelemetryShutdown`), so a missing or slow collector cannot hold the exit.
 
 ```csharp
 // Auto-detection via assembly name:
