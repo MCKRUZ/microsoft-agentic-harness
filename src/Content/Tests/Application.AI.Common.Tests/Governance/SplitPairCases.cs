@@ -1,8 +1,8 @@
 namespace Application.AI.Common.Tests.Governance;
 
 /// <summary>
-/// Hidden comments that the sanitizer chain only recognises after an earlier rule has rewritten them,
-/// shared by every site that cuts tool output before filtering it. A cut that drops such a comment's
+/// Hidden comments the sanitizer chain rewrites in more than one step, shared by every site that cuts
+/// tool output before filtering it. A cut that drops such a comment's
 /// closer must not leave its first half in what the site emits; the same comment uncut is removed.
 /// </summary>
 internal static class SplitPairCases
@@ -17,9 +17,8 @@ internal static class SplitPairCases
         string.Concat(Enumerable.Repeat(FillerWords, length / FillerWords.Length + 1))[..length];
 
     /// <summary>
-    /// Each comment, unclosed, and the payload that must not survive. The first hides its directive
-    /// word's boundary behind an invisible character the zero-width rule strips; the second behind a key
-    /// the redactor replaces; the third has override wording whose replacement swallows a closer.
+    /// Each comment, unclosed, and the payload that must not survive. In each, an earlier rule in the
+    /// chain changes the comment before the comment rule sees it.
     /// </summary>
     public static TheoryData<string, string> CommentsJudgedAfterAnEarlierRewrite() => new()
     {

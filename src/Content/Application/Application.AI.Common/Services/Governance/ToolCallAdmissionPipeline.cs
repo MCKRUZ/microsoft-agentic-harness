@@ -514,12 +514,7 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         // in shape-preserving lockstep with RedactResult below via the shared ToolResultText.Sanitize.
         // Delegated to SanitizeOrRedact (see its own remarks) so a sanitizer/redaction-gate exception
         // degrades gracefully instead of faulting the whole tool call.
-        var treated = SanitizeOrRedact(admission, toolName, preCut, isFromMcp);
-
-        // The pre-cut can drop the closer of a pair a sanitizer rule needs whole, so the block it cut is
-        // trimmed, after filtering, before any opener left without one (ScanCut). Blocks it kept whole
-        // are left to the sanitizers, as with no pre-cut at all.
-        treated = ToolResultText.TrimCutBlock(preCut, treated, cutBlock, _sanitizer, toolName, isFromMcp);
+        var treated = SanitizeOrRedact(admission, toolName, preCut, cutBlock, isFromMcp);
 
         // #532: bound AFTER sanitize and redact, never before the FINAL cut — the pre-cut above is a
         // different, wider, scan-cost-only bound, not a substitute for this one. It also mirrors
@@ -667,7 +662,7 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         // point, not an oversight (#479's original regression). Delegated to SanitizeOrRedact (see its
         // own remarks) so a sanitizer/redaction-gate exception reaches the SAME null branch below as a
         // gate that broke its contract by returning null, rather than faulting the whole tool call.
-        var processed = SanitizeOrRedact(admission, toolName, preCut);
+        var processed = SanitizeOrRedact(admission, toolName, preCut, droppedByPreCut);
 
         if (processed is null)
         {
@@ -709,11 +704,6 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         // #522: the final cut alone respects the aggregate per-message budget, via effectiveCeiling —
         // see ApplyOutputPolicyAsync's identical comment for why the pre-cut above stays on the full
         // per-result ceiling.
-        // The pre-cut can drop the closer of a pair a sanitizer rule needs whole, so the filtered text is
-        // trimmed before any opener left without one (ScanCut), before the final cut and its marker.
-        if (droppedByPreCut)
-            processed = ScanCut.TrimUnclosed(processed, _sanitizer, toolName);
-
         var effectiveCeiling = ReserveAggregateCeiling(ceiling);
         var (bounded, cutAfterProcessing) = BoundedText.Cap(processed, effectiveCeiling, OutputTruncationMarker);
         // droppedByPreCut is carried forward, not discarded: content the pre-cut dropped can still
@@ -953,11 +943,13 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
     /// null branch below already withholds the result rather than emitting it, and this call site now
     /// reaches that same branch by the same route, whether the gate returned null or threw.
     /// </remarks>
-    private object? SanitizeOrRedact(ToolCallAdmission admission, string toolName, object? preCut, bool? isFromMcp)
+    private object? SanitizeOrRedact(
+        ToolCallAdmission admission, string toolName, object? preCut, int cutBlock, bool? isFromMcp)
     {
+        object? treated;
         try
         {
-            return admission.RedactsOutput
+            treated = admission.RedactsOutput
                 ? _classificationGate.RedactResult(toolName, preCut, isFromMcp)
                 : ToolResultText.Sanitize(preCut, _sanitizer, toolName, isFromMcp);
         }
@@ -965,6 +957,33 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         {
             LogSanitizeOrRedactFailure(ex, toolName, admission.RedactsOutput);
             return admission.RedactsOutput ? null : preCut;
+        }
+
+        // The pre-cut can drop the closer of a pair a sanitizer rule needs whole, so the block it cut is
+        // trimmed, after filtering, before any opener left without one (ScanCut). Blocks it kept whole
+        // are left to the sanitizers, as with no pre-cut at all.
+        return TrimOrKeep(() => ToolResultText.TrimCutBlock(preCut, treated, cutBlock, _sanitizer, toolName, isFromMcp), treated, toolName);
+    }
+
+    /// <summary>
+    /// Runs a trim of already-filtered text, keeping that text untrimmed if the sanitizer chain throws
+    /// while judging it. The text is filtered either way; only the trim is lost, and that is logged.
+    /// Kept outside <see cref="SanitizeOrRedact(ToolCallAdmission, string, object?, int, bool?)"/>'s own
+    /// catch on purpose: that catch hands back the unfiltered input, which a failed trim must never do.
+    /// </summary>
+    private T TrimOrKeep<T>(Func<T> trim, T filtered, string toolName)
+    {
+        try
+        {
+            return trim();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex,
+                "Sanitizer chain threw while checking cut output of {ToolName} for an unclosed pair; "
+                + "the filtered output is kept untrimmed",
+                toolName);
+            return filtered;
         }
     }
 
@@ -990,11 +1009,12 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
     /// specifically — overload resolution is a compile-time, static-type decision, not something a
     /// runtime cast can redirect back.
     /// </remarks>
-    private string? SanitizeOrRedact(ToolCallAdmission admission, string toolName, string? preCut)
+    private string? SanitizeOrRedact(ToolCallAdmission admission, string toolName, string? preCut, bool droppedByPreCut)
     {
+        string? processed;
         try
         {
-            return admission.RedactsOutput
+            processed = admission.RedactsOutput
                 ? _classificationGate.RedactResult(toolName, preCut)
                 : ToolResultText.Sanitize(preCut, _sanitizer, toolName);
         }
@@ -1003,6 +1023,12 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
             LogSanitizeOrRedactFailure(ex, toolName, admission.RedactsOutput);
             return admission.RedactsOutput ? null : preCut;
         }
+
+        // The pre-cut can drop the closer of a pair a sanitizer rule needs whole, so the filtered text is
+        // trimmed before any opener left without one (ScanCut), before the final cut and its marker.
+        return droppedByPreCut && processed is { } filtered
+            ? TrimOrKeep(() => ScanCut.TrimUnclosed(filtered, _sanitizer, toolName), filtered, toolName)
+            : processed;
     }
 
     private void LogSanitizeOrRedactFailure(Exception ex, string toolName, bool wasRedactRequired) =>

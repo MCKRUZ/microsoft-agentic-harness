@@ -145,6 +145,21 @@ public sealed class SanitizeThenRedactTests
     }
 
     [Fact]
+    public void Apply_CutTextWhoseRedactionReturnsNull_ReturnsNullWithoutJudging()
+    {
+        // A redaction filter that breaks its contract by returning null leaves nothing to trim.
+        var filter = new Mock<IContentRedactionFilter>();
+        filter.Setup(f => f.Redact(It.IsAny<string?>(), It.IsAny<IReadOnlyList<RedactionCategory>>())).Returns((string)null!);
+        var sanitizer = PassthroughSanitizer();
+        var oversized = new string('x', SanitizeThenRedact.MaxScanLength + 500);
+
+        var result = SanitizeThenRedact.Apply(oversized, sanitizer.Object, filter.Object, [RedactionCategory.Generic]);
+
+        result.Should().BeNull();
+        sanitizer.Verify(s => s.FindUnclosedOpener(It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
+    }
+
+    [Fact]
     public void Apply_UncutTextWithAnUnclosedComment_IsLeftToTheSanitizers()
     {
         // Only a cut can have dropped a closer. Text that was not cut is judged exactly as before.

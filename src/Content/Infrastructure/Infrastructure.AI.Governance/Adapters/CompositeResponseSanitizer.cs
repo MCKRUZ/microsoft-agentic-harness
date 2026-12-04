@@ -114,7 +114,7 @@ internal sealed class CompositeResponseSanitizer : ICompositeResponseSanitizer
 
     /// <inheritdoc />
     /// <remarks>
-    /// Every sanitizer judges the same text, the cut text before any of them changed it. A timeout costs
+    /// Every sanitizer judges the same text: this chain's whole output for text the caller cut. A timeout costs
     /// only the sanitizer that timed out, as in <see cref="Sanitize"/>: its answer is skipped and counted.
     /// An index outside <paramref name="content"/>, which a consumer-supplied sanitizer could return,
     /// names no place in it and is skipped too, so it cannot hide another sanitizer's real answer.

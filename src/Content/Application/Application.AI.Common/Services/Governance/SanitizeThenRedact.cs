@@ -33,8 +33,8 @@ public static class SanitizeThenRedact
 
     /// <summary>Sanitizes <paramref name="text"/>, then redacts the sanitizer's output.</summary>
     /// <param name="text">
-    /// The raw, untreated text. Cut to <see cref="MaxScanLength"/> by <see cref="ScanCut"/> before any
-    /// pattern runs.
+    /// The raw, untreated text. Cut to <see cref="MaxScanLength"/> before any pattern runs; when that cut
+    /// drops text, the result is trimmed before any opener left without its closer (<see cref="ScanCut"/>).
     /// </param>
     /// <param name="sanitizer">Strips injection payloads, invisible/zero-width characters, and exfiltration URLs.</param>
     /// <param name="redactionFilter">Scrubs known secret patterns (emails, SSNs, AWS keys, JWTs, etc.).</param>
@@ -67,6 +67,6 @@ public static class SanitizeThenRedact
         // trimmed before any opener left without one (ScanCut). Judged after redaction, on exactly what
         // is returned.
         var redacted = redactionFilter.Redact(sanitized, categories);
-        return cut ? ScanCut.TrimUnclosed(redacted, sanitizer, context) : redacted;
+        return cut && redacted is not null ? ScanCut.TrimUnclosed(redacted, sanitizer, context) : redacted;
     }
 }

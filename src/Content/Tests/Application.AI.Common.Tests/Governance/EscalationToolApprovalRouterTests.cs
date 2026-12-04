@@ -327,7 +327,7 @@ public sealed class EscalationToolApprovalRouterTests
     public async Task RequestApprovalAsync_LongArgumentCutInsideAPrivateKey_ShowsNoneOfTheKey()
     {
         // Each argument is shortened before it is scrubbed. A shortening that lands inside a key drops
-        // its END marker, so the key rule never sees the pair: the cut steps back before the key instead.
+        // its END marker, so the key rule never sees the pair: the scrubbed value is trimmed before the key.
         EscalationRequest? captured = null;
         _escalation
             .Setup(x => x.RequestEscalationAsync(It.IsAny<EscalationRequest>(), It.IsAny<CancellationToken>()))

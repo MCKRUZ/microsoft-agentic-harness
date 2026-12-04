@@ -18,9 +18,9 @@ namespace Application.AI.Common.Services.Governance;
 /// </para>
 /// <para>
 /// The output is judged, not the raw cut text, because the rules run in sequence and each sees the
-/// previous one's rewrite: a stripped invisible character or a redacted key can create a directive word
-/// the raw text did not show, and a replacement can swallow a closer the raw text held. Only the output
-/// is what actually leaves, so only the output can be judged without predicting what the rules will do.
+/// previous one's rewrite, so a judgement made on the raw text can disagree with what the rules finally
+/// do, in either direction. Only the output is what actually leaves, so only the output can be judged
+/// without predicting what the rules will do.
 /// </para>
 /// <para>
 /// Call this only for text the caller actually cut. Text that was not cut is never judged here: whatever
