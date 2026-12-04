@@ -29,7 +29,7 @@ public sealed class NamedPipeLoggerProvider : ILoggerProvider
     private readonly BlockingCollection<string> _messageQueue = new(500);
     private readonly IOptionsMonitor<LoggingConfig> _config;
     private readonly IExternalScopeProvider? _scopeProvider;
-    private readonly LogDrainThread _drain = new();
+    private readonly LogDrainThread _drain;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="NamedPipeLoggerProvider"/> class.
@@ -41,6 +41,7 @@ public sealed class NamedPipeLoggerProvider : ILoggerProvider
     {
         _config = config;
         _scopeProvider = scopeProvider;
+        _drain = new LogDrainThread(new object());
         _drain.Start("NamedPipeLogger", ProcessMessageQueue);
     }
 

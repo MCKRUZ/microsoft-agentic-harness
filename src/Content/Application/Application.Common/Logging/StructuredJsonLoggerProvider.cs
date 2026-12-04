@@ -35,7 +35,7 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
     private readonly IExternalScopeProvider? _scopeProvider;
     private readonly IOwnerOnlyDirectoryCreator _directoryCreator;
     private readonly object _lock = new();
-    private readonly LogDrainThread _drain = new();
+    private readonly LogDrainThread _drain;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -73,6 +73,7 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
         _config = config;
         _directoryCreator = directoryCreator;
         _scopeProvider = scopeProvider;
+        _drain = new LogDrainThread(_lock);
     }
 
     /// <inheritdoc />

@@ -22,10 +22,22 @@ internal sealed class LogDrainThread
 {
     private static readonly TimeSpan JoinTimeout = TimeSpan.FromSeconds(2);
 
-    private readonly object _gate = new();
+    private readonly object _gate;
     private Thread? _thread;
     private CancellationTokenSource? _cts;
     private volatile bool _threadOutlivedStop;
+
+    /// <summary>Initializes a new instance of the <see cref="LogDrainThread"/> class.</summary>
+    /// <param name="gate">
+    /// The provider's own lock: the one it holds while starting a run. <see cref="Stop"/> takes it to find the
+    /// running thread, so a stop that races a run start waits for that start to finish and then joins the new thread,
+    /// instead of missing it. Pass a fresh object when the provider has no such lock.
+    /// </param>
+    internal LogDrainThread(object gate)
+    {
+        ArgumentNullException.ThrowIfNull(gate);
+        _gate = gate;
+    }
 
     /// <summary>
     /// Gets whether any thread this instance started was left running: it outlived its join, or was abandoned. The
@@ -43,13 +55,14 @@ internal sealed class LogDrainThread
         var token = cts.Token;
         var thread = new Thread(() => drain(token)) { IsBackground = true, Name = name };
 
+        // Started inside the lock: a Stop that finds this thread must never find it unstarted, because joining an
+        // unstarted thread throws.
         lock (_gate)
         {
             _cts = cts;
             _thread = thread;
+            thread.Start();
         }
-
-        thread.Start();
     }
 
     /// <summary>

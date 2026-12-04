@@ -53,7 +53,7 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
     private readonly IExternalScopeProvider? _scopeProvider;
     private readonly IOwnerOnlyDirectoryCreator _directoryCreator;
     private readonly object _lock = new();
-    private readonly LogDrainThread _drain = new();
+    private readonly LogDrainThread _drain;
 
     private static readonly JsonSerializerOptions ManifestJsonOptions = new()
     {
@@ -95,6 +95,7 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
         _config = config;
         _directoryCreator = directoryCreator;
         _scopeProvider = scopeProvider;
+        _drain = new LogDrainThread(_lock);
     }
 
     /// <inheritdoc />
