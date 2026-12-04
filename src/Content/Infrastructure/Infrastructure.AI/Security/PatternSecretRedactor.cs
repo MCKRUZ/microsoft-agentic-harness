@@ -15,9 +15,9 @@ namespace Infrastructure.AI.Security;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Patterns are compiled once at construction time from <see cref="MetaHarnessConfig.SecretsRedactionPatterns"/>
-/// and the hardcoded free-text regex set. Config changes are not reflected at runtime — restart
-/// the service to pick up updated denylist patterns.
+/// The denylist is captured at construction time from <see cref="MetaHarnessConfig.SecretsRedactionPatterns"/>,
+/// and the hardcoded free-text regex set is compiled once per process. Config changes are not
+/// reflected at runtime — restart the service to pick up updated denylist patterns.
 /// </para>
 /// <para>
 /// All methods are thread-safe: compiled <see cref="Regex"/> instances are stateless after
@@ -192,7 +192,8 @@ public sealed class PatternSecretRedactor : ISecretRedactor
     /// Applies the free-text regex pattern set to <paramref name="input"/>. This is the entire
     /// pre-JSON-aware behavior of <see cref="Redact"/>, extracted so it can serve both as the pass for
     /// non-JSON input and as the leaf-level scan <see cref="RedactNode"/> runs over each decoded JSON
-    /// string value. Input that looks like JSON but is not walked goes to <see cref="RedactRawJson"/>.
+    /// string value, and for input that looks like JSON but fails to parse. Well-formed JSON that is
+    /// not walked goes to <see cref="RedactRawJson"/>.
     /// </summary>
     private static string RedactFreeText(string input) => ApplyPatterns(input, PlainTextPatterns);
 
