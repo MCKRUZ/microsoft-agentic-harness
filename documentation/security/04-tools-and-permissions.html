@@ -304,6 +304,10 @@
                         For an MCP tool, governance reads the operation only from an argument named
                         <code>operation</code>. Most MCP tools take none, so an operation-scoped rule matches nothing
                         on them; write whole-tool rules for MCP tools unless the server really uses that argument.
+                        An MCP tool whose own argument is spelled <code>Operation</code> or
+                        <code>ParametersJson</code> in another case is read cautiously: governance cannot tell whether
+                        the server treats it as the operation or the parameters, so such a call matches every
+                        restrictive operation rule, or is asked about as if a safety gate had fired.
                         Denials feed the rate limiter per tool and operation, with the operation lower-cased and a
                         cap on how many distinct operations one agent is counted under, so changing case or
                         inventing operation names cannot dodge the limit.

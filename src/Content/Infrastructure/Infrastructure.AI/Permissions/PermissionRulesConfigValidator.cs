@@ -2,6 +2,7 @@ using Application.AI.Common.Services.Tools;
 using Domain.AI.Permissions;
 using Domain.Common.Config;
 using Domain.Common.Config.AI.Permissions;
+using Domain.Common.Helpers;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -96,7 +97,7 @@ public sealed class PermissionRulesConfigValidator : IHostedService
         if (string.IsNullOrWhiteSpace(rule.Tool))
             errors.Add($"{where}: Tool is blank. Name a tool, a trailing wildcard such as 'git_*', or '*'.");
 
-        if (!ConfigBasedRuleProvider.TryParseBehavior(rule.Behavior, out _))
+        if (!EnumNameHelper.TryParseName<PermissionBehaviorType>(rule.Behavior, out _))
             errors.Add($"{where}: Behavior '{rule.Behavior}' is not one of Allow, Ask or Deny.");
 
         if (rule.Agents.Any(string.IsNullOrWhiteSpace))
@@ -146,7 +147,7 @@ public sealed class PermissionRulesConfigValidator : IHostedService
         {
             foreach (var (tool, behavior) in policy.ToolOverrides ?? [])
             {
-                if (!ConfigBasedRuleProvider.TryParseBehavior(behavior, out var parsed)
+                if (!EnumNameHelper.TryParseName<PermissionBehaviorType>(behavior, out var parsed)
                     || parsed != PermissionBehaviorType.Allow)
                 {
                     continue;

@@ -2,6 +2,7 @@ using Application.AI.Common.Interfaces.Permissions;
 using Domain.AI.Permissions;
 using Domain.Common.Config;
 using Domain.Common.Config.AI.Permissions;
+using Domain.Common.Helpers;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -68,13 +69,8 @@ public sealed class ConfigBasedRuleProvider : IPermissionRuleProvider
                 continue;
 
             var behavior = ReadBehavior(entry, index);
-            if (entry.Operations.Count == 0)
-            {
-                rules.Add(Rule(entry.Tool, null, behavior, index));
-                continue;
-            }
-
-            foreach (var operation in entry.Operations)
+            string?[] operations = entry.Operations.Count == 0 ? [null] : [.. entry.Operations];
+            foreach (var operation in operations)
                 rules.Add(Rule(entry.Tool, operation, behavior, index));
         }
 
@@ -87,30 +83,14 @@ public sealed class ConfigBasedRuleProvider : IPermissionRuleProvider
 
     private PermissionBehaviorType ReadBehavior(PermissionRuleConfig entry, int index)
     {
-        if (TryParseBehavior(entry.Behavior, out var behavior))
+        // By name only: a bare Enum.TryParse would also turn "0" into whichever behavior has that value.
+        if (EnumNameHelper.TryParseName<PermissionBehaviorType>(entry.Behavior, out var behavior))
             return behavior;
 
         _logger.LogError(
             "Permission rule {Index} for tool '{Tool}' has unreadable Behavior '{Behavior}'; treating it as Deny",
             index, entry.Tool, entry.Behavior);
         return PermissionBehaviorType.Deny;
-    }
-
-    /// <summary>
-    /// Reads a configured behavior by name only. <see cref="Enum.TryParse{TEnum}(string, bool, out TEnum)"/>
-    /// alone would also accept a number such as <c>"0"</c> and silently turn it into whichever behavior has
-    /// that value, which is not something an operator writes on purpose.
-    /// </summary>
-    /// <param name="text">The configured text.</param>
-    /// <param name="behavior">The behavior it names.</param>
-    /// <returns>Whether <paramref name="text"/> is the name of a behavior, ignoring case and surrounding space.</returns>
-    internal static bool TryParseBehavior(string? text, out PermissionBehaviorType behavior)
-    {
-        behavior = default;
-        var name = text?.Trim();
-        return !string.IsNullOrEmpty(name)
-            && Enum.GetNames<PermissionBehaviorType>().Contains(name, StringComparer.OrdinalIgnoreCase)
-            && Enum.TryParse(name, ignoreCase: true, out behavior);
     }
 
     private static ToolPermissionRule Rule(string tool, string? operation, PermissionBehaviorType behavior, int index) =>
