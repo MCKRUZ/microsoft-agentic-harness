@@ -1,9 +1,11 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Application.AI.Common.Interfaces;
 using Domain.Common.Config.MetaHarness;
 using Microsoft.Extensions.Options;
+using static Infrastructure.AI.Security.SecretRuleFragments;
 
 namespace Infrastructure.AI.Security;
 
@@ -13,9 +15,9 @@ namespace Infrastructure.AI.Security;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Patterns are compiled once at construction time from <see cref="MetaHarnessConfig.SecretsRedactionPatterns"/>
-/// and the hardcoded free-text regex set. Config changes are not reflected at runtime — restart
-/// the service to pick up updated denylist patterns.
+/// The denylist is captured at construction time from <see cref="MetaHarnessConfig.SecretsRedactionPatterns"/>,
+/// and the hardcoded free-text regex set is compiled once per process. Config changes are not
+/// reflected at runtime — restart the service to pick up updated denylist patterns.
 /// </para>
 /// <para>
 /// All methods are thread-safe: compiled <see cref="Regex"/> instances are stateless after
@@ -25,7 +27,6 @@ namespace Infrastructure.AI.Security;
 public sealed class PatternSecretRedactor : ISecretRedactor
 {
     private readonly IReadOnlyList<string> _denylistPatterns;
-    private readonly IReadOnlyList<(Regex Pattern, string Replacement)> _redactionPatterns;
 
     /// <summary>
     /// Initializes a new instance using the meta-harness configuration for the denylist.
@@ -49,7 +50,6 @@ public sealed class PatternSecretRedactor : ISecretRedactor
     public PatternSecretRedactor(IReadOnlyList<string> denylistPatterns)
     {
         _denylistPatterns = denylistPatterns;
-        _redactionPatterns = Array.AsReadOnly(BuildRedactionPatterns());
     }
 
     /// <summary>
@@ -91,16 +91,20 @@ public sealed class PatternSecretRedactor : ISecretRedactor
     /// (<c>\"api_key\":\"secret\"</c>) never matches a pattern written for the unescaped shape. Every
     /// leaf string — JSON or not — still runs through the regex passes below, so free-text secrets
     /// embedded in an otherwise ordinary value (a token in a URL query string) are still caught.
-    /// Falls back to the regex-only pass for non-JSON input, oversized input, or input that merely
-    /// looks like JSON but fails to parse (unchanged from before this pass existed).
+    /// Falls back to a regex-only pass for input that is not JSON or fails to parse
+    /// (<see cref="RedactFreeText"/>), and for well-formed JSON that is too large to walk or is
+    /// rejected mid-walk (<see cref="RedactRawJson"/>).
     /// </remarks>
     public string? Redact(string? input)
     {
         if (string.IsNullOrEmpty(input))
             return input;
 
-        if (!LooksLikeJson(input) || input.Length > MaxStructuralRedactionLength)
+        if (!LooksLikeJson(input))
             return RedactFreeText(input);
+
+        if (input.Length > MaxStructuralRedactionLength)
+            return IsWellFormedJson(input) ? RedactRawJson(input) : RedactFreeText(input);
 
         JsonNode? node;
         try
@@ -127,12 +131,12 @@ public sealed class PatternSecretRedactor : ISecretRedactor
             //    materialized (RedactObject's ToArray() call) — a genuinely third-party-controlled
             //    shape (an MCP server or HTTP tool response), not something to fail the caller over.
             //  - RegexMatchTimeoutException: RedactStringLeaf's RedactFreeText call scans every JSON
-            //    string leaf against every pattern in _redactionPatterns, each with its own
+            //    string leaf against every pattern in PlainTextPatterns, each with its own
             //    MatchTimeout — a large tree has many leaves, so the walk's aggregate exposure to a
             //    single pathological leaf tripping a timeout is real, where the single flat scan this
             //    pass supplements only ever risked it once per Redact() call.
             // Regex-only still redacts what it can either way.
-            return RedactFreeText(input);
+            return RedactRawJson(input);
         }
 
         // Only re-serialize when something was actually redacted — otherwise a JSON payload with no
@@ -161,15 +165,50 @@ public sealed class PatternSecretRedactor : ISecretRedactor
     }
 
     /// <summary>
-    /// Applies the free-text regex pattern set to <paramref name="input"/>. This is the entire
-    /// pre-JSON-aware behavior of <see cref="Redact"/>, extracted so it can serve both as the
-    /// fallback for non-JSON/oversized input and as the leaf-level scan <see cref="RedactNode"/> runs
-    /// over each JSON string value.
+    /// A forward-only syntax check that builds no node tree, run before <see cref="RedactRawJson"/>
+    /// on input too large to walk. In JSON text a backslash appears only as an escape, so reading
+    /// <c>\n</c> after a keyword value as a line break is right there and wrong in any other text
+    /// that merely starts like JSON.
     /// </summary>
-    private string RedactFreeText(string input)
+    private static bool IsWellFormedJson(string input)
+    {
+        var reader = new Utf8JsonReader(
+            Encoding.UTF8.GetBytes(input), new JsonReaderOptions { MaxDepth = StructuralParseOptions.MaxDepth });
+        try
+        {
+            while (reader.Read())
+            {
+            }
+
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Applies the free-text regex pattern set to <paramref name="input"/>. This is the entire
+    /// pre-JSON-aware behavior of <see cref="Redact"/>, extracted so it can serve both as the pass for
+    /// non-JSON input and as the leaf-level scan <see cref="RedactNode"/> runs over each decoded JSON
+    /// string value, and for input that looks like JSON but fails to parse. Well-formed JSON that is
+    /// not walked goes to <see cref="RedactRawJson"/>.
+    /// </summary>
+    private static string RedactFreeText(string input) => ApplyPatterns(input, PlainTextPatterns);
+
+    /// <summary>
+    /// The regex-only pass for well-formed JSON that is not walked structurally (too large, or
+    /// rejected mid-walk). Its text is still JSON-escaped, so a line break after a keyword value is
+    /// the two characters <c>\n</c>; these patterns accept that as the end of the
+    /// keyword (<see cref="SecretRuleFragments.CodeKeywordValueInEscapedText"/>).
+    /// </summary>
+    private static string RedactRawJson(string input) => ApplyPatterns(input, RawJsonPatterns);
+
+    private static string ApplyPatterns(string input, IReadOnlyList<(Regex Pattern, string Replacement)> patterns)
     {
         var result = input;
-        foreach (var (pattern, replacement) in _redactionPatterns)
+        foreach (var (pattern, replacement) in patterns)
             result = pattern.Replace(result, replacement);
         return result;
     }
@@ -302,8 +341,8 @@ public sealed class PatternSecretRedactor : ISecretRedactor
     // 100ms was too tight in practice: reproduced RegexMatchTimeoutException on a 20-CHARACTER input
     // ("AccountKey=[REDACTED]") under nothing more exotic than a full-solution parallel test run —
     // CPU scheduling contention alone, not backtracking, pushed a trivial match past the deadline.
-    // RegexMatchTimeoutException propagates uncaught from RedactFreeText (the regex-only path has no
-    // exception handling of its own — see Redact's fail-loud contract), so a timeout this tight risks
+    // RegexMatchTimeoutException propagates uncaught from RedactFreeText and RedactRawJson (the
+    // regex-only paths have no exception handling — see Redact's fail-loud contract), so a timeout this tight risks
     // throwing out of every caller under ordinary production load, not just synthetic pathological
     // input. 2 seconds still bounds a genuinely catastrophic pattern (today's patterns would need
     // orders of magnitude worse backtracking to approach even the old 100ms) while sitting far clear
@@ -337,7 +376,19 @@ public sealed class PatternSecretRedactor : ISecretRedactor
 
     private static bool IsSecretKeyName(string key) => SecretKeyNameRegex.IsMatch(key.Trim());
 
-    private static (Regex Pattern, string Replacement)[] BuildRedactionPatterns() =>
+    // Built once per process (declared after MatchTimeout, which the patterns read). Regex instances
+    // are safe to share across threads.
+    private static readonly IReadOnlyList<(Regex Pattern, string Replacement)> PlainTextPatterns =
+        Array.AsReadOnly(BuildRedactionPatterns(CodeKeywordValue));
+
+    private static readonly IReadOnlyList<(Regex Pattern, string Replacement)> RawJsonPatterns =
+        Array.AsReadOnly(BuildRedactionPatterns(CodeKeywordValueInEscapedText));
+
+    /// <param name="codeKeywordCheck">
+    /// The keyword-value lookahead: <see cref="SecretRuleFragments.CodeKeywordValue"/> for plain and
+    /// decoded text, <see cref="SecretRuleFragments.CodeKeywordValueInEscapedText"/> for raw JSON.
+    /// </param>
+    private static (Regex Pattern, string Replacement)[] BuildRedactionPatterns(string codeKeywordCheck) =>
     [
         // Bearer tokens: case-insensitive; replaces entire match preserving the "Bearer" prefix.
         // The character class [A-Za-z0-9\-._~+/] excludes '[' and ']', so "[REDACTED]" is immune.
@@ -350,10 +401,13 @@ public sealed class PatternSecretRedactor : ISecretRedactor
 
         // Connection string value segments: AccountKey=..., Password=..., etc.
         // Negative lookahead (?!\[REDACTED\]) ensures idempotency — already-redacted values
-        // are not re-matched on a second Redact() call.
+        // are not re-matched on a second Redact() call. Code names members after these settings
+        // (`options.Password = default;`); a value that is a language keyword is code, not a
+        // credential (SecretRuleFragments).
         (
             new Regex(
-                @"(?i)(AccountKey|Password|pwd|SharedAccessKey)\s*=\s*(?!\[REDACTED\])[^;""'\s]+",
+                @"(?i)(AccountKey|Password|pwd|SharedAccessKey)\s*" + ConnectionStringOperator + @"\s*"
+                    + codeKeywordCheck + @"(?!\[REDACTED\])[^;""'\s]+",
                 RegexOptions.Compiled, MatchTimeout),
             "$1=[REDACTED]"
         ),
@@ -388,9 +442,14 @@ public sealed class PatternSecretRedactor : ISecretRedactor
         // unquoted-value branch (which stops at the first whitespace) matched just the word "Bearer" as
         // the "value" for a key like "Authorization", corrupting "Authorization: Bearer [REDACTED]"
         // (correctly redacted by the pattern above) into "Authorization: [REDACTED] [REDACTED]".
+        //
+        // Besides "=" and ":", the separator recognises ":=", "=>" and comparison operators in front
+        // of a value, so the whole operator is kept and the value after it is the one replaced. An
+        // unquoted value that is wholly a language keyword (`cancellationToken = default`) is code,
+        // not a credential (SecretRuleFragments); the keyword check never applies to a quoted value.
         (
             new Regex(
-                $@"(?i)({SecretKeyAlternation})(\s*[=:]\s*)(?!\[REDACTED\])(?!Bearer\s)(?:""[^""]*""|'[^']*'|[^;""'\s]+)",
+                $@"(?i)({SecretKeyAlternation})(\s*{AssignmentOperator}\s*)(?!\[REDACTED\])(?!Bearer\s){codeKeywordCheck}(?:""[^""]*""|'[^']*'|[^;""'\s]+)",
                 RegexOptions.Compiled, MatchTimeout),
             "$1$2[REDACTED]"
         ),
