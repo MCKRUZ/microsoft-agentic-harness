@@ -115,6 +115,8 @@ public sealed class DefaultContentRedactionFilterTests
     [InlineData("await client.GetAsync(uri, accessToken: default);")]
     [InlineData("options.ApiKey = new();")]
     [InlineData("var accessToken = default(string);")]
+    [InlineData("var accessToken = default(byte[]);")]
+    [InlineData("if (apiKey !== null) return;")]
     [InlineData("Password = new SecureString();")]
     public void Redact_Generic_OrdinaryCodeWithCredentialSettingName_IsUnchanged(string line)
     {
@@ -142,6 +144,8 @@ public sealed class DefaultContentRedactionFilterTests
     [InlineData("pwd=>hunter2", "hunter2")]
     [InlineData("api_key = new(sk-abcdef123456", "sk-abcdef123456")]
     [InlineData("if (accessToken !== \"ya29.a0AfH6SMBx\")", "ya29.a0AfH6SMBx")]
+    [InlineData("secret_key===hunter2abc", "hunter2abc")]
+    [InlineData("access_token = default(byte[])hunter2", "hunter2")]
     public void Redact_Generic_CredentialValue_IsRedacted(string line, string value)
     {
         _filter.Redact(line, [RedactionCategory.Generic]).Should().NotContain(value);

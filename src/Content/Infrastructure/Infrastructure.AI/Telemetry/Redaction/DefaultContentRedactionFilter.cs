@@ -313,9 +313,9 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
             @"(?i)([?&]sig=)(?!\[REDACTED(?::[A-Za-z]+)?\](?![^&\s""']))[^&\s""']+",
             "$1[REDACTED]"));
 
-        // `:=` assigns as `=` and `:` do; a comparison or `=>` assigns a quoted or directly attached value.
+        // Besides `=` and `:`, the rule recognises `:=`, `=>` and comparison operators in front of a value.
         b.Add(Compile(RedactionCategory.Generic,
-            @"(?i)(api[_-]?key|access[_-]?token|secret[_-]?key)\s*(?::=|(?:===|!==?|=>|==)(?=\s*[""']|\S)|=(?![=>])|:(?!=))\s*"
+            @"(?i)(api[_-]?key|access[_-]?token|secret[_-]?key)\s*(?::=|(?>===|!==?|=>|==)(?=\s*[""']|\S)|=(?![=>])|:(?!=))\s*"
                 + CodeKeywordValue + @"(?!\[REDACTED(?::[A-Za-z]+)?\](?!\S))\S+",
             "$1=[REDACTED]"));
 
@@ -323,13 +323,14 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
     }
 
     /// <summary>
-    /// A lookahead that refuses a value that is wholly a language keyword (<c>default</c>,
-    /// <c>null</c>, <c>true</c>, <c>false</c>, <c>new</c>, <c>await</c>), as ordinary code assigns to a
-    /// member named after a credential setting: also <c>default!</c>, <c>null!</c>, <c>new()</c> and
-    /// <c>default(T)</c>, optionally closed by <c>;,)]}</c>, and then ending.
+    /// A lookahead that refuses a value that is wholly a language keyword, the way ordinary code assigns
+    /// one to a member named after a credential setting. The keywords are <c>default</c>, <c>null</c>,
+    /// <c>true</c>, <c>false</c>, <c>new</c> and <c>await</c>, plus <c>default!</c>, <c>null!</c>,
+    /// <c>new()</c> and <c>default(T)</c>. The keyword may be followed by any of <c>;,)]}</c> and must
+    /// then end.
     /// </summary>
     private const string CodeKeywordValue =
-        @"(?!(?:(?:default|null)!?|true|false|new|await|new\(\)|default\([A-Za-z_][\w.<>]*\))[;,)\]}]*(?:\s|$))";
+        @"(?!(?:(?:default|null)!?|true|false|new|await|new\(\)|default\([A-Za-z_][\w.<>?\[\]]*\))[;,)\]}]*(?:\s|$))";
 
     // A caller-supplied match timeout, not just RegexOptions.Compiled: none of the built-in patterns
     // are catastrophically backtracking (bounded repetition throughout), but content reaching this

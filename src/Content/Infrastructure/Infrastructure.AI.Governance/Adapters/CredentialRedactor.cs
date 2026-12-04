@@ -159,7 +159,7 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
     // language keyword such as `default` or `null` is code, not a credential. A quoted value is always
     // redacted.
     [GeneratedRegex(
-        @"(?:password|secret|token|api_key)\s*(?::=|(?:===|!==?|=>|==)(?=\s*[""']|\S)|=(?![=>])|:(?!=))\s*(?!\[REDACTED)(?!(?:(?:default|null)!?|true|false|new|await|new\(\)|default\([A-Za-z_][\w.<>]*\))[;,)\]}]*(?:\s|$))\S+",
+        @"(?:password|secret|token|api_key)\s*(?::=|(?>===|!==?|=>|==)(?=\s*[""']|\S)|=(?![=>])|:(?!=))\s*(?!\[REDACTED)(?!(?:(?:default|null)!?|true|false|new|await|new\(\)|default\([A-Za-z_][\w.<>?\[\]]*\))[;,)\]}]*(?:\s|$))\S+",
         RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
     private static partial Regex GenericSecretPattern();
 }

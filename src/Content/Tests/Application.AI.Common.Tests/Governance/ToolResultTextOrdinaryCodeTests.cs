@@ -65,6 +65,8 @@ public sealed class ToolResultTextOrdinaryCodeTests
         "options.Token = default!;",
         "AmbientToken = new();",
         "var token = default(CancellationToken);",
+        "var token = default(string?);",
+        "if (token !== null) return;",
         "options.Password = default;",
         "string? accessToken = null;",
         "if (accessToken == null) return;",
@@ -110,6 +112,8 @@ public sealed class ToolResultTextOrdinaryCodeTests
         { "if (password !== \"hunter2\")", "hunter2" },
         { "if (password != 'hunter2')", "hunter2" },
         { "password === \"hunter2\"", "hunter2" },
+        { "token!==hunter2abc", "hunter2abc" },
+        { "token = default(string?)hunter2", "hunter2" },
     };
 
     [Theory]
