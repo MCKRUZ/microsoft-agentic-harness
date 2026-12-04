@@ -30,16 +30,18 @@ public interface IResponseSanitizer
     /// <para>
     /// For a caller that cut text to a length before sanitizing it. The cut can remove the closing
     /// marker of a pair, and a rule that needs both markers then misses everything between them, so the
-    /// caller cuts again just before the returned index (<see cref="Services.Governance.ScanCut"/>).
-    /// Text that was not cut is never asked about, and keeps whatever <see cref="Sanitize"/> does to it.
+    /// caller trims the chain's output just before the returned index
+    /// (<see cref="Services.Governance.ScanCut"/>). Text that was not cut is never asked about, and keeps
+    /// whatever <see cref="Sanitize"/> does to it.
     /// </para>
     /// <para>
-    /// <paramref name="content"/> is the text as the caller cut it, before any sanitizer changed it.
-    /// Judge it as the paired rule would: report an opener only when that rule would have acted on it
-    /// had its closer arrived. The default reports nothing, which suits a sanitizer with no paired rule.
+    /// <paramref name="content"/> is the whole chain's output, after every sanitizer has run, so the
+    /// answer judges exactly the text that leaves: no rule's rewrite can hide an opener from it or fake a
+    /// closer to it. Report an opener whose rule would act on it had its closer arrived. The default
+    /// reports nothing, which suits a sanitizer with no paired rule.
     /// </para>
     /// </remarks>
-    /// <param name="content">The cut text, before any sanitizer has changed it.</param>
+    /// <param name="content">The chain's output for text the caller cut.</param>
     /// <returns>The index of the earliest such opener, or <see langword="null"/> when there is none.</returns>
     int? FindUnclosedOpener(string content) => null;
 }

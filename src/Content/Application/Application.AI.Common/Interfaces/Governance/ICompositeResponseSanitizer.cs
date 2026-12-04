@@ -54,11 +54,11 @@ public interface ICompositeResponseSanitizer
     /// <see cref="IResponseSanitizer.FindUnclosedOpener"/> for what each sanitizer reports.
     /// </summary>
     /// <remarks>
-    /// Called by <see cref="Services.Governance.ScanCut"/> on text it has just cut, before any
-    /// sanitizer runs. There is deliberately no default: a chain that answered "nothing" without asking
+    /// Called by <see cref="Services.Governance.ScanCut"/> on this chain's output for text that was cut
+    /// before sanitizing. There is deliberately no default: a chain that answered "nothing" without asking
     /// its sanitizers would let a cut split a pair its own rules depend on, so every chain must decide.
     /// </remarks>
-    /// <param name="content">The cut text, before any sanitizer has changed it.</param>
+    /// <param name="content">This chain's output for text the caller cut.</param>
     /// <param name="toolName">Optional tool name, used to label a regex timeout in metrics.</param>
     /// <returns>The index of the earliest such opener, or <see langword="null"/> when there is none.</returns>
     int? FindUnclosedOpener(string content, string? toolName = null);

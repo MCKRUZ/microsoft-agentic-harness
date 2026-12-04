@@ -573,11 +573,11 @@ public sealed class EscalationToolApprovalRouter : IToolApprovalRouter
         var shortened = 0;
         foreach (var (key, text) in full.Take(MaxArgumentCount))
         {
-            var (clamped, wasShortened) = Clamp(text, toolName);
+            var (shown, wasShortened) = RenderForApprover(text, toolName);
             if (wasShortened)
                 shortened++;
 
-            rendered[EscalationCallDigest.DisplayKey(key)] = _sanitizer.Sanitize(clamped, toolName).SanitizedContent;
+            rendered[EscalationCallDigest.DisplayKey(key)] = shown;
         }
 
         var omitted = full.Count - Math.Min(full.Count, MaxArgumentCount);
@@ -611,19 +611,19 @@ public sealed class EscalationToolApprovalRouter : IToolApprovalRouter
     }
 
     /// <summary>
-    /// Shortens one argument to <see cref="MaxArgumentValueLength"/> characters plus a marker, before it
-    /// is scrubbed. The cut goes through <see cref="ScanCut"/>, so it never splits a surrogate pair and
-    /// steps back before an opener whose closer it removed: a key the cut lands inside is not shown in
-    /// part to the approver. Any value longer than the limit is cut and marked, as before the step-back
-    /// existed; the marker is added after the cut rather than counted inside it.
+    /// Scrubs one argument for the approver, first shortening it to <see cref="MaxArgumentValueLength"/>
+    /// characters. The cut never splits a surrogate pair (<see cref="BoundedText.Cap"/>), and the scrubbed
+    /// text is trimmed before any opener the cut left without its closer (<see cref="ScanCut"/>), so a key
+    /// or hidden comment the cut lands inside is not shown in part. A shortened value is marked after
+    /// scrubbing, so no rule can act on the marker.
     /// </summary>
-    private (string Text, bool Shortened) Clamp(string text, string toolName)
+    private (string Text, bool Shortened) RenderForApprover(string text, string toolName)
     {
-        if (text.Length <= MaxArgumentValueLength)
-            return (text, false);
-
-        var kept = ScanCut.Cap(text, MaxArgumentValueLength, string.Empty, _sanitizer, toolName).Text;
-        return (kept + ArgumentTruncationMarker, true);
+        var (kept, shortened) = BoundedText.Cap(text, MaxArgumentValueLength, string.Empty);
+        var scrubbed = _sanitizer.Sanitize(kept, toolName).SanitizedContent;
+        return shortened
+            ? (ScanCut.TrimUnclosed(scrubbed, _sanitizer, toolName) + ArgumentTruncationMarker, true)
+            : (scrubbed, false);
     }
 
     private const string ArgumentTruncationMarker = "… (truncated)";

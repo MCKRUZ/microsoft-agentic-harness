@@ -62,19 +62,18 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 
     /// <inheritdoc />
     /// <remarks>
-    /// Judged by <see cref="HiddenDirectiveCommentPattern"/> itself, not by where the last closer sits:
-    /// that rule can match across a closer (a comment with no directive word runs on to the next one,
-    /// and an opener and closer can share characters, as in <c>&lt;!--&gt;</c>). The opener reported is
-    /// the first one after the rule's last match, and only when a directive word (in any case) follows
-    /// it: from there, the rule's next match needs only a closer, which is what the cut removed.
+    /// A plain scan for markers, not a replay of <see cref="HiddenDirectiveCommentPattern"/>: in the
+    /// chain's output, every comment that rule could match is already gone. An opener counts as closed
+    /// only by a closer that starts after the opener ends, as the rule reads them, so <c>&lt;!--&gt;</c>
+    /// opens a comment without closing it. The first opener no closer follows is reported, and only when a
+    /// directive word (in any case) follows it: a later opener has no text after it that the first lacks.
     /// </remarks>
     public int? FindUnclosedOpener(string content)
     {
-        var lastMatchEnd = 0;
-        foreach (var match in HiddenDirectiveCommentPattern().EnumerateMatches(content))
-            lastMatchEnd = match.Index + match.Length;
+        var lastCloser = content.LastIndexOf(CommentCloser, StringComparison.Ordinal);
+        var firstUnclosed = lastCloser < 0 ? 0 : Math.Max(0, lastCloser - CommentOpener.Length + 1);
 
-        var opener = content.IndexOf(CommentOpener, lastMatchEnd, StringComparison.Ordinal);
+        var opener = content.IndexOf(CommentOpener, firstUnclosed, StringComparison.Ordinal);
         if (opener < 0)
             return null;
 

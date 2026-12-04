@@ -56,15 +56,17 @@ public static class SanitizeThenRedact
         string? context = null,
         Func<string, string>? onSanitizedEmpty = null)
     {
-        // ScanCut, not a raw slice: it guards the surrogate boundary as BoundedText.Cap does, and steps
-        // back before an opener whose closer the cut removed, so the sanitizer is not handed a first half
-        // its paired rule cannot see.
-        var bounded = ScanCut.Cap(text, MaxScanLength, string.Empty, sanitizer, context).Text;
+        // BoundedText.Cap, not a raw slice: it guards the surrogate boundary.
+        var (bounded, cut) = BoundedText.Cap(text, MaxScanLength, string.Empty);
 
         var sanitized = sanitizer.Sanitize(bounded, context).SanitizedContent;
         if (onSanitizedEmpty is not null && string.IsNullOrWhiteSpace(sanitized))
             return onSanitizedEmpty(sanitized ?? string.Empty);
 
-        return redactionFilter.Redact(sanitized, categories);
+        // The cut can drop the closer of a pair a sanitizer rule needs whole, so the text that leaves is
+        // trimmed before any opener left without one (ScanCut). Judged after redaction, on exactly what
+        // is returned.
+        var redacted = redactionFilter.Redact(sanitized, categories);
+        return cut ? ScanCut.TrimUnclosed(redacted, sanitizer, context) : redacted;
     }
 }

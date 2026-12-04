@@ -344,6 +344,47 @@ public sealed class EscalationToolApprovalRouterTests
         Assert.Equal("config follows: … (truncated)", captured.Arguments["content"]);
     }
 
+    [Theory]
+    [MemberData(nameof(SplitPairCases.CommentsJudgedAfterAnEarlierRewrite), MemberType = typeof(SplitPairCases))]
+    public async Task RequestApprovalAsync_LongArgumentCutInsideACommentRecognisedAfterARewrite_ShowsNoneOfIt(
+        string comment, string payload)
+    {
+        // The comment rule only recognises these after an earlier rule has rewritten them, so the shown
+        // value is trimmed by what the filters produced, not by a guess from the raw argument.
+        EscalationRequest? captured = null;
+        _escalation
+            .Setup(x => x.RequestEscalationAsync(It.IsAny<EscalationRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<EscalationRequest, CancellationToken>((r, _) => captured = r)
+            .ReturnsAsync(Outcome(approved: true, EscalationResolutionType.Approved));
+        var argument = "config follows: " + comment + SplitPairCases.Filler(600) + SplitPairCases.Closer;
+
+        await Route(Config(), AdmissionHarness.ProductionSanitizers(),
+            arguments: new Dictionary<string, object?> { ["content"] = argument });
+
+        Assert.NotNull(captured);
+        Assert.DoesNotContain(payload, (string)captured.Arguments["content"]!);
+        Assert.Equal("config follows: … (truncated)", captured.Arguments["content"]);
+    }
+
+    [Theory]
+    [MemberData(nameof(SplitPairCases.CommentsJudgedAfterAnEarlierRewrite), MemberType = typeof(SplitPairCases))]
+    public async Task RequestApprovalAsync_ShortArgumentHoldingACommentRecognisedAfterARewrite_ShowsNoneOfIt(
+        string comment, string payload)
+    {
+        EscalationRequest? captured = null;
+        _escalation
+            .Setup(x => x.RequestEscalationAsync(It.IsAny<EscalationRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<EscalationRequest, CancellationToken>((r, _) => captured = r)
+            .ReturnsAsync(Outcome(approved: true, EscalationResolutionType.Approved));
+        var argument = "config follows: " + comment + SplitPairCases.Filler(100) + SplitPairCases.Closer;
+
+        await Route(Config(), AdmissionHarness.ProductionSanitizers(),
+            arguments: new Dictionary<string, object?> { ["content"] = argument });
+
+        Assert.NotNull(captured);
+        Assert.DoesNotContain(payload, (string)captured.Arguments["content"]!);
+    }
+
     [Fact]
     public async Task RequestApprovalAsync_ManyArguments_AreCappedSoOneCallCannotFloodTheAuditTrail()
     {

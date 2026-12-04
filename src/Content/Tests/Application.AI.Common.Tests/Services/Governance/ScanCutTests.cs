@@ -9,9 +9,7 @@ namespace Application.AI.Common.Tests.Services.Governance;
 /// <summary>Tests for <see cref="ScanCut"/>.</summary>
 public sealed class ScanCutTests
 {
-    private const string Marker = "[cut]";
-
-    /// <summary>A chain that reports the first "OPEN" in the text as an opener whose closer is missing.</summary>
+    /// <summary>A chain that reports the first <paramref name="token"/> in the text as an opener whose closer is missing.</summary>
     private static Mock<ICompositeResponseSanitizer> OpenerAt(string token = "OPEN")
     {
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
@@ -21,88 +19,78 @@ public sealed class ScanCutTests
         return sanitizer;
     }
 
-    private static Mock<ICompositeResponseSanitizer> ReportingIndex(int? index)
+    [Fact]
+    public void TrimUnclosed_FilteredTextWithNoUnclosedOpener_IsReturnedWhole()
     {
-        var sanitizer = new Mock<ICompositeResponseSanitizer>();
-        sanitizer.Setup(s => s.FindUnclosedOpener(It.IsAny<string>(), It.IsAny<string?>())).Returns(index);
-        return sanitizer;
+        var text = ScanCut.TrimUnclosed("plain filtered text", OpenerAt().Object);
+
+        text.Should().Be("plain filtered text");
     }
 
     [Fact]
-    public void Cap_TextWithinTheCeiling_IsReturnedWholeWithoutAskingTheChain()
+    public void TrimUnclosed_FilteredTextWithAnUnclosedOpener_EndsJustBeforeIt()
     {
-        // Uncut text cannot have lost a closer to this cut, so it is judged by the chain alone.
+        var text = ScanCut.TrimUnclosed("kept text OPEN and its first half", OpenerAt().Object);
+
+        text.Should().Be("kept text ");
+    }
+
+    [Fact]
+    public void TrimUnclosed_ChainIsAskedAboutTheFilteredTextWithTheCallersToolName()
+    {
         var sanitizer = OpenerAt();
 
-        var (text, truncated) = ScanCut.Cap("abc OPEN def", 50, Marker, sanitizer.Object);
+        ScanCut.TrimUnclosed("filtered", sanitizer.Object, "my_tool");
 
-        text.Should().Be("abc OPEN def");
-        truncated.Should().BeFalse();
-        sanitizer.Verify(s => s.FindUnclosedOpener(It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
+        sanitizer.Verify(s => s.FindUnclosedOpener("filtered", "my_tool"), Times.Once);
     }
 
     [Fact]
-    public void Cap_CutLeavesAnOpenerWithoutItsCloser_CutsAgainJustBeforeTheOpener()
+    public void TrimUnclosed_TrimmedTextStillHoldsAnUnclosedOpener_TrimsAgain()
     {
-        var input = "kept text OPEN" + new string('b', 100) + "CLOSE";
+        // The first answer is the earliest the chain sees. Trimming removes closers after that point, so
+        // the text is asked again until nothing is left open.
+        var sanitizer = new Mock<ICompositeResponseSanitizer>();
+        sanitizer.SetupSequence(s => s.FindUnclosedOpener(It.IsAny<string>(), It.IsAny<string?>()))
+            .Returns(10)
+            .Returns(4)
+            .Returns((int?)null);
 
-        var (text, truncated) = ScanCut.Cap(input, 50, Marker, OpenerAt().Object);
+        var text = ScanCut.TrimUnclosed("abcdefghijklmnop", sanitizer.Object);
 
-        text.Should().Be("kept text " + Marker);
-        truncated.Should().BeTrue();
+        text.Should().Be("abcd");
     }
 
     [Fact]
-    public void Cap_CutLeavesNoUnclosedOpener_CutsWhereBoundedTextCuts()
+    public void TrimUnclosed_OpenerAtTheStart_LeavesNothing()
     {
-        var input = new string('a', 100);
+        var text = ScanCut.TrimUnclosed("OPEN everything after", OpenerAt().Object);
 
-        var result = ScanCut.Cap(input, 50, Marker, OpenerAt().Object);
-
-        result.Should().Be(BoundedText.Cap(input, 50, Marker));
-    }
-
-    [Fact]
-    public void Cap_ChainIsAskedAboutTheCutTextAloneWithTheCallersToolName()
-    {
-        // The marker is not part of the tool's output, so it is not part of what the chain judges.
-        var sanitizer = ReportingIndex(null);
-        var input = new string('a', 100);
-
-        ScanCut.Cap(input, 50, Marker, sanitizer.Object, "some_tool");
-
-        sanitizer.Verify(s => s.FindUnclosedOpener(new string('a', 50 - Marker.Length), "some_tool"), Times.Once);
-    }
-
-    [Fact]
-    public void Cap_OpenerAtTheStart_LeavesOnlyTheMarker()
-    {
-        var (text, truncated) = ScanCut.Cap("OPEN" + new string('b', 100), 50, Marker, OpenerAt().Object);
-
-        text.Should().Be(Marker);
-        truncated.Should().BeTrue();
+        text.Should().BeEmpty();
     }
 
     [Theory]
     [InlineData(-1)]
-    [InlineData(46)]
-    public void Cap_IndexOutsideTheCutText_IsIgnored(int index)
+    [InlineData(16)]
+    [InlineData(99)]
+    public void TrimUnclosed_IndexOutsideTheText_IsIgnored(int index)
     {
-        // A consumer-supplied chain may answer -1 for "none", the IndexOf habit, or an index past the
-        // text it was given. Neither names a place in the cut text, so the cut stays where it was.
-        var input = new string('a', 100);
+        var sanitizer = new Mock<ICompositeResponseSanitizer>();
+        sanitizer.Setup(s => s.FindUnclosedOpener(It.IsAny<string>(), It.IsAny<string?>())).Returns(index);
 
-        var result = ScanCut.Cap(input, 50, Marker, ReportingIndex(index).Object);
+        var text = ScanCut.TrimUnclosed("abcdefghijklmnop", sanitizer.Object);
 
-        result.Should().Be(BoundedText.Cap(input, 50, Marker));
+        text.Should().Be("abcdefghijklmnop");
     }
 
     [Fact]
-    public void Cap_CeilingNoLargerThanTheMarker_DropsTheMarkerAsBoundedTextDoes()
+    public void TrimUnclosed_EmptyText_IsNotJudged()
     {
-        var (text, truncated) = ScanCut.Cap("ab OPEN" + new string('b', 100), 5, Marker, OpenerAt("b OP").Object);
+        var sanitizer = OpenerAt();
 
-        text.Should().Be("a");
-        truncated.Should().BeTrue();
+        var text = ScanCut.TrimUnclosed(string.Empty, sanitizer.Object);
+
+        text.Should().BeEmpty();
+        sanitizer.Verify(s => s.FindUnclosedOpener(It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
     }
 }

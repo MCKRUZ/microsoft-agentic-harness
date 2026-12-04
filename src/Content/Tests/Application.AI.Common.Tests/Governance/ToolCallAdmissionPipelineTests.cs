@@ -736,8 +736,8 @@ public sealed class ToolCallAdmissionPipelineTests
         string opener, string closer)
     {
         // The pre-cut lands between the two markers, so the rule that needs both never sees the pair.
-        // The pre-cut steps back to just before the opener instead, and what is left is far under the
-        // ceiling, so the final cut never fires: its marker has to come from the pre-cut's drop.
+        // The filtered text is trimmed to just before the opener instead, and what is left is far under
+        // the ceiling, so the final cut never fires: its marker has to come from the pre-cut's drop.
         var pipeline = AdmissionHarness.Pipeline(outputCeiling: 10_000, sanitizer: AdmissionHarness.ProductionSanitizers());
         var text = "HEADER " + opener + new string('z', 50_000) + closer;
 
@@ -787,6 +787,68 @@ public sealed class ToolCallAdmissionPipelineTests
         policy.WasTruncated.Should().BeTrue();
         policy.Text!.Split(ToolCallAdmissionPipeline.OutputTruncationMarker).Length.Should().Be(2,
             "the final cut places the marker once, after sanitizing; the pre-cut must not add a second");
+    }
+
+    [Theory]
+    [MemberData(nameof(SplitPairCases.CommentsJudgedAfterAnEarlierRewrite), MemberType = typeof(SplitPairCases))]
+    public async Task ApplyOutputPolicy_PreCutSplitsACommentRecognisedAfterARewrite_EmitsNoneOfIt(string comment, string payload)
+    {
+        var pipeline = AdmissionHarness.Pipeline(outputCeiling: 10_000, sanitizer: AdmissionHarness.ProductionSanitizers());
+        var text = "HEADER " + comment + SplitPairCases.Filler(50_000) + SplitPairCases.Closer;
+
+        var result = await pipeline.ApplyOutputPolicyAsync(ToolCallAdmission.Allow(), Tool, text, CancellationToken.None);
+
+        var emitted = result.Should().BeOfType<string>().Subject;
+        emitted.Should().NotContain(payload);
+        emitted.Should().Be("HEADER " + ToolCallAdmissionPipeline.OutputTruncationMarker);
+    }
+
+    [Theory]
+    [MemberData(nameof(SplitPairCases.CommentsJudgedAfterAnEarlierRewrite), MemberType = typeof(SplitPairCases))]
+    public async Task TryApplyTextOutputPolicy_PreCutSplitsACommentRecognisedAfterARewrite_EmitsNoneOfIt(string comment, string payload)
+    {
+        var pipeline = AdmissionHarness.Pipeline(outputCeiling: 10_000, sanitizer: AdmissionHarness.ProductionSanitizers());
+        var text = "HEADER " + comment + SplitPairCases.Filler(50_000) + SplitPairCases.Closer;
+
+        var policy = await pipeline.TryApplyTextOutputPolicyAsync(ToolCallAdmission.Allow(), Tool, text, CancellationToken.None);
+
+        policy.Success.Should().BeTrue();
+        policy.Text.Should().StartWith("HEADER ").And.NotContain(payload);
+        policy.WasTruncated.Should().BeTrue();
+    }
+
+    [Theory]
+    [MemberData(nameof(SplitPairCases.CommentsJudgedAfterAnEarlierRewrite), MemberType = typeof(SplitPairCases))]
+    public async Task ApplyOutputPolicy_CommentRecognisedAfterARewriteInAnUncutResult_IsRemoved(string comment, string payload)
+    {
+        var pipeline = AdmissionHarness.Pipeline(outputCeiling: 10_000, sanitizer: AdmissionHarness.ProductionSanitizers());
+        var text = "HEADER " + comment + SplitPairCases.Filler(500) + SplitPairCases.Closer;
+
+        var result = await pipeline.ApplyOutputPolicyAsync(ToolCallAdmission.Allow(), Tool, text, CancellationToken.None);
+
+        result.Should().BeOfType<string>().Which.Should().NotContain(payload);
+    }
+
+    [Theory]
+    [MemberData(nameof(SplitPairCases.CommentsJudgedAfterAnEarlierRewrite), MemberType = typeof(SplitPairCases))]
+    public async Task ApplyOutputPolicy_PreCutSplitsACommentInTheMiddleBlock_TrimsOnlyThatBlock(string comment, string payload)
+    {
+        // The pre-cut cuts the second of three blocks and empties the third. Only the block it cut can
+        // have lost a closer, so only that block is trimmed; the first, kept whole, is untouched.
+        var pipeline = AdmissionHarness.Pipeline(outputCeiling: 10_000, sanitizer: AdmissionHarness.ProductionSanitizers());
+        var blocks = new AIContent[]
+        {
+            new TextContent("FIRST block, kept whole"),
+            new TextContent("SECOND " + comment + SplitPairCases.Filler(50_000) + SplitPairCases.Closer),
+            new TextContent("THIRD block"),
+        };
+
+        var result = await pipeline.ApplyOutputPolicyAsync(ToolCallAdmission.Allow(), Tool, blocks, CancellationToken.None);
+
+        var texts = result.Should().BeOfType<AIContent[]>().Subject.OfType<TextContent>().Select(b => b.Text).ToList();
+        texts[0].Should().Be("FIRST block, kept whole");
+        texts[1].Should().StartWith("SECOND ").And.NotContain(payload);
+        string.Concat(texts).Should().NotContain(payload).And.NotContain("THIRD");
     }
 
     [Fact]
