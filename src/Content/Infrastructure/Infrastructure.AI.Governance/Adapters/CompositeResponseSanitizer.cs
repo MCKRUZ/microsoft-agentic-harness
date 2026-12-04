@@ -85,13 +85,7 @@ internal sealed class CompositeResponseSanitizer : ICompositeResponseSanitizer
                 // exactly the shape an attacker who can reliably time one rule out would produce. The
                 // counter carries the same category/tool tag pair the sanitization counter does, so the
                 // two line up on a dashboard.
-                GovernanceMetrics.SanitizerTimeouts.Add(1,
-                    new KeyValuePair<string, object?>(GovernanceConventions.SanitizationCategoryTag, sanitizer.Category.ToString()),
-                    new KeyValuePair<string, object?>(GovernanceConventions.ToolName, toolName ?? "unknown"));
-                _logger.LogWarning(ex,
-                    "{Sanitizer} timed out sanitizing output of {ToolName}; its findings are skipped "
-                    + "and the remaining sanitizers in the chain still run",
-                    sanitizer.GetType().Name, toolName ?? "unknown");
+                RecordTimeout(sanitizer, toolName, ex, "sanitizing output of");
                 continue;
             }
 
@@ -116,5 +110,49 @@ internal sealed class CompositeResponseSanitizer : ICompositeResponseSanitizer
             return SanitizationResult.Clean(originalContent);
 
         return SanitizationResult.WithFindings(currentContent, originalContent, allFindings.AsReadOnly());
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Every sanitizer judges the same text, the cut text before any of them changed it. A timeout costs
+    /// only the sanitizer that timed out, as in <see cref="Sanitize"/>: its answer is skipped and counted.
+    /// An index outside <paramref name="content"/>, which a consumer-supplied sanitizer could return,
+    /// names no place in it and is skipped too, so it cannot hide another sanitizer's real answer.
+    /// </remarks>
+    public int? FindUnclosedOpener(string content, string? toolName = null)
+    {
+        if (string.IsNullOrEmpty(content))
+            return null;
+
+        int? earliest = null;
+        foreach (var sanitizer in _sanitizers)
+        {
+            int? opener;
+            try
+            {
+                opener = sanitizer.FindUnclosedOpener(content);
+            }
+            catch (RegexMatchTimeoutException ex)
+            {
+                RecordTimeout(sanitizer, toolName, ex, "looking for an unclosed opener in output of");
+                continue;
+            }
+
+            if (opener is int index && index >= 0 && index < content.Length && (earliest is null || index < earliest))
+                earliest = index;
+        }
+
+        return earliest;
+    }
+
+    private void RecordTimeout(IResponseSanitizer sanitizer, string? toolName, RegexMatchTimeoutException ex, string activity)
+    {
+        GovernanceMetrics.SanitizerTimeouts.Add(1,
+            new KeyValuePair<string, object?>(GovernanceConventions.SanitizationCategoryTag, sanitizer.Category.ToString()),
+            new KeyValuePair<string, object?>(GovernanceConventions.ToolName, toolName ?? "unknown"));
+        _logger.LogWarning(ex,
+            "{Sanitizer} timed out {Activity} {ToolName}; its answer is skipped "
+            + "and the remaining sanitizers in the chain still run",
+            sanitizer.GetType().Name, activity, toolName ?? "unknown");
     }
 }

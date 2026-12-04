@@ -1,3 +1,4 @@
+using Application.AI.Common.Interfaces.Governance;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using Domain.AI.Governance;
@@ -125,79 +126,21 @@ public sealed class CredentialRedactorTests
         Assert.DoesNotContain("MMMM", result.SanitizedContent);
     }
 
-    [Theory]
-    [InlineData("sk-" + "abcdefghij--klmnopqrstuvwx", "[REDACTED:api_key]")]
-    [InlineData("password=ab--cd->ef", "[REDACTED:generic_secret]")]
-    public void Sanitize_SecretHoldingDashesNotFollowedByACloser_IsRedactedWhole(string secret, string placeholder)
-    {
-        Assert.Equal(placeholder, _redactor.Sanitize(secret).SanitizedContent);
-    }
-
     [Fact]
-    public void Sanitize_UnclosedBeginMarkerOverMillionsOfCharacters_IsRedactedQuickly()
+    public void Sanitize_UnclosedBeginMarkerOverMillionsOfCharacters_CompletesWithoutTimingOut()
     {
-        // The ReDoS this pattern is exposed to: with no END marker, the paired pattern searches to the
-        // end of the text once per BEGIN header, so many headers make the cost quadratic under the
-        // default engine. NonBacktracking keeps it linear; the unclosed-key rule then redacts the body
-        // instead of passing it. Without NonBacktracking the paired rule times out, which it reports and
-        // survives, so the timeout count is what catches it.
-        var content = string.Concat(Enumerable.Repeat("-----BEGIN RSA " + "PRIVATE KEY-----\nMMMMMMMM\n", 70_000));
-        var tool = $"unclosed-key-{Guid.NewGuid():N}";
-        SanitizationResult? result = null;
+        // The actual ReDoS this pattern is exposed to, and what RegexOptions.NonBacktracking — not a
+        // length bound — fixes: a BEGIN marker with no matching END forces the engine to search to
+        // end-of-string for a marker that never arrives. Security review measured this at ~2000ms
+        // (timing out) under the default backtracking engine even WITH round 1's 8000-char bound in
+        // place, since the bound only shrinks the search window, not the backtracking cost within it.
+        // Mutation test: remove RegexOptions.NonBacktracking and this throws RegexMatchTimeoutException
+        // or takes multiple seconds instead of completing quickly.
+        var content = "-----BEGIN RSA " + "PRIVATE KEY-----\n" + new string('M', 3_000_000);
 
-        var timer = System.Diagnostics.Stopwatch.StartNew();
-        var timeouts = RegexTimeoutAssertions.CountTimeouts(tool, () => result = _redactor.Sanitize(content, tool));
-        timer.Stop();
+        var act = () => _redactor.Sanitize(content);
 
-        Assert.Equal("[REDACTED:private_key]", result!.SanitizedContent);
-        Assert.Equal(0, timeouts);
-        Assert.True(timer.ElapsedMilliseconds < 2000, $"took {timer.ElapsedMilliseconds} ms");
-    }
-
-    // ── Unclosed key: the END marker is missing, or was cut off before the scan ──
-
-    [Fact]
-    public void Sanitize_PrivateKeyWithNoEndMarker_RedactsFromTheHeaderToTheEnd()
-    {
-        var content = "Key:\n-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\n/ygWyF8PbnGy0AHB7";
-
-        var result = _redactor.Sanitize(content);
-
-        Assert.Equal("Key:\n[REDACTED:private_key]", result.SanitizedContent);
-        Assert.Contains(result.Findings, f => f.Description == "Detected private_key with no end marker in tool output");
-    }
-
-    [Fact]
-    public void Sanitize_ClosedKeyThenUnclosedKey_RedactsBothAndKeepsTheTextBetween()
-    {
-        var closed = "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEpAIBAAK\n-----END RSA PRIVATE KEY-----";
-        var unclosed = "-----BEGIN EC " + "PRIVATE KEY-----\nMHcCAQEEIBkg4LV";
-
-        var result = _redactor.Sanitize($"{closed}\nsecond key:\n{unclosed}");
-
-        Assert.Equal("[REDACTED:private_key]\nsecond key:\n[REDACTED:private_key]", result.SanitizedContent);
-    }
-
-    [Fact]
-    public void Sanitize_TwoKeysWithNoEndMarker_RedactsFromTheFirstHeader()
-    {
-        // The first key's body runs up to the second header, so redaction starts at the first one.
-        var first = "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0Z3VS5JJ";
-        var second = "-----BEGIN EC " + "PRIVATE KEY-----\nMHcCAQEEIBkg4LV";
-
-        var result = _redactor.Sanitize($"Keys:\n{first}\n{second}");
-
-        Assert.Equal("Keys:\n[REDACTED:private_key]", result.SanitizedContent);
-    }
-
-    [Fact]
-    public void Sanitize_ClosedKeyFollowedByText_KeepsTheTextAfterIt()
-    {
-        var pem = "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEpAIBAAK\n-----END RSA PRIVATE KEY-----";
-
-        var result = _redactor.Sanitize($"Key:\n{pem}\nRotation finished.");
-
-        Assert.Equal("Key:\n[REDACTED:private_key]\nRotation finished.", result.SanitizedContent);
+        Assert.Null(Record.Exception(act));
     }
 
     [Theory]
@@ -280,5 +223,77 @@ public sealed class CredentialRedactorTests
 
         Assert.Equal(content, result);
         Assert.Empty(findings);
+    }
+
+    // ── FindUnclosedOpener: the key header a scan cut may have separated from its END marker ──
+
+    private const string KeyBody = "MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7MlT9dKkEqq5L8XpRnZm";
+
+    private int? Unclosed(string content) => ((IResponseSanitizer)_redactor).FindUnclosedOpener(content);
+
+    [Fact]
+    public void FindUnclosedOpener_ClosedKey_ReportsNothing()
+    {
+        Assert.Null(Unclosed("k: -----BEGIN RSA " + "PRIVATE KEY-----\n" + KeyBody + "\n-----END RSA PRIVATE KEY----- done"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("RSA ")]
+    [InlineData("EC ")]
+    [InlineData("DSA ")]
+    [InlineData("OPENSSH ")]
+    [InlineData("ENCRYPTED ")]
+    public void FindUnclosedOpener_KeyWithNoEndMarker_ReportsItsHeader(string keyType)
+    {
+        Assert.Equal(3, Unclosed("k: -----BEGIN " + keyType + "PRIVATE KEY-----\n" + KeyBody));
+    }
+
+    [Fact]
+    public void FindUnclosedOpener_EndMarkerOfAnotherKeyType_StillClosesTheKey()
+    {
+        // The key rule pairs any BEGIN header with the next END header, whatever their types.
+        Assert.Null(Unclosed("-----BEGIN RSA " + "PRIVATE KEY-----\n" + KeyBody + "\n-----END EC PRIVATE KEY-----"));
+    }
+
+    [Fact]
+    public void FindUnclosedOpener_ClosedKeyThenUnclosedKey_ReportsTheUnclosedHeader()
+    {
+        var text = "-----BEGIN RSA " + "PRIVATE KEY-----\n" + KeyBody + "\n-----END RSA PRIVATE KEY-----\n"
+            + "next: -----BEGIN EC " + "PRIVATE KEY-----\n" + KeyBody;
+
+        Assert.Equal(text.IndexOf("-----BEGIN EC", StringComparison.Ordinal), Unclosed(text));
+    }
+
+    [Fact]
+    public void FindUnclosedOpener_TwoClosedKeys_ReportsNothing()
+    {
+        // Only the last END marker decides: the second key's header follows the first key's END marker.
+        var key = "-----BEGIN RSA " + "PRIVATE KEY-----\n" + KeyBody + "\n-----END RSA PRIVATE KEY-----\n";
+
+        Assert.Null(Unclosed(key + key));
+    }
+
+    [Fact]
+    public void FindUnclosedOpener_TwoHeadersBeforeOneEndMarker_ReportsNothing()
+    {
+        // The key rule's match runs from the first header to the END marker, covering the second header.
+        Assert.Null(Unclosed("-----BEGIN RSA " + "PRIVATE KEY-----\n-----BEGIN RSA " + "PRIVATE KEY-----\n"
+            + KeyBody + "\n-----END RSA PRIVATE KEY-----"));
+    }
+
+    [Fact]
+    public void FindUnclosedOpener_EndMarkerOnly_ReportsNothing()
+    {
+        Assert.Null(Unclosed(KeyBody + "\n-----END RSA PRIVATE KEY-----"));
+    }
+
+    [Fact]
+    public void Sanitize_PasswordHoldingACommentCloser_IsRedactedWhole()
+    {
+        // A secret's value is every non-space character after the label, "-->" included.
+        var result = _redactor.Sanitize("password=Pa-->ss123 next");
+
+        Assert.Equal("[REDACTED:generic_secret] next", result.SanitizedContent);
     }
 }

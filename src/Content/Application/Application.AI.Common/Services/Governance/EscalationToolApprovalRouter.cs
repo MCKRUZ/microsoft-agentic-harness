@@ -576,7 +576,7 @@ public sealed class EscalationToolApprovalRouter : IToolApprovalRouter
             if (text.Length > MaxArgumentValueLength)
                 shortened++;
 
-            rendered[EscalationCallDigest.DisplayKey(key)] = _sanitizer.Sanitize(Clamp(text), toolName).SanitizedContent;
+            rendered[EscalationCallDigest.DisplayKey(key)] = _sanitizer.Sanitize(Clamp(text, toolName), toolName).SanitizedContent;
         }
 
         var omitted = full.Count - Math.Min(full.Count, MaxArgumentCount);
@@ -609,10 +609,16 @@ public sealed class EscalationToolApprovalRouter : IToolApprovalRouter
         }
     }
 
-    private static string Clamp(string text) =>
-        text.Length > MaxArgumentValueLength
-            ? string.Concat(text.AsSpan(0, MaxArgumentValueLength), "… (truncated)")
-            : text;
+    /// <summary>
+    /// Shortens one argument to <see cref="MaxArgumentValueLength"/> characters plus a marker, before it
+    /// is scrubbed. The cut goes through <see cref="ScanCut"/>, so it never splits a surrogate pair and
+    /// steps back before an opener whose closer it removed: a key the cut lands inside is not shown in
+    /// part to the approver.
+    /// </summary>
+    private string Clamp(string text, string toolName) =>
+        ScanCut.Cap(text, MaxArgumentValueLength + ArgumentTruncationMarker.Length, ArgumentTruncationMarker, _sanitizer, toolName).Text;
+
+    private const string ArgumentTruncationMarker = "… (truncated)";
 
     /// <summary>
     /// Resolves the blast radius at or above which an approval is raised at Critical priority.

@@ -324,6 +324,27 @@ public sealed class EscalationToolApprovalRouterTests
     }
 
     [Fact]
+    public async Task RequestApprovalAsync_LongArgumentCutInsideAPrivateKey_ShowsNoneOfTheKey()
+    {
+        // Each argument is shortened before it is scrubbed. A shortening that lands inside a key drops
+        // its END marker, so the key rule never sees the pair: the cut steps back before the key instead.
+        EscalationRequest? captured = null;
+        _escalation
+            .Setup(x => x.RequestEscalationAsync(It.IsAny<EscalationRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<EscalationRequest, CancellationToken>((r, _) => captured = r)
+            .ReturnsAsync(Outcome(approved: true, EscalationResolutionType.Approved));
+        var key = "-----BEGIN RSA " + "PRIVATE KEY-----\n"
+            + string.Join("\n", Enumerable.Repeat("MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7MlT9dKkEqq5L8XpRnZm", 20))
+            + "\n-----END RSA PRIVATE KEY-----";
+
+        await Route(Config(), AdmissionHarness.ProductionSanitizers(),
+            arguments: new Dictionary<string, object?> { ["content"] = "config follows: " + key });
+
+        Assert.NotNull(captured);
+        Assert.Equal("config follows: … (truncated)", captured.Arguments["content"]);
+    }
+
+    [Fact]
     public async Task RequestApprovalAsync_ManyArguments_AreCappedSoOneCallCannotFloodTheAuditTrail()
     {
         EscalationRequest? captured = null;

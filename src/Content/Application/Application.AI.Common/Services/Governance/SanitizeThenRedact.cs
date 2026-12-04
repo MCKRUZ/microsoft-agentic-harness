@@ -32,7 +32,10 @@ public static class SanitizeThenRedact
     public const int MaxScanLength = 64 * 1024;
 
     /// <summary>Sanitizes <paramref name="text"/>, then redacts the sanitizer's output.</summary>
-    /// <param name="text">The raw, untreated text. Cut to <see cref="MaxScanLength"/> before any pattern runs.</param>
+    /// <param name="text">
+    /// The raw, untreated text. Cut to <see cref="MaxScanLength"/> by <see cref="ScanCut"/> before any
+    /// pattern runs.
+    /// </param>
     /// <param name="sanitizer">Strips injection payloads, invisible/zero-width characters, and exfiltration URLs.</param>
     /// <param name="redactionFilter">Scrubs known secret patterns (emails, SSNs, AWS keys, JWTs, etc.).</param>
     /// <param name="categories">Which redaction categories to scrub for.</param>
@@ -53,9 +56,10 @@ public static class SanitizeThenRedact
         string? context = null,
         Func<string, string>? onSanitizedEmpty = null)
     {
-        // BoundedText.Cap, not a raw slice: guards the surrogate boundary the same way every other
-        // trust-boundary truncation site does.
-        var bounded = BoundedText.Cap(text, MaxScanLength, string.Empty).Text;
+        // ScanCut, not a raw slice: it guards the surrogate boundary as BoundedText.Cap does, and steps
+        // back before an opener whose closer the cut removed, so the sanitizer is not handed a first half
+        // its paired rule cannot see.
+        var bounded = ScanCut.Cap(text, MaxScanLength, string.Empty, sanitizer, context).Text;
 
         var sanitized = sanitizer.Sanitize(bounded, context).SanitizedContent;
         if (onSanitizedEmpty is not null && string.IsNullOrWhiteSpace(sanitized))

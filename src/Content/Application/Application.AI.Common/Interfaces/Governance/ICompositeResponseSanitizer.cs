@@ -47,4 +47,19 @@ public interface ICompositeResponseSanitizer
     /// <see langword="null"/> gives this call a fresh one.
     /// </param>
     SanitizationResult Sanitize(string content, string? toolName = null, SanitizationBudget? budget = null);
+
+    /// <summary>
+    /// Finds the earliest opening marker, across every sanitizer in the chain, whose paired closing
+    /// marker does not follow it in <paramref name="content"/>. See
+    /// <see cref="IResponseSanitizer.FindUnclosedOpener"/> for what each sanitizer reports.
+    /// </summary>
+    /// <remarks>
+    /// Called by <see cref="Services.Governance.ScanCut"/> on text it has just cut, before any
+    /// sanitizer runs. The default reports nothing, so a consumer-supplied chain written before this
+    /// member existed keeps cutting where it always did.
+    /// </remarks>
+    /// <param name="content">The cut text, before any sanitizer has changed it.</param>
+    /// <param name="toolName">Optional tool name, used to label a regex timeout in metrics.</param>
+    /// <returns>The index of the earliest such opener, or <see langword="null"/> when there is none.</returns>
+    int? FindUnclosedOpener(string content, string? toolName = null) => null;
 }

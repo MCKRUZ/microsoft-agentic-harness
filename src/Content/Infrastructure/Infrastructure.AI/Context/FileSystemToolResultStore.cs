@@ -189,7 +189,7 @@ public sealed partial class FileSystemToolResultStore : IToolResultStore
         var scanCeiling = config.MaxSpillChars <= int.MaxValue - RedactionScanMargin
             ? config.MaxSpillChars + RedactionScanMargin
             : int.MaxValue;
-        var (scanRegion, _) = BoundedText.Cap(fullOutput, scanCeiling, marker: "");
+        var (scanRegion, scanCut) = ScanCut.Cap(fullOutput, scanCeiling, marker: "", _sanitizer, toolName);
 
         // Security-review finding: the injection/exfiltration scan is a DIFFERENT mechanism from the
         // secret redaction below, and closing the redaction boundary-split bug (this method's own
@@ -205,14 +205,10 @@ public sealed partial class FileSystemToolResultStore : IToolResultStore
         // before ANY page boundary exists, closes the SPECIFIC bypass this revision targets — a
         // page-fetch offset the caller chooses can no longer split a pattern that no longer exists in
         // the stored copy. The scan reads only scanRegion, so a rule that pairs an opening marker with a
-        // closing one can find the closing marker cut off at scanCeiling. The production sanitizers
-        // treat a missing closing marker as never closed: a directive comment or a private key with no
-        // closer after it is removed from its opener to the end of the region
-        // (ResponseInjectionScrubber.StripUnclosedDirectiveComment,
-        // CredentialRedactor.RedactUnclosedPrivateKey), so this cut does not leave the first half of
-        // either in the stored copy unless that rule's own regex times out (each rule fails open on a
-        // timeout and records it). The same holds for SanitizeThenRedact.MaxScanLength and
-        // ToolCallAdmissionPipeline's pre-cut, which also cut before sanitizing.
+        // closing one (a directive comment, a private key) could find the closing marker cut off at
+        // scanCeiling and leave the first half in the stored copy. ScanCut steps the cut back before
+        // such an opener instead, asking the sanitizer chain where one starts; a regex timeout in that
+        // question fails open for the sanitizer that timed out, and is counted.
         // Sanitize runs BEFORE redact, mirroring ToolResultText.SanitizeAndRedact's own ordering: an
         // injection payload is stripped before the now-shorter, already-inert text is scanned for
         // secret patterns.
@@ -284,14 +280,16 @@ public sealed partial class FileSystemToolResultStore : IToolResultStore
         // MaxSpillChars raw could still get real content cut here after redaction grew it past the
         // cap — a case the re-derived check would silently miss, suppressing a warning that should
         // have fired.
+        // The scan cut counts too: it can step back before an unclosed opener far enough that this cut
+        // has nothing left to drop, though the tool's output was still cut.
         var (spillable, spillTruncated) = BoundedText.Cap(redacted, config.MaxSpillChars, marker: "");
-        if (spillTruncated)
+        if (spillTruncated || scanCut)
         {
             _logger.LogWarning(
                 "Tool result {ResultId} from {ToolName} is {Length} chars, exceeding MaxSpillChars "
-                + "({MaxSpillChars}) — only the first {MaxSpillChars} chars are persisted and "
+                + "({MaxSpillChars}) — only the first {PersistedChars} chars are persisted and "
                 + "retrievable; the rest is unrecoverable",
-                resultId, toolName, fullOutput.Length, config.MaxSpillChars, config.MaxSpillChars);
+                resultId, toolName, fullOutput.Length, config.MaxSpillChars, spillable.Length);
         }
 
         var storagePath = Path.Combine(config.StoragePath, scopeDirectory, "tool-results", $"{resultId}.txt");

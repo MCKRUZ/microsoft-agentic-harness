@@ -93,7 +93,7 @@ internal static class ToolResultText
     /// nested <c>content</c> property) once <see cref="MaxToolResultNestingDepth"/> is exhausted. Takes
     /// the already-<c>transform</c>ed placeholder text rather than a constant, because
     /// <paramref name="text"/> may come back shorter than <see cref="NestingDepthExceededPlaceholder"/>
-    /// itself: when this is reached via <see cref="Bound"/>/<see cref="PreCutForScan(object?, int, int, string, bool?)"/>,
+    /// itself: when this is reached via <see cref="Bound"/>/<see cref="PreCutForScan(object?, int, int, ICompositeResponseSanitizer, string, bool?, string?)"/>,
     /// <c>transform</c> IS the size-budget check, and it can truncate the placeholder the same as any
     /// other block's text (#552 third review round — an earlier version emitted the untransformed
     /// constant here, so it was never charged against the remaining budget at all).
@@ -230,7 +230,7 @@ internal static class ToolResultText
     /// </remarks>
     /// <returns>
     /// The (possibly cut) result, and whether anything was dropped — the caller's only signal that a
-    /// truncation happened, since (unlike <see cref="PreCutForScan(object?, int, int, string, bool?)"/>'s
+    /// truncation happened, since (unlike <see cref="PreCutForScan(object?, int, int, ICompositeResponseSanitizer, string, bool?, string?)"/>'s
     /// caller) nothing else here reports it (#521: the pipeline's <c>object?</c>-shaped cut needed this
     /// to decide whether to spill the full text for later retrieval; before, it had no truncation
     /// signal of its own). <c>false</c> when <paramref name="alwaysEmbedMarker"/> only appended the
@@ -242,8 +242,9 @@ internal static class ToolResultText
     /// when the text fits it is appended to the last text-carrying block, and when the text fits only
     /// without it the cut lands early enough to make room, emptying any blocks after the cut as an
     /// ordinary cut does. For a caller that already knows text was dropped earlier — the pipeline's scan-cost
-    /// pre-cut — but whose sanitizers may have removed everything from some point to the end of the
-    /// scanned text, taking any marker placed at that earlier cut with it. The emitted total still never
+    /// pre-cut, whose survivor can end well under the ceiling (the pre-cut can step back before an
+    /// unclosed opener, and sanitizing shrinks text) — and wants the marker placed once, after
+    /// sanitizing, where no sanitizer rule can see or remove it. The emitted total still never
     /// exceeds <paramref name="ceiling"/>; a ceiling too small to hold the marker drops it, as an
     /// ordinary cut does.
     /// </param>
@@ -272,8 +273,8 @@ internal static class ToolResultText
     /// into it) — the marker the model sees then comes from the later <see cref="Bound"/> call alone,
     /// and a second one here would be redundant noise inside the still-scanned region.
     /// The same holds when the caller passes the returned <c>Dropped</c> flag to
-    /// <see cref="Bound"/>'s <c>alwaysEmbedMarker</c>, which places the marker after sanitizing and
-    /// so cannot lose it to a sanitizer that removes text up to the end of the scanned region.
+    /// <see cref="Bound"/>'s <c>alwaysEmbedMarker</c>, which places the marker after sanitizing, so no
+    /// sanitizer rule ever sees or removes it.
     /// <strong>A caller with neither must pass a real marker</strong>, or a drop this
     /// method makes is invisible whenever the sanitize/redact pass that follows shrinks the surviving
     /// text back under <paramref name="ceiling"/> — the one case <see cref="Bound"/>'s own cut never
@@ -282,6 +283,13 @@ internal static class ToolResultText
     /// out-parameter to OR them into (see <see cref="Services.Tools.DirectToolInvoker"/>'s remarks on
     /// exactly this shape of miss).
     /// </param>
+    /// <param name="sanitizer">
+    /// The chain that will sanitize the result. The one block this cuts is cut through
+    /// <see cref="ScanCut"/>, which asks it where an opener whose closer the cut removed starts and cuts
+    /// again before it. Blocks kept whole, or emptied, are not asked about.
+    /// </param>
+    /// <param name="isFromMcp">Whether the result came from an MCP tool, which decides how a serialized content array is recognized.</param>
+    /// <param name="toolName">Optional tool name, passed to <paramref name="sanitizer"/> to label a regex timeout.</param>
     /// <returns>The (possibly cut) result, and whether anything was dropped.</returns>
     /// <remarks>
     /// <para>
@@ -299,24 +307,38 @@ internal static class ToolResultText
     /// mitigation is the margin being large relative to plausible shrinkage. Removing this pre-cut
     /// entirely means paying for a full sanitizer/redaction pass over an arbitrarily large tool result
     /// on paths a remote caller or a sandboxed tool can trigger — the trade this method exists to make.
+    /// A pair whose closing marker the pre-cut removes is not part of this residual: the cut steps back
+    /// before its opener (<paramref name="sanitizer"/>), so no first half of it is scanned or returned.
     /// </para>
     /// </remarks>
     public static (object? Result, bool Dropped) PreCutForScan(
-        object? result, int ceiling, int overlapMargin, string marker = "", bool? isFromMcp = null)
+        object? result,
+        int ceiling,
+        int overlapMargin,
+        ICompositeResponseSanitizer sanitizer,
+        string marker = "",
+        bool? isFromMcp = null,
+        string? toolName = null)
     {
         // Saturating rather than wrapping: the arithmetic should not depend on a check in another
         // assembly (the config validator bounds the ceiling) to stay correct on this path.
         var scanCeiling = ceiling <= int.MaxValue - overlapMargin ? ceiling + overlapMargin : int.MaxValue;
-        return BudgetedCut(result, scanCeiling, marker, isFromMcp);
+        return BudgetedCut(result, scanCeiling, marker, isFromMcp, scanGuard: (sanitizer, toolName));
     }
 
     /// <summary>
-    /// The shared cross-block budget walk both <see cref="Bound"/> and <see cref="PreCutForScan(object?, int, int, string, bool?)"/>
-    /// reduce to — the two differ only in what ceiling they pass in and whether they need
-    /// <c>Dropped</c> back, not in how the walk itself works.
+    /// The shared cross-block budget walk both <see cref="Bound"/> and <see cref="PreCutForScan(object?, int, int, ICompositeResponseSanitizer, string, bool?, string?)"/>
+    /// reduce to — the two differ only in what ceiling they pass in, whether they need
+    /// <c>Dropped</c> back, and whether the block they cut is cut through <see cref="ScanCut"/>
+    /// (<paramref name="scanGuard"/>), not in how the walk itself works.
     /// </summary>
     private static (object? Result, bool Dropped) BudgetedCut(
-        object? result, int ceiling, string marker, bool? isFromMcp, bool alwaysEmbedMarker = false)
+        object? result,
+        int ceiling,
+        string marker,
+        bool? isFromMcp,
+        bool alwaysEmbedMarker = false,
+        (ICompositeResponseSanitizer Sanitizer, string? ToolName)? scanGuard = null)
     {
         // #565: ExtractText rejoins a multi-block result with Environment.NewLine between blocks, but
         // this per-block walk previously summed only raw block lengths against `ceiling` — under-
@@ -345,7 +367,9 @@ internal static class ToolResultText
             }
 
             dropped = true;
-            var (cut, _) = BoundedText.Cap(text, remaining + markerReserve, marker, alwaysEmbedMarker);
+            var (cut, _) = scanGuard is (var sanitizer, var toolName)
+                ? ScanCut.Cap(text, remaining + markerReserve, marker, sanitizer, toolName)
+                : BoundedText.Cap(text, remaining + markerReserve, marker, alwaysEmbedMarker);
             remaining = 0;
             markerReserve = 0;
             return cut;
@@ -525,7 +549,7 @@ internal static class ToolResultText
     }
 
     /// <summary>
-    /// String-typed overload of <see cref="PreCutForScan(object?, int, int, string, bool?)"/> for a caller that
+    /// String-typed overload of <see cref="PreCutForScan(object?, int, int, ICompositeResponseSanitizer, string, bool?, string?)"/> for a caller that
     /// already knows its content is plain text — see that overload's remarks for the pre-cut rationale
     /// and for when <paramref name="marker"/> must be non-empty. Carries the same non-null-in/non-null-out
     /// guarantee as <see cref="Sanitize(string?, ICompositeResponseSanitizer, string, bool?)"/>, for the
@@ -533,9 +557,16 @@ internal static class ToolResultText
     /// <see langword="string"/>-typed output through <see cref="Transform"/>'s <c>case string</c> arm.
     /// </summary>
     public static (string? Text, bool Dropped) PreCutForScan(
-        string? content, int ceiling, int overlapMargin, string marker = "", bool? isFromMcp = null)
+        string? content,
+        int ceiling,
+        int overlapMargin,
+        ICompositeResponseSanitizer sanitizer,
+        string marker = "",
+        bool? isFromMcp = null,
+        string? toolName = null)
     {
-        var (transformed, dropped) = PreCutForScan((object?)content, ceiling, overlapMargin, marker, isFromMcp);
+        var (transformed, dropped) = PreCutForScan(
+            (object?)content, ceiling, overlapMargin, sanitizer, marker, isFromMcp, toolName);
         return ((string?)transformed, dropped);
     }
 
