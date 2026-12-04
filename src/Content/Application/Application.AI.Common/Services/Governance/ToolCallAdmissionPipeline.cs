@@ -359,7 +359,7 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
     /// How much beyond <see cref="OutputCeiling"/> is kept while sanitizing and redacting, so a secret
     /// or an injection pattern straddling the ceiling stays inside the scanned region rather than being
     /// sliced in half — removed again by the final cut. See
-    /// <see cref="ToolResultText.PreCutForScan(object?, int, int, string, bool?)"/> for the full rationale and
+    /// <see cref="ToolResultText.PreCutForScan(object?, int, int, bool?)"/> for the full rationale and
     /// the residual risk it accepts.
     /// </summary>
     /// <remarks>
@@ -507,8 +507,8 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         // final cut: a hot reload between the two reads would otherwise let them disagree about what
         // ceiling this one call is bounding to (run-gates' correctness gate, advisory).
         var ceiling = OutputCeiling;
-        var (preCut, preCutDropped, cutBlock) = ToolResultText.PreCutForScan(
-            result, ceiling, ScrubOverlapMargin, isFromMcp: isFromMcp);
+        var (preCut, cutBlock) = ToolResultText.PreCutForScan(result, ceiling, ScrubOverlapMargin, isFromMcp);
+        var preCutDropped = cutBlock >= 0;
 
         // #469: the sanitize pass below is unconditional — see the interface remarks for why. It stays
         // in shape-preserving lockstep with RedactResult below via the shared ToolResultText.Sanitize.
@@ -815,7 +815,7 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
     /// <para>
     /// <strong>Capped only by MaxSpillChars, not by the scan-cost bound (#563).</strong> Before #563
     /// this spilled <paramref name="rawFullTextFactory"/> already cut to
-    /// <see cref="ToolResultText.PreCutForScan(object?, int, int, string, bool?)"/>'s scan-cost bound, so it
+    /// <see cref="ToolResultText.PreCutForScan(object?, int, int, bool?)"/>'s scan-cost bound, so it
     /// could never actually hold more than roughly <see cref="OutputCeiling"/> +
     /// <see cref="ScrubOverlapMargin"/> characters: the "full output available via tool_result_fetch"
     /// marker overpromised for anything past that, permanently. Spilling the original instead — capped
@@ -970,6 +970,8 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
     /// while judging it. The text is filtered either way; only the trim is lost, and that is logged.
     /// Kept outside <see cref="SanitizeOrRedact(ToolCallAdmission, string, object?, int, bool?)"/>'s own
     /// catch on purpose: that catch hands back the unfiltered input, which a failed trim must never do.
+    /// The other <see cref="ScanCut"/> callers need no such guard: none has a catch that returns
+    /// unfiltered text, so a throw there reaches a caller that already fails closed.
     /// </summary>
     private T TrimOrKeep<T>(Func<T> trim, T filtered, string toolName)
     {
