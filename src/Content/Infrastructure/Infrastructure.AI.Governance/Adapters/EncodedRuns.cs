@@ -113,9 +113,35 @@ internal static class EncodedRuns
     /// <param name="runs">The runs, in order and not overlapping.</param>
     internal static IReadOnlyList<SpacedText> SpacedCopies(string content, IReadOnlyList<Run> runs)
     {
+        var (anyName, anyNameWithDigit) = FindNames(content, runs);
+        if (!anyName)
+            return [new SpacedText(content.Replace('/', ' '), runs)];
+
         var joined = SpaceOutWords(content, runs, digitsAsSpaces: false);
-        var split = SpaceOutWords(content, runs, digitsAsSpaces: true);
-        return split.Text == joined.Text ? [joined] : [joined, split];
+        return anyNameWithDigit ? [joined, SpaceOutWords(content, runs, digitsAsSpaces: true)] : [joined];
+    }
+
+    /// <summary>
+    /// Whether any run holds a piece that <see cref="AppendRunSpacedOut"/> spaces out, and whether any
+    /// such piece contains a digit, which is exactly when the second copy differs from the first.
+    /// </summary>
+    private static (bool AnyName, bool AnyNameWithDigit) FindNames(string content, IReadOnlyList<Run> runs)
+    {
+        var anyName = false;
+        foreach (var run in runs)
+        {
+            var text = content.AsSpan(run.Index, run.Length);
+            foreach (var range in text.Split('/'))
+            {
+                var piece = text[range];
+                if (piece.Length < MinimumLength || !IsName(piece))
+                    continue;
+                if (piece.ContainsAnyInRange('0', '9'))
+                    return (true, true);
+                anyName = true;
+            }
+        }
+        return (anyName, false);
     }
 
     private static SpacedText SpaceOutWords(string content, IReadOnlyList<Run> runs, bool digitsAsSpaces)
