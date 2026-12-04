@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Application.AI.Common.Interfaces;
 using Domain.Common.Config.MetaHarness;
 using Microsoft.Extensions.Options;
+using static Infrastructure.AI.Security.SecretRuleFragments;
 
 namespace Infrastructure.AI.Security;
 
@@ -350,10 +351,13 @@ public sealed class PatternSecretRedactor : ISecretRedactor
 
         // Connection string value segments: AccountKey=..., Password=..., etc.
         // Negative lookahead (?!\[REDACTED\]) ensures idempotency — already-redacted values
-        // are not re-matched on a second Redact() call.
+        // are not re-matched on a second Redact() call. Code names members after these settings
+        // (`options.Password = default;`); a value that is a language keyword is code, not a
+        // credential (SecretRuleFragments).
         (
             new Regex(
-                @"(?i)(AccountKey|Password|pwd|SharedAccessKey)\s*=\s*(?!\[REDACTED\])[^;""'\s]+",
+                @"(?i)(AccountKey|Password|pwd|SharedAccessKey)\s*" + ConnectionStringOperator + @"\s*"
+                    + CodeKeywordValueInEscapedText + @"(?!\[REDACTED\])[^;""'\s]+",
                 RegexOptions.Compiled, MatchTimeout),
             "$1=[REDACTED]"
         ),
@@ -388,9 +392,14 @@ public sealed class PatternSecretRedactor : ISecretRedactor
         // unquoted-value branch (which stops at the first whitespace) matched just the word "Bearer" as
         // the "value" for a key like "Authorization", corrupting "Authorization: Bearer [REDACTED]"
         // (correctly redacted by the pattern above) into "Authorization: [REDACTED] [REDACTED]".
+        //
+        // Besides "=" and ":", the separator recognises ":=", "=>" and comparison operators in front
+        // of a value, so the whole operator is kept and the value after it is the one replaced. An
+        // unquoted value that is wholly a language keyword (`cancellationToken = default`) is code,
+        // not a credential (SecretRuleFragments); the keyword check never applies to a quoted value.
         (
             new Regex(
-                $@"(?i)({SecretKeyAlternation})(\s*[=:]\s*)(?!\[REDACTED\])(?!Bearer\s)(?:""[^""]*""|'[^']*'|[^;""'\s]+)",
+                $@"(?i)({SecretKeyAlternation})(\s*{AssignmentOperator}\s*)(?!\[REDACTED\])(?!Bearer\s){CodeKeywordValueInEscapedText}(?:""[^""]*""|'[^']*'|[^;""'\s]+)",
                 RegexOptions.Compiled, MatchTimeout),
             "$1$2[REDACTED]"
         ),
