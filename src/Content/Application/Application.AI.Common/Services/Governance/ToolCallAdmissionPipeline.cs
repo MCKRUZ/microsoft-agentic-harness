@@ -980,7 +980,7 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         catch (Exception ex)
         {
             _logger.LogWarning(ex,
-                "Sanitizer chain threw while checking cut output of {ToolName} for an unclosed pair; "
+                "Trimming the cut output of {ToolName} for an unclosed pair threw; "
                 + "the filtered output is kept untrimmed",
                 toolName);
             return filtered;

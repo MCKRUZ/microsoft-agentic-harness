@@ -872,25 +872,32 @@ public sealed class ToolCallAdmissionPipelineTests
     public async Task ApplyOutputPolicy_ChainThrowsWhileJudgingCutOutput_KeepsTheFilteredTextUntrimmed()
     {
         // Only the trim is lost: the output is still the filtered text, never the unfiltered input.
-        var pipeline = AdmissionHarness.Pipeline(outputCeiling: 10_000, sanitizer: SanitizerThatThrowsWhenJudging().Object);
+        var sanitizer = SanitizerThatThrowsWhenJudging();
+        var pipeline = AdmissionHarness.Pipeline(outputCeiling: 10_000, sanitizer: sanitizer.Object);
         var text = "RAW " + SplitPairCases.Filler(50_000);
 
         var result = await pipeline.ApplyOutputPolicyAsync(ToolCallAdmission.Allow(), Tool, text, CancellationToken.None);
 
-        result.Should().BeOfType<string>().Which.Should().StartWith("[filtered] ").And.NotContain("RAW");
+        var output = result.Should().BeOfType<string>().Subject;
+        output.Should().StartWith("[filtered] ").And.NotContain("RAW");
+        output.Length.Should().BeGreaterThan(5_000, "the filtered text is kept up to the ceiling, not trimmed away");
+        sanitizer.Verify(s => s.FindUnclosedOpener(It.IsAny<string>(), It.IsAny<string?>()), Times.AtLeastOnce);
     }
 
     [Fact]
     public async Task TryApplyTextOutputPolicy_ChainThrowsWhileJudgingCutOutput_KeepsTheFilteredTextUntrimmed()
     {
-        var pipeline = AdmissionHarness.Pipeline(outputCeiling: 10_000, sanitizer: SanitizerThatThrowsWhenJudging().Object);
+        var sanitizer = SanitizerThatThrowsWhenJudging();
+        var pipeline = AdmissionHarness.Pipeline(outputCeiling: 10_000, sanitizer: sanitizer.Object);
         var text = "RAW " + SplitPairCases.Filler(50_000);
 
         var policy = await pipeline.TryApplyTextOutputPolicyAsync(ToolCallAdmission.Allow(), Tool, text, CancellationToken.None);
 
         policy.Success.Should().BeTrue();
         policy.Text.Should().StartWith("[filtered] ").And.NotContain("RAW");
+        policy.Text.Length.Should().BeGreaterThan(5_000, "the filtered text is kept up to the ceiling, not trimmed away");
         policy.WasTruncated.Should().BeTrue();
+        sanitizer.Verify(s => s.FindUnclosedOpener(It.IsAny<string>(), It.IsAny<string?>()), Times.AtLeastOnce);
     }
 
     [Fact]
