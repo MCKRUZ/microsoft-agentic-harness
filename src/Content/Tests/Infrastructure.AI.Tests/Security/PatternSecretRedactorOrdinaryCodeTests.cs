@@ -69,6 +69,9 @@ public class PatternSecretRedactorOrdinaryCodeTests
         { "Password=>hunter2abc", "hunter2abc" },
         { "TOKEN := abc123xyz", "abc123xyz" },
         { "access_token:=abc123xyz", "abc123xyz" },
+        { @"password=null\tX9fQ7zz", "X9fQ7zz" },
+        { @"Password=default\nP4ssw0rd;", "P4ssw0rd" },
+        { @"{""note"":""token=null\\tAbc9xyz""}", "Abc9xyz" },
     };
 
     [Theory]
@@ -126,6 +129,56 @@ public class PatternSecretRedactorOrdinaryCodeTests
         var result = sut.Redact(json);
 
         result.Should().Be(json);
+    }
+
+    [Fact]
+    public void Redact_LargeJsonWithTabsAndWindowsLineEnds_KeepsKeywordAssignments()
+    {
+        var sut = CreateRedactor();
+        var json = JsonSerializer.Serialize(new { content = SourceWithTabs() });
+
+        var result = sut.Redact(json);
+
+        result.Should().Be(json);
+    }
+
+    [Fact]
+    public void Redact_LargeJsonWithBackslashEscapedQuotes_KeepsKeywordAssignments()
+    {
+        var sut = CreateRedactor();
+        var source = SourceWithTabs() + "\tvar label = \"token = null\";\r\n";
+        var escaped = source
+            .Replace("\\", "\\\\").Replace("\"", "\\\"")
+            .Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t");
+        var json = "{\"content\":\"" + escaped + "\"}";
+
+        var result = sut.Redact(json);
+
+        result.Should().Be(json);
+    }
+
+    private static string SourceWithTabs() =>
+        LargeSourceFile().Replace("\n", "\r\n") + "\t_accessToken = default;\t// reset\r\n";
+
+    [Fact]
+    public void Redact_ShortTextThatOnlyStartsLikeJson_UsesPlainTextRules()
+    {
+        var sut = CreateRedactor();
+
+        var result = sut.Redact(@"[INFO] password=null\tX9fQ7zz");
+
+        result.Should().NotContain("X9fQ7zz");
+    }
+
+    [Fact]
+    public void Redact_LargeTextThatOnlyStartsLikeJson_UsesPlainTextRules()
+    {
+        var sut = CreateRedactor();
+        var text = "[INFO] build log\n" + LargeSourceFile() + @"password=null\tX9fQ7zz" + "\n";
+
+        var result = sut.Redact(text);
+
+        result.Should().NotContain("X9fQ7zz");
     }
 
     [Fact]

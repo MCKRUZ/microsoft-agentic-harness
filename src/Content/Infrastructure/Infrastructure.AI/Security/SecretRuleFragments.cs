@@ -24,15 +24,18 @@ public static class SecretRuleFragments
         @"(?:(?:default|null)!?|true|false|new|await|new\(\)|default\([A-Za-z_][\w.<>?\[\]]*\))[;,)\]}]*";
 
     /// <summary>
-    /// A lookahead that refuses a value that is wholly a language keyword (see
-    /// <see cref="KeywordValue"/>) followed by whitespace or the end of the text.
+    /// A lookahead that refuses a value that is wholly a language keyword (<c>default</c>,
+    /// <c>null</c>, <c>true</c>, <c>false</c>, <c>new</c>, <c>await</c>, <c>default!</c>, <c>null!</c>,
+    /// <c>new()</c> or <c>default(T)</c>, optionally followed by any of <c>;,)]}</c>) followed by
+    /// whitespace or the end of the text.
     /// </summary>
     public const string CodeKeywordValue = "(?!" + KeywordValue + @"(?:\s|$))";
 
     /// <summary>
-    /// <see cref="CodeKeywordValue"/> for text that may still be JSON-escaped, such as a serialized
+    /// <see cref="CodeKeywordValue"/> for raw text that is still JSON-escaped, such as a serialized
     /// payload too large to parse: the keyword may also end at a quote or at an escaped line break,
-    /// tab or quote (<c>\n</c>, <c>\r</c>, <c>\t</c>, <c>\"</c>).
+    /// tab or quote (<c>\n</c>, <c>\r</c>, <c>\t</c>, <c>\"</c>). Use it only on text known to be JSON;
+    /// in plain or decoded text a backslash is an ordinary character.
     /// </summary>
     public const string CodeKeywordValueInEscapedText = "(?!" + KeywordValue + @"(?:\s|$|[""']|\\[nrt""]))";
 
