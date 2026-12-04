@@ -2,7 +2,7 @@
 
 A stand-in replaces the unit runner, the coding agent and the product's settings check. The order matters: the coding
 agent may see training results only, the comparator is chosen from development before its repeat run, and a rejected
-rewrite stops the stage before any development case is paid for.
+rewrite is dropped, so the comparator comes from the two simple versions.
 """
 
 import json
@@ -148,13 +148,26 @@ def test_inlined_and_one_shot_must_pass_the_settings_check(root, parts):
     lambda: (rewriter("\n---\n"), checker()),
     lambda: (rewriter(), checker(reject=("one-shot",))),
 ], ids=["copied a development source", "settings marker", "settings changed"])
-def test_rejected_one_shot_stops_before_any_development_case(root, make):
+def test_rejected_one_shot_is_dropped_and_the_two_simple_versions_go_on(root, make):
     rewrite, check = make()
     runner = FakeRunner(root)
-    with pytest.raises(Stop, match="rejected"):
-        stage1.run(root, runner, rewrite, check)
-    assert all(unit.group.startswith("training") for unit, _ in runner.calls)
+    result = stage1.run(root, runner, rewrite, check)
+    development = [unit for unit, _ in runner.calls if unit.group.startswith("development")]
+    assert {unit.version for unit in development} - {stage1.REPEAT} == {"original", "inlined"}
     assert not (root / "candidates" / "one-shot").exists()
+    assert result["one_shot"].startswith("rejected: ") and result["cases"] == 60 + 2 * 150 + 120
+    assert set(result["scores"]) == {"original", "inlined"} and result["outcome"] == "Continue"
+
+
+def test_rejected_one_shot_stays_dropped_on_resume_without_a_second_rewrite(root):
+    rewrite = rewriter("\n---\n")
+    first = stage1.run(root, FakeRunner(root), rewrite, checker())
+    assert stage1.run(root, FakeRunner(root), rewrite, checker()) == first
+    assert len(rewrite.calls) == 1
+
+
+def test_accepted_one_shot_is_recorded_as_used(root, parts):
+    assert go(root, parts)["one_shot"] == "used"
 
 
 def test_rerun_resumes_without_a_second_rewrite(root, parts):

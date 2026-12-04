@@ -152,19 +152,19 @@ def _missed_pass_rules(cases: list[Case], low: float, numbers: dict) -> tuple[st
 # ---- Stage 1 -----------------------------------------------------------------------------------------------------
 
 
-def choose_comparator(cases: list[Case]) -> str:
+def choose_comparator(cases: list[Case], versions=SIMPLEST_FIRST) -> str:
     """The best simple version on development. ``max`` keeps the first of equals, which is the simpler one."""
-    return max(SIMPLEST_FIRST, key=lambda version: average(cases, version))
+    return max(versions, key=lambda version: average(cases, version))
 
 
-def projected_error(cases: list[Case], comparator: str) -> float:
+def projected_error(cases: list[Case], comparator: str, versions=SIMPLEST_FIRST) -> float:
     """The final test's expected standard error: how much module gains vary in Stage 1, spread over 36 modules.
 
     Uses whichever other simple version varies most against the comparator.
     """
     modules = sorted({case.module for case in _questions(cases)})
     spreads = []
-    for version in (v for v in SIMPLEST_FIRST if v != comparator):
+    for version in (v for v in versions if v != comparator):
         gains = []
         for module in modules:
             mine = [case for case in cases if case.module == module]
@@ -173,17 +173,22 @@ def projected_error(cases: list[Case], comparator: str) -> float:
     return (max(spreads) / settings.QUESTION_MODULES["sealed"]) ** 0.5
 
 
-def stage1(development: list[Case], repeat: list[Case], training: list[Case]) -> Result:
-    """Whether to go on to tuning. ``repeat`` is the comparator's second run, on the development questions only."""
-    check_complete(development, SIMPLEST_FIRST, "development")
-    comparator = choose_comparator(development)
+def stage1(development: list[Case], repeat: list[Case], training: list[Case], versions=SIMPLEST_FIRST) -> Result:
+    """Whether to go on to tuning. ``repeat`` is the comparator's second run, on the development questions only.
+
+    ``versions`` leaves out the one-shot version when its rewrite was rejected and dropped.
+    """
+    if tuple(versions) not in (SIMPLEST_FIRST, SIMPLEST_FIRST[:2]):
+        raise ValueError("Stage 1 compares the simple versions, in order, with or without the one-shot version.")
+    check_complete(development, versions, "development")
+    comparator = choose_comparator(development, versions)
     first = [case for case in _questions(development) if case.version == comparator]
     if sorted((c.pass_number, c.case_id) for c in repeat) != sorted((c.pass_number, c.case_id) for c in first):
         raise ValueError("The repeat run must hold exactly the comparator's questions and passes.")
 
     score = average(development, comparator)
     gap = abs(score - average(repeat, repeat[0].version))
-    spread = projected_error(development, comparator)
+    spread = projected_error(development, comparator, versions)
     everything = [*development, *repeat, *training]
     flagged = sum(bool(case.flags) for case in everything)
     rules = (
@@ -195,7 +200,7 @@ def stage1(development: list[Case], repeat: list[Case], training: list[Case]) ->
     )
     reasons = tuple(reason for broken, reason in rules if broken)
     numbers = {
-        "comparator": comparator, "scores": {v: float(average(development, v)) for v in SIMPLEST_FIRST},
+        "comparator": comparator, "scores": {v: float(average(development, v)) for v in versions},
         "control_gap": float(gap), "projected_error": spread, "flagged": flagged,
         "unseen": sum(case.unseen for case in everything), "failed": sum(case.failed for case in everything),
         "cases": len(everything), "cost_per_case": fmean(case.cost for case in everything if not case.failed),

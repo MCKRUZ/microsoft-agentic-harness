@@ -105,8 +105,8 @@ Every program the trial starts runs with no window, through the signed `dotnet` 
 computer sandboxes a newly built `.exe`, and a sandboxed program opens a window anyway.
 
 **Not built or not tested yet:** the Stage 2 and Stage 3 drivers. The Stage 1 driver is tested only with stand-ins for
-the eval program, the coding agent and the settings check; it stops on a rejected one-shot rewrite, because what happens
-to one is not decided. The image has never been built, so the container's limits and the exact launch command are
+the eval program, the coding agent and the settings check. A rejected one-shot rewrite is dropped, and Stage 1 goes on
+with Original and Inlined. The image has never been built, so the container's limits and the exact launch command are
 untested; the plan's isolation check (dummy key, no model calls) runs after the image is approved. The freeze needs a clean build: the
 inspector's build folder still holds databases from runs made before each run had its own.
 

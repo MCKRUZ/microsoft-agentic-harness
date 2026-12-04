@@ -352,6 +352,30 @@ def test_stage1_stops_when_the_final_test_would_be_too_imprecise():
     assert analysis.stage1(cases, repeat, []).reasons == ("The final test would not be precise enough.",)
 
 
+WITHOUT_ONE_SHOT = ("original", "inlined")
+
+
+def test_stage1_without_a_one_shot_compares_the_two_simple_versions():
+    cases = development({"original": 0.4, "inlined": 0.5}, WITHOUT_ONE_SHOT)
+    repeat = [replace(c, version="repeat") for c in cases if c.version == "inlined" and c.purpose == "questions"]
+    result = analysis.stage1(cases, repeat, [], versions=WITHOUT_ONE_SHOT)
+    assert (result.outcome, result.numbers["comparator"]) == ("Continue", "inlined")
+    assert set(result.numbers["scores"]) == set(WITHOUT_ONE_SHOT)
+
+
+def test_stage1_refuses_results_that_do_not_match_the_versions_given():
+    cases = development(dict.fromkeys(SIMPLEST_FIRST, 0.5))
+    repeat = [replace(c, version="repeat") for c in cases if c.version == "original" and c.purpose == "questions"]
+    with pytest.raises(ValueError, match="expected versions"):
+        analysis.stage1(cases, repeat, [], versions=WITHOUT_ONE_SHOT)
+
+
+@pytest.mark.parametrize("versions", [("inlined", "original"), ("original",), ("original", "tuned-1")])
+def test_stage1_takes_only_the_simple_versions_in_their_order(versions):
+    with pytest.raises(ValueError, match="simple versions"):
+        analysis.stage1([], [], [], versions=versions)
+
+
 def test_stage1_refuses_an_incomplete_repeat():
     cases = development(dict.fromkeys(SIMPLEST_FIRST, 0.5))
     repeat = [replace(c, version="repeat") for c in cases if c.version == "original" and c.purpose == "questions"]

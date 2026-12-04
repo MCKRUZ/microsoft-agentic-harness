@@ -2,7 +2,8 @@
 
 In order: the original instructions on the training questions (one pass), the one-shot rewrite from those results, the
 three simple versions on development (three passes), then the comparator's repeat run on the development questions.
-That is 630 cases and one rewrite. The registered stop rules (``analysis.stage1``) then decide whether tuning starts.
+That is 630 cases and one rewrite. A rejected rewrite is dropped, leaving 480 cases and two simple versions. The
+registered stop rules (``analysis.stage1``) then decide whether tuning starts.
 
 There is no free rehearsal: the rewrite needs the frozen container and the coding agent's key. Stage 0 rehearses the
 unit plumbing on Echo. Every finished unit is saved and never run again, so an interrupted run resumes where it stopped.
@@ -25,6 +26,7 @@ ONE_SHOT = "one-shot"
 REPEAT = "repeat"
 TUNER_KEY_NAME = "TRIAL_TUNER_ANTHROPIC_KEY"
 RESULT = Path("results") / "stage-1.json"
+REJECTED = Path("rewrites") / "one-shot-rejected.txt"
 
 
 def groups(root: Path, set_name: str, purpose: str | None = None) -> list[str]:
@@ -55,25 +57,33 @@ def _candidate(root: Path, name: str, bodies: candidate.Bodies, check) -> Path:
     return folder
 
 
-def one_shot(root: Path, training: list[Case], rewriter, check) -> Path:
-    """The coding agent's single rewrite of the original, from training results only. Rewrites at most once."""
-    folder = root / "candidates" / ONE_SHOT
+def one_shot(root: Path, training: list[Case], rewriter, check) -> tuple[Path | None, str]:
+    """The coding agent's single rewrite of the original, from training results only. Rewrites at most once.
+
+    Returns the candidate and ``"used"``, or ``None`` and the reason when the rewrite was rejected. A rejected rewrite
+    is dropped and Stage 1 goes on with the two simple versions (project owner, 2026-12-03). The reason is kept, so a
+    rerun drops it again without paying for another rewrite.
+    """
+    folder, rejected_record = root / "candidates" / ONE_SHOT, root / REJECTED
     if folder.exists():
-        return folder
+        return folder, "used"
+    if rejected_record.exists():
+        return None, f"rejected: {rejected_record.read_text(encoding='utf-8')}"
     work = root / "rewrites" / ONE_SHOT
     if work.exists():
-        raise Stop(f"An earlier one-shot rewrite in {work} did not finish or was not accepted. Its spending is in the "
-                   "ledger. Decide what to do with it before running Stage 1 again.")
+        raise Stop(f"An earlier one-shot rewrite in {work} did not finish. Its spending is in the ledger. Decide what "
+                   "to do with it before running Stage 1 again.")
     text = rewrite.feedback(_datasets(root, "training"), training)
     rewrite.prepare(work, candidate.original(), text)
     rewriter(work)
     try:
         bodies = rewrite.collect(work, text)
         candidate.check_text(bodies, candidate.original(), candidate.load_private_text(root, "open", "sealed"))
-        return _candidate(root, ONE_SHOT, bodies, check)
+        return _candidate(root, ONE_SHOT, bodies, check), "used"
     except Rejected as rejected:
-        raise Stop(f"The one-shot rewrite was rejected: {rejected} What happens to a rejected rewrite is not decided "
-                   "yet, so Stage 1 stops before any development case.") from None
+        with rejected_record.open("x", encoding="utf-8") as file:  # A rejection message never holds private text.
+            file.write(str(rejected))
+        return None, f"rejected: {rejected}"
 
 
 def _run_all(runner, plan: list[units.Unit], built: dict[str, Path]) -> list[Case]:
@@ -99,19 +109,23 @@ def run(root: Path, runner, rewriter, check) -> dict:
     training = _run_all(runner, units.plan(STAGE, ("original",), groups(root, "training"), passes=1),
                         {"original": original})
 
-    built = {"original": original, "inlined": None, ONE_SHOT: one_shot(root, training, rewriter, check)}
+    one_shot_built, one_shot_status = one_shot(root, training, rewriter, check)
     try:
-        built["inlined"] = _candidate(root, "inlined", candidate.inlined(), check)
+        built = {"original": original, "inlined": _candidate(root, "inlined", candidate.inlined(), check)}
     except Rejected as rejected:
         raise Stop(f"The inlined version was rejected: {rejected}") from None
-    development = _run_all(runner, units.plan(STAGE, analysis.SIMPLEST_FIRST, groups(root, "development")), built)
+    if one_shot_built is not None:
+        built[ONE_SHOT] = one_shot_built
+    versions = tuple(version for version in analysis.SIMPLEST_FIRST if version in built)
+    development = _run_all(runner, units.plan(STAGE, versions, groups(root, "development")), built)
 
-    comparator = analysis.choose_comparator(development)
+    comparator = analysis.choose_comparator(development, versions)
     repeat = _run_all(runner, units.plan(STAGE, (REPEAT,), groups(root, "development", "questions")),
                       {REPEAT: built[comparator]})
 
-    decided = analysis.stage1(development, repeat, training)
-    result = {"outcome": decided.outcome, "reasons": list(decided.reasons), **decided.numbers}
+    decided = analysis.stage1(development, repeat, training, versions)
+    result = {"outcome": decided.outcome, "reasons": list(decided.reasons), "one_shot": one_shot_status,
+              **decided.numbers}
     _save_once(root, result)
     return result
 

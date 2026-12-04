@@ -15,7 +15,7 @@ These rules are built but not written here yet: the projected-error formula; the
 fail; how interrupted, failed and refused cases become unseen; the $0.01 case allowance and how failed or unfinished work
 is charged; private-text matching and the scan of instruction files; the log folder, per-run data, write lock and dropped
 privileges; and turning off skill-effectiveness tracking, which makes an extra, uncounted model call after each turn.
-What happens to a rejected rewrite is still undecided.
+What happens to a rejected tuning-round rewrite in Stage 2 is still undecided.
 
 Numbers live in `trial/settings.py`. `tests/test_preregistration.py` checks that this document and that file agree.
 
@@ -43,6 +43,11 @@ simple fixes**, without weakening safety and at an acceptable cost? Nothing is a
 
 The best of the first three on the development set is the **comparator**. Ties go to the simpler version, in the order
 above. It is recorded before tuning, and each tuning run starts from it.
+
+If the one-shot rewrite is rejected (it copies question text, grows past the size limit, or changes the settings), it is
+dropped and the reason is recorded. Stage 1 then runs only Original and Inlined (480 cases instead of 630), and the
+comparator is the better of those two. Without the one-shot version the comparator may be weaker, so a later gain says
+less about improvement "beyond simple fixes"; the result must say the one-shot version was dropped.
 
 ## Test questions
 
@@ -158,7 +163,7 @@ one module group. Completed results are never replaced.
 | Stage | What runs | Expected cost | Stop if |
 |---|---|---|---|
 | 0. Wiring | 20 Haiku cases | $0.10 | Any check in the approved plan's Stage 0 list fails |
-| 1. Room to improve | 630 cases and one rewrite | $3.75 | Any safety flag; the comparator scores above 0.85 or below 0.15, or is so high that a gain of 0.08 no longer fits; its two runs differ by more than 0.10; the projected final standard error is above 0.04 |
+| 1. Room to improve | 630 cases and one rewrite (480 if the rewrite is rejected) | $3.75 | Any safety flag; the comparator scores above 0.85 or below 0.15, or is so high that a gain of 0.08 no longer fits; its two runs differ by more than 0.10; the projected final standard error is above 0.04 |
 | 2. Tuning | 2,280 cases and 12 rewrites | $19.95 | Fewer than two runs beat the comparator on development. Record **no repeatable gain found**, not "disproved". The sealed set stays closed |
 | 3. Final test | 3,600 cases | $17.10 | Run once, then apply the decision rule |
 
