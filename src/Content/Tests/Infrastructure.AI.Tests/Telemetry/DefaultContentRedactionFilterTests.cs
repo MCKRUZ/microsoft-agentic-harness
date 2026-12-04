@@ -97,6 +97,56 @@ public sealed class DefaultContentRedactionFilterTests
         result.Should().Contain("[REDACTED]");
     }
 
+    /// <summary>
+    /// Ordinary code whose member name is a credential setting, assigned or compared with a value that
+    /// is language syntax rather than a credential. Logs, traces and audit files quote code like this,
+    /// and the reader needs it intact.
+    /// </summary>
+    [Theory]
+    [InlineData("options.Password = default;")]
+    [InlineData("string? accessToken = null;")]
+    [InlineData("var apiKey = await GetKeyAsync();")]
+    [InlineData("if (accessToken == null) return;")]
+    [InlineData("public string ApiKey => _options.ApiKey;")]
+    [InlineData("SecretKey = new SecretKeyOptions(),")]
+    [InlineData("pwd = null;")]
+    [InlineData("bool hasPassword = false;")]
+    [InlineData("Password = default!;")]
+    [InlineData("await client.GetAsync(uri, accessToken: default);")]
+    [InlineData("options.ApiKey = new();")]
+    [InlineData("var accessToken = default(string);")]
+    [InlineData("Password = new SecureString();")]
+    public void Redact_Generic_OrdinaryCodeWithCredentialSettingName_IsUnchanged(string line)
+    {
+        _filter.Redact(line, [RedactionCategory.Generic]).Should().Be(line);
+    }
+
+    /// <summary>Credentials in the shapes connection strings, configuration, logs and code carry them.</summary>
+    [Theory]
+    [InlineData("Password=hunter2", "hunter2")]
+    [InlineData("Server=db;User Id=admin;Password=Sup3rS3cret;Encrypt=true", "Sup3rS3cret")]
+    [InlineData("Server=db;Password=null;Database=app", "Password=null")]
+    [InlineData("pwd=correct-horse;", "correct-horse")]
+    [InlineData("DefaultEndpointsProtocol=https;AccountKey=abc123def456==;EndpointSuffix=core", "abc123def456==")]
+    [InlineData("access_token: \"ya29.a0AfH6SMBx\"", "ya29.a0AfH6SMBx")]
+    [InlineData("secret_key=wJalrXUtnFEMIK7MDENG", "wJalrXUtnFEMIK7MDENG")]
+    [InlineData("user=bob password=hunter2 status=ok", "hunter2")]
+    [InlineData("Password=Default!2024", "Default!2024")]
+    [InlineData("Password = defaultpass", "defaultpass")]
+    [InlineData("access_token=null!x7Kq", "null!x7Kq")]
+    [InlineData("secret_key=True,xyz", "True,xyz")]
+    [InlineData("api_key => \"sk-abcdef123456\"", "sk-abcdef123456")]
+    [InlineData("access_token := tok_9f8e7d6c", "tok_9f8e7d6c")]
+    [InlineData("apiKey==abc123def", "abc123def")]
+    [InlineData("Password==hunter2", "hunter2")]
+    [InlineData("pwd=>hunter2", "hunter2")]
+    [InlineData("api_key = new(sk-abcdef123456", "sk-abcdef123456")]
+    [InlineData("if (accessToken !== \"ya29.a0AfH6SMBx\")", "ya29.a0AfH6SMBx")]
+    public void Redact_Generic_CredentialValue_IsRedacted(string line, string value)
+    {
+        _filter.Redact(line, [RedactionCategory.Generic]).Should().NotContain(value);
+    }
+
     [Theory]
     // Each case is two literal fragments, concatenated only at runtime in the method body below —
     // never a single source literal shaped like a real credential. GitHub push-protection's secret

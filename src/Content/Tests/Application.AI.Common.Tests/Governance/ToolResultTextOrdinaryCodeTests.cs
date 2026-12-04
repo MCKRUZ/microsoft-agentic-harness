@@ -63,6 +63,15 @@ public sealed class ToolResultTextOrdinaryCodeTests
         "if (token == null) return null;",
         "bool hasSecret = false;",
         "options.Token = default!;",
+        "AmbientToken = new();",
+        "var token = default(CancellationToken);",
+        "options.Password = default;",
+        "string? accessToken = null;",
+        "if (accessToken == null) return;",
+        "public string ApiKey => _options.ApiKey;",
+        "bool hasPassword = false;",
+        "hasToken := false",
+        "private readonly Foo _secret = new();",
     };
 
     [Theory]
@@ -94,6 +103,13 @@ public sealed class ToolResultTextOrdinaryCodeTests
         { "TOKEN:=abc123def", "abc123def" },
         { "{:password=>\"hunter2\"}", "hunter2" },
         { "password==\"admin-pass\"", "admin-pass" },
+        { "password==admin123", "admin123" },
+        { "token=>abc123def", "abc123def" },
+        { "secret = new(Passw0rd", "Passw0rd" },
+        { "token = default(x)hunter2", "hunter2" },
+        { "if (password !== \"hunter2\")", "hunter2" },
+        { "if (password != 'hunter2')", "hunter2" },
+        { "password === \"hunter2\"", "hunter2" },
     };
 
     [Theory]

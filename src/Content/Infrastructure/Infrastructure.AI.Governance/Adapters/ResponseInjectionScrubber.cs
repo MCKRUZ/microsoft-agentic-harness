@@ -35,7 +35,7 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
     /// <summary>
     /// The <see cref="McpSecurityScannerAdapter"/>'s phrase rules, which a kept run holding a long name
     /// must also pass, so a long name's words are judged by the scanner's wider phrase list as well as
-    /// by the text rules. A run holding no long name is judged by the text rules alone, as before.
+    /// by the text rules.
     /// </summary>
     private static readonly Rule[] NameRules =
     [

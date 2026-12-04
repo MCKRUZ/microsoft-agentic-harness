@@ -155,11 +155,11 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
     [GeneratedRegex(@"Basic [A-Za-z0-9+/]{10,}={0,2}", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex BasicAuthPattern();
 
-    // Source code names variables after these words (`cancellationToken = default`). A value that is
-    // wholly a language keyword, and an unquoted lambda or comparison, is code rather than a credential
-    // and is left alone; a quoted value is always redacted.
+    // Source code names variables after these words (`cancellationToken = default`); a value that is a
+    // language keyword such as `default` or `null` is code, not a credential. A quoted value is always
+    // redacted.
     [GeneratedRegex(
-        @"(?:password|secret|token|api_key)\s*(?::=|(?:=>|==)(?=\s*[""'])|=(?![=>])|:)\s*(?!\[REDACTED)(?!(?:(?:default|null)!?|true|false|new|await)[;,)\]}]*(?:\s|$))\S+",
+        @"(?:password|secret|token|api_key)\s*(?::=|(?:===|!==?|=>|==)(?=\s*[""']|\S)|=(?![=>])|:(?!=))\s*(?!\[REDACTED)(?!(?:(?:default|null)!?|true|false|new|await|new\(\)|default\([A-Za-z_][\w.<>]*\))[;,)\]}]*(?:\s|$))\S+",
         RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
     private static partial Regex GenericSecretPattern();
 }

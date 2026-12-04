@@ -294,8 +294,12 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
         // them. The added (?![^;"'\s]) after the bracket asserts the placeholder is immediately followed
         // by a value terminator (or end of string), so only a value that IS exactly a placeholder is
         // left alone; anything with real content trailing it still gets redacted whole.
+        //
+        // Code names members after these settings (`options.Password = default;`); a value that is a
+        // language keyword such as `default` or `null` is code, not a credential (CodeKeywordValue).
         b.Add(Compile(RedactionCategory.Generic,
-            @"(?i)(AccountKey|Password|pwd|SharedAccessKey)\s*=\s*(?!\[REDACTED(?::[A-Za-z]+)?\](?![^;""'\s]))[^;""'\s]+",
+            @"(?i)(AccountKey|Password|pwd|SharedAccessKey)\s*(?:(?:==|=>)(?=\S)|=(?![=>]))\s*" + CodeKeywordValue
+                + @"(?!\[REDACTED(?::[A-Za-z]+)?\](?![^;""'\s]))[^;""'\s]+",
             "$1=[REDACTED]"));
 
         // Azure SAS query signatures — sv=...&sp=...&se=...&sig=<value>. The other query
@@ -309,12 +313,23 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
             @"(?i)([?&]sig=)(?!\[REDACTED(?::[A-Za-z]+)?\](?![^&\s""']))[^&\s""']+",
             "$1[REDACTED]"));
 
+        // `:=` assigns as `=` and `:` do; a comparison or `=>` assigns a quoted or directly attached value.
         b.Add(Compile(RedactionCategory.Generic,
-            @"(?i)(api[_-]?key|access[_-]?token|secret[_-]?key)\s*[=:]\s*(?!\[REDACTED(?::[A-Za-z]+)?\](?!\S))\S+",
+            @"(?i)(api[_-]?key|access[_-]?token|secret[_-]?key)\s*(?::=|(?:===|!==?|=>|==)(?=\s*[""']|\S)|=(?![=>])|:(?!=))\s*"
+                + CodeKeywordValue + @"(?!\[REDACTED(?::[A-Za-z]+)?\](?!\S))\S+",
             "$1=[REDACTED]"));
 
         return b.ToImmutable();
     }
+
+    /// <summary>
+    /// A lookahead that refuses a value that is wholly a language keyword (<c>default</c>,
+    /// <c>null</c>, <c>true</c>, <c>false</c>, <c>new</c>, <c>await</c>), as ordinary code assigns to a
+    /// member named after a credential setting: also <c>default!</c>, <c>null!</c>, <c>new()</c> and
+    /// <c>default(T)</c>, optionally closed by <c>;,)]}</c>, and then ending.
+    /// </summary>
+    private const string CodeKeywordValue =
+        @"(?!(?:(?:default|null)!?|true|false|new|await|new\(\)|default\([A-Za-z_][\w.<>]*\))[;,)\]}]*(?:\s|$))";
 
     // A caller-supplied match timeout, not just RegexOptions.Compiled: none of the built-in patterns
     // are catastrophically backtracking (bounded repetition throughout), but content reaching this
