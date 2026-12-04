@@ -129,6 +129,15 @@
                         source, and you'll see the conversation timeline span-by-span. Any other OTLP-compatible trace
                         viewer works too; point the endpoint at it instead.
                     </p>
+                    <p>
+                        Every host exports this way, not only the web host: the console app, EvalRunner, ExecutionApi
+                        and FoundryHost send their traces and metrics to the same endpoint, and flush what is pending
+                        when they exit. The collector keeps telemetry only from the harness's own hosts (a
+                        <code>service.name</code> of <code>Presentation.*</code> or the MCP server) and drops other
+                        applications on the machine. Search Tempo by service name, such as
+                        <code>Presentation.ConsoleUI</code>, to see one host's runs. The Grafana dashboards do not
+                        filter by host, so console activity appears there alongside AgentHub's.
+                    </p>
 
                     <h3>The PostgreSQL audit store</h3>
                     <p>

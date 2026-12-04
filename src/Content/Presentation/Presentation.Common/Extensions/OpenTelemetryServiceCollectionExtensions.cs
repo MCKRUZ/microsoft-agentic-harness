@@ -143,7 +143,7 @@ public static class OpenTelemetryServiceCollectionExtensions
         if (isWebProject)
             services.AddWebTelemetry(appConfig);
         else
-            services.AddDesktopTelemetry();
+            services.AddDesktopTelemetry(appConfig);
 
         // Logs signal — bridges ILogger records into OTel so they reach the same
         // backend as traces/metrics (closing the gap where app logs never left the
@@ -289,10 +289,22 @@ public static class OpenTelemetryServiceCollectionExtensions
     /// <summary>
     /// Configures OpenTelemetry for desktop/console applications by creating
     /// standalone <see cref="TracerProvider"/> and <see cref="MeterProvider"/>
-    /// singletons with the same instrumentation as the web pipeline.
+    /// singletons with the harness source and meter, HTTP client instrumentation,
+    /// the OTLP exporters (when <c>Observability:Exporters:Otlp:Enabled</c>), and every
+    /// registered <see cref="ITelemetryConfigurator"/>. ASP.NET Core instrumentation and
+    /// the Prometheus scrape endpoint are web-only.
     /// </summary>
-    private static IServiceCollection AddDesktopTelemetry(this IServiceCollection services)
+    /// <remarks>
+    /// The OTLP exporters come from the same helpers the web path uses, so both host shapes
+    /// read <c>Exporters:Otlp</c> identically. Without them a console host's spans and
+    /// metrics were built and then discarded in-process, with nothing reporting it.
+    /// Pending data is flushed when the container disposes these provider singletons,
+    /// which is how a console run ends.
+    /// </remarks>
+    private static IServiceCollection AddDesktopTelemetry(this IServiceCollection services, AppConfig appConfig)
     {
+        var otlpConfig = appConfig.Observability.Exporters.Otlp;
+
         services.AddSingleton(sp =>
         {
             var resourceBuilder = sp.GetRequiredService<ResourceBuilder>();
@@ -304,7 +316,8 @@ public static class OpenTelemetryServiceCollectionExtensions
                 .SetResourceBuilder(resourceBuilder)
                 .AddSource(AppInstrument.Source.Name)
                 .SetSampler(new AlwaysOnSampler())
-                .AddHttpClientInstrumentation();
+                .AddHttpClientInstrumentation()
+                .AddHarnessOtlpExporter(otlpConfig);
 
             foreach (var configurator in configurators)
                 configurator.ConfigureTracing(builder);
@@ -323,7 +336,8 @@ public static class OpenTelemetryServiceCollectionExtensions
                 .SetResourceBuilder(resourceBuilder)
                 .AddMeter(AppInstrument.Meter.Name)
                 .AddRuntimeInstrumentation()
-                .AddHttpClientInstrumentation();
+                .AddHttpClientInstrumentation()
+                .AddHarnessOtlpExporter(otlpConfig);
 
             foreach (var configurator in configurators)
                 configurator.ConfigureMetrics(builder);
@@ -440,15 +454,8 @@ public static class OpenTelemetryServiceCollectionExtensions
             .AddSource(AppInstrument.Source.Name)
             .SetSampler(new AlwaysOnSampler())
             .AddAspNetCoreInstrumentation()
-            .AddHttpClientInstrumentation();
-
-        // OTLP exporter must be registered pre-build (AddOtlpExporter calls ConfigureServices)
-        var otlpConfig = appConfig.Observability.Exporters.Otlp;
-        if (otlpConfig.Enabled)
-        {
-            builder.AddOtlpExporter("otlp-traces", options =>
-                ConfigureOtlpOptions(options, otlpConfig));
-        }
+            .AddHttpClientInstrumentation()
+            .AddHarnessOtlpExporter(appConfig.Observability.Exporters.Otlp);
 
         // Resolve the ResourceBuilder singleton at provider-build time
         ((IDeferredTracerProviderBuilder)builder).Configure((sp, b) =>
@@ -472,20 +479,34 @@ public static class OpenTelemetryServiceCollectionExtensions
             .AddAspNetCoreInstrumentation()
             .AddHttpClientInstrumentation()
             .AddRuntimeInstrumentation()
-            .AddPrometheusExporter();
-
-        // OTLP exporter must be registered pre-build (AddOtlpExporter calls ConfigureServices)
-        var otlpConfig = appConfig.Observability.Exporters.Otlp;
-        if (otlpConfig.Enabled)
-        {
-            builder.AddOtlpExporter("otlp-metrics", options =>
-                ConfigureOtlpOptions(options, otlpConfig));
-        }
+            .AddPrometheusExporter()
+            .AddHarnessOtlpExporter(appConfig.Observability.Exporters.Otlp);
 
         // Resolve the ResourceBuilder singleton at provider-build time
         ((IDeferredMeterProviderBuilder)builder).Configure((sp, b) =>
             b.SetResourceBuilder(sp.GetRequiredService<ResourceBuilder>()));
     }
+
+    /// <summary>
+    /// Adds the OTLP trace exporter when <paramref name="otlpConfig"/> is enabled. Shared by the
+    /// web and standalone pipelines so a host's exporter never depends on which shape it takes.
+    /// Must run before the provider is built, because <c>AddOtlpExporter</c> registers services.
+    /// </summary>
+    private static TracerProviderBuilder AddHarnessOtlpExporter(
+        this TracerProviderBuilder builder, OtlpExporterConfig otlpConfig) =>
+        otlpConfig.Enabled
+            ? builder.AddOtlpExporter("otlp-traces", options => ConfigureOtlpOptions(options, otlpConfig))
+            : builder;
+
+    /// <summary>
+    /// Adds the OTLP metrics exporter when <paramref name="otlpConfig"/> is enabled. The metrics
+    /// counterpart of the trace overload, shared by both pipelines for the same reason.
+    /// </summary>
+    private static MeterProviderBuilder AddHarnessOtlpExporter(
+        this MeterProviderBuilder builder, OtlpExporterConfig otlpConfig) =>
+        otlpConfig.Enabled
+            ? builder.AddOtlpExporter("otlp-metrics", options => ConfigureOtlpOptions(options, otlpConfig))
+            : builder;
 
     private static void ConfigureOtlpOptions(OtlpExporterOptions options, OtlpExporterConfig config)
     {
