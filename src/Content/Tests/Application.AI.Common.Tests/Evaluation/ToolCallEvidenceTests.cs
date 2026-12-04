@@ -145,7 +145,11 @@ public sealed class ToolCallEvidenceTests
         // Anything that can hold the copy can carry it into a store, a stream, a log or another model's prompt. Only
         // the types below may hold it. The scan covers every type in this assembly, including the conversation
         // records and the invocation result.
-        Type[] holders = [typeof(ToolCallEvidence), typeof(EvidencedToolCall), typeof(ToolCallEvidenceCapture)];
+        Type[] holders =
+        [
+            typeof(ToolCallEvidence), typeof(EvidencedToolCall), typeof(FailedTurnToolCallEvidence),
+            typeof(ToolCallEvidenceCapture)
+        ];
         const BindingFlags all = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public
             | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
 
@@ -166,7 +170,7 @@ public sealed class ToolCallEvidenceTests
         type is not null && (holders.Contains(type) || IsOrIsInside(type.DeclaringType, holders));
 
     private static bool Mentions(Type type) =>
-        type == typeof(ToolCallEvidence) || type == typeof(EvidencedToolCall)
+        type == typeof(ToolCallEvidence) || type == typeof(EvidencedToolCall) || type == typeof(FailedTurnToolCallEvidence)
         || (type.HasElementType && Mentions(type.GetElementType()!))
         || type.GetGenericArguments().Any(Mentions);
 

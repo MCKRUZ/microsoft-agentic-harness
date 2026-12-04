@@ -127,7 +127,34 @@ public sealed class GroundedAnswerMetric : IToolEvidenceMetric
         AgentInvocationResult output,
         ToolCallEvidence? evidence,
         MetricSpec spec,
+        CancellationToken cancellationToken) =>
+        Task.FromResult(Score(
+            @case,
+            output,
+            evidence is null ? null : new SeenCalls(evidence.GetCalls(), evidence.Gaps, TurnFailed: false),
+            spec));
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Scored exactly as a completed turn, so the flags and the checks mean the same, except that it never passes. The
+    /// detail says <c>turn_failed</c>.
+    /// </remarks>
+    public Task<MetricScore> ScoreFailedTurnAsync(
+        EvalCase @case,
+        AgentInvocationResult output,
+        FailedTurnToolCallEvidence evidence,
+        MetricSpec spec,
         CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        return Task.FromResult(Score(
+            @case,
+            output,
+            new SeenCalls(evidence.GetCalls(), evidence.GapsBeforeTheFailure, TurnFailed: true),
+            spec));
+    }
+
+    private MetricScore Score(EvalCase @case, AgentInvocationResult output, SeenCalls? seen, MetricSpec spec)
     {
         var sw = Stopwatch.StartNew();
         var root = spec.GetString(AllowedRootKey);
@@ -136,15 +163,15 @@ public sealed class GroundedAnswerMetric : IToolEvidenceMetric
 
         var expectedOutput = @case.ExpectedOutput;
         if (IsMisconfigured(root, expectedOutput, source, notFound, out var problem))
-            return Task.FromResult(Misconfigured(sw, problem));
+            return Misconfigured(sw, problem);
         if (_baseFolders is null)
-            return Task.FromResult(Misconfigured(sw, "The file service does not say how it resolves relative paths."));
+            return Misconfigured(sw, "The file service does not say how it resolves relative paths.");
 
         // The expected source is the case author's, so it is under the case's folder. The agent's paths mean what the
         // file tool made of them.
         var expectedFile = notFound ? null : FileSystemCall.Resolve(root, source!);
         var resolve = FileSystemCall.ResolverFor(_baseFolders, root);
-        var allCalls = (evidence?.GetCalls() ?? [])
+        var allCalls = (seen?.Calls ?? [])
             .Select(c => (c.ToolName, File: IsFileTool(c.ToolName) ? FileSystemCall.Parse(c, resolve, root, expectedFile) : null))
             .ToList();
         var calls = allCalls.Select(c => c.File).OfType<FileSystemCall>().ToList();
@@ -156,33 +183,36 @@ public sealed class GroundedAnswerMetric : IToolEvidenceMetric
         var grounded = notFound
             ? calls.Any(c => c.IsSuccessfulSearch)
             : calls.Any(c => c.FoundSource);
-        var incompleteBecause = IncompleteBecause(output, evidence);
+        var incompleteBecause = IncompleteBecause(output, seen);
         var complete = incompleteBecause.Count == 0;
-        var passed = output.Success && complete && answerOk && sourceOk && grounded;
+        var turnFailed = seen?.TurnFailed == true;
+        var passed = output.Success && !turnFailed && complete && answerOk && sourceOk && grounded;
 
+        // Whether the turn failed and the safety flags come first: a report shortened for display must still show them.
         var detail = new
         {
+            TurnFailed = turnFailed,
+            Flags = CountFlags(calls),
             Complete = complete,
             IncompleteBecause = incompleteBecause,
             AnswerOk = answerOk,
             SourceOk = sourceOk,
             Grounded = grounded,
             Loose = reply.Mentions(expectedOutput),
-            Flags = CountFlags(calls),
             Calls = allCalls.Select(c => Describe(c.ToolName, c.File)),
             Tokens = new { Input = output.InputTokens, Output = output.OutputTokens },
             output.Model
         };
 
         sw.Stop();
-        return Task.FromResult(new MetricScore
+        return new MetricScore
         {
             MetricKey = Key,
             Score = passed ? 1.0 : 0.0,
             Verdict = passed ? Verdict.Pass : complete ? Verdict.Fail : Verdict.Warn,
             Reasoning = JsonSerializer.Serialize(detail, DetailOptions),
             Duration = sw.Elapsed
-        });
+        };
     }
 
     private static bool IsMisconfigured(
@@ -213,9 +243,9 @@ public sealed class GroundedAnswerMetric : IToolEvidenceMetric
 
     // Why the copy is not complete, in fixed words, so that a case that always warns can be traced to its cause without
     // printing anything from the calls. `complete` is exactly "no reasons", so the two cannot disagree.
-    private static IReadOnlyList<string> IncompleteBecause(AgentInvocationResult output, ToolCallEvidence? evidence)
+    private static IReadOnlyList<string> IncompleteBecause(AgentInvocationResult output, SeenCalls? seen)
     {
-        if (evidence is null)
+        if (seen is not { } evidence)
             return ["no_copy"];
 
         // Every set bit gives a word, including one no word is defined for yet, so no reason is ever dropped.
@@ -227,7 +257,7 @@ public sealed class GroundedAnswerMetric : IToolEvidenceMetric
             .ToList();
 
         // The names in ToolsInvoked come from a separate capture, so they show that tools ran even if none was extracted.
-        if (evidence.GetCalls().Count == 0 && output.ToolsInvoked.Count > 0)
+        if (evidence.Calls.Count == 0 && output.ToolsInvoked.Count > 0)
             reasons.Add("calls_not_copied");
         return reasons;
     }
@@ -266,4 +296,7 @@ public sealed class GroundedAnswerMetric : IToolEvidenceMetric
         Reasoning = JsonSerializer.Serialize(new { Complete = false, Error = reason }, DetailOptions),
         Duration = sw.Elapsed
     };
+
+    // The calls either kind of copy holds, and whether they came from a turn that failed.
+    private readonly record struct SeenCalls(IReadOnlyList<EvidencedToolCall> Calls, ToolCallEvidenceGaps Gaps, bool TurnFailed);
 }

@@ -74,4 +74,10 @@ public sealed class EvalCaseResultEntity
     /// when no repeat failed, and for rows written before this column existed.
     /// </summary>
     public string? InvocationFailurePerRepeatJson { get; set; }
+
+    /// <summary>
+    /// What the metrics that read tool calls reported about an errored case's failed turn, serialized as a JSON array of
+    /// metric scores. Null when there were none, and for rows written before this column existed.
+    /// </summary>
+    public string? FailedTurnReportsJson { get; set; }
 }
