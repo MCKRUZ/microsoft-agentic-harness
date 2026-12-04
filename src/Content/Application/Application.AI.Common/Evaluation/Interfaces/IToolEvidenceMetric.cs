@@ -51,8 +51,8 @@ public interface IToolEvidenceMetric : IEvalMetric
     /// <param name="spec">The metric's configuration for this case.</param>
     /// <param name="cancellationToken">Cancels the scoring.</param>
     /// <returns>
-    /// The metric's report. Its score is recorded as 0, and a report that reads as a pass, by its verdict or by its score
-    /// against the case's threshold, is recorded as a <see cref="Verdict.Warn"/>. The report is written into persisted
+    /// The metric's report. Its score is recorded as 0, and a report that would read as a pass, by its verdict or because 0
+    /// meets the case's threshold, is recorded as a <see cref="Verdict.Warn"/>. The report is written into persisted
     /// eval reports, so it must not quote the calls: no path, argument or result.
     /// </returns>
     Task<MetricScore> ScoreFailedTurnAsync(

@@ -178,11 +178,13 @@ public sealed class ToolEvidenceDeliveryTests
     }
 
     [Theory]
-    [InlineData(Verdict.Fail, 1.0, 1.0)]
-    [InlineData(Verdict.Fail, 0.0, 0.0)]
-    [InlineData(Verdict.Pass, 1.0, 1.0)]
-    public async Task EvalRun_TurnReturnsAFailureAndTheReportMeetsTheThreshold_IsAWarningNotAPass(
-        Verdict verdict, double score, double threshold)
+    [InlineData(Verdict.Fail, 1.0, 1.0, Verdict.Fail)]
+    [InlineData(Verdict.Pass, 1.0, 1.0, Verdict.Warn)]
+    [InlineData(Verdict.Fail, 0.0, 0.0, Verdict.Warn)]
+    [InlineData(Verdict.Fail, -1.0, 0.0, Verdict.Warn)]
+    [InlineData(Verdict.Fail, 1.0, -1.0, Verdict.Warn)]
+    public async Task EvalRun_TurnReturnsAFailure_NeverPassesWhateverTheReportOrThreshold(
+        Verdict verdict, double score, double threshold, Verdict expected)
     {
         // The runner works a case's verdict out again from its scores, so a failed turn's score must not clear the bar.
         var metric = new EvidenceMetric { FailedTurnVerdict = verdict, FailedTurnScore = score };
@@ -190,7 +192,7 @@ public sealed class ToolEvidenceDeliveryTests
         var result = (await new EvalRunner(new Invoker { Fails = true }, [metric], new ListLogger<EvalRunner>(_logs))
             .RunAsync([Dataset(threshold, Opted)], new EvalRunOptions(), _run.Token)).Results.Single();
 
-        (result.Verdict, result.AggregatedScores[Opted].Score).Should().Be((Verdict.Warn, 0.0));
+        (result.Verdict, result.AggregatedScores[Opted].Score).Should().Be((expected, 0.0));
     }
 
     [Fact]

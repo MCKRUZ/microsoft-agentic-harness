@@ -41,8 +41,7 @@ internal static class ToolEvidenceScoring
         if (invocation.Success || evidence is null)
             return (invocation, evidence);
 
-        if (failedTurn is not null)
-            failedTurn.Value = FailedTurnToolCallEvidence.From(evidence);
+        failedTurn?.Value = FailedTurnToolCallEvidence.From(evidence);
         return (invocation, null);
     }
 
@@ -67,8 +66,8 @@ internal static class ToolEvidenceScoring
 
     /// <summary>
     /// Has one metric report on a turn that failed. A metric that opted in is given the calls the turn made first, and
-    /// its report is never a pass, whatever it returns: its score is recorded as 0, and a report that reads as a pass by
-    /// its verdict or by its score against the case's threshold becomes a <see cref="Verdict.Warn"/>. Any other metric
+    /// its report is never a pass, whatever it returns: its score is recorded as 0, and a report that would read as a pass,
+    /// by its verdict or because 0 meets the case's threshold, becomes a <see cref="Verdict.Warn"/>. Any other metric
     /// scores the failed result as it always has.
     /// </summary>
     /// <exception cref="InvalidOperationException">As for <see cref="ScoreAsync"/>.</exception>
@@ -90,10 +89,11 @@ internal static class ToolEvidenceScoring
             .ConfigureAwait(false);
 
         // A metric is a consumer's extension point; the rule that a failed turn never passes is kept here regardless.
-        // The runner works the verdict out again from the score and the threshold, so the score is checked as well.
-        return report.Verdict == Verdict.Pass || report.Score >= spec.Threshold
-            ? report with { Score = 0.0, Verdict = Verdict.Warn }
-            : report with { Score = 0.0 };
+        // The score is recorded as 0, and the runner works the verdict out again from that score and the threshold, so
+        // a threshold that 0 meets would read as a pass too.
+        const double recordedScore = 0.0;
+        var readsAsAPass = report.Verdict == Verdict.Pass || recordedScore >= spec.Threshold;
+        return report with { Score = recordedScore, Verdict = readsAsAPass ? Verdict.Warn : report.Verdict };
     }
 
     private static async Task<MetricScore> WithheldAsync(
