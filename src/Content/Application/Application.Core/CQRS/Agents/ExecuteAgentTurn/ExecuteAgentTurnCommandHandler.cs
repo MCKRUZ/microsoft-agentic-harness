@@ -3,6 +3,7 @@ using System.Diagnostics.Metrics;
 using System.Text;
 using System.Text.Json;
 using Application.AI.Common.Categorization;
+using Application.AI.Common.Evaluation.Models;
 using Application.AI.Common.Exceptions;
 using Application.AI.Common.Helpers;
 using Application.AI.Common.Interfaces;
@@ -114,6 +115,10 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 		// stored (#964). First, before either branch below, so no path runs the model on an unstored message.
 		await AgentTurnAdmission.AdmitCurrentAsync(cancellationToken);
 
+		// Claimed before the agent runs, and on every path, so no turn nested inside this one can claim it instead.
+		// Null unless a scorer is waiting. Only a completed single-agent turn fills it.
+		var evidenceCapture = ToolCallEvidenceCapture.ClaimCurrent();
+
 		// Hoisted above the try so a failure caught below still reports which skill(s) this turn was
 		// attempting to run under (#695) — attribution matters for a failed outcome too, not only a
 		// successful one. Stays empty if the turn fails before resolution reaches it.
@@ -204,6 +209,7 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 
 			object? response;
 			IReadOnlyList<ToolExchange> toolExchanges;
+			IEnumerable<AIContent> toolContents;
 			var turnSw = Stopwatch.StartNew();
 
 			// Begin rather than assign-and-null: nulling on teardown would disarm whatever an
@@ -224,16 +230,18 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 					var streamSink = AgentTurnStreamSink.Current;
 					if (streamSink is not null)
 					{
-						var (text, exchanges) = await RunStreamingTurnAsync(
+						var (text, exchanges, contents) = await RunStreamingTurnAsync(
 							agent, messages, streamSink, _redactor, _logger, runCts.Token);
 						response = text;
 						toolExchanges = exchanges;
+						toolContents = contents;
 					}
 					else
 					{
 						var agentResponse = await agent.RunAsync(messages, cancellationToken: runCts.Token);
 						response = agentResponse;
 						toolExchanges = ToolCallTranscriptExtractor.Extract(agentResponse, _logger);
+						toolContents = agentResponse.Messages.SelectMany(message => message.Contents);
 					}
 
 					turnSw.Stop();
@@ -254,6 +262,7 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 			var responseText = ExtractResponseText(response);
 			var toolsInvoked = usage.ToolNames;
 			var toolCalls = BuildTreatedToolCallRecords(toolExchanges);
+			evidenceCapture?.Record(toolExchanges, toolContents);
 
 			if (toolsInvoked.Count > 0)
 			{
@@ -411,8 +420,11 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 	/// in <c>update.Contents</c> and feeds them through the identical
 	/// <see cref="ToolCallTranscriptExtractor"/> pairing logic — one extraction algorithm, two content
 	/// sources, so the two paths cannot silently diverge on how a call is paired to its result.
+	/// It returns those contents too, with anything else that might show tool use, such as an approval request.
+	/// A scorer needs them to tell whether the exchanges show everything.
 	/// </remarks>
-	private static async Task<(string Text, IReadOnlyList<ToolExchange> ToolExchanges)> RunStreamingTurnAsync(
+	private static async Task<(string Text, IReadOnlyList<ToolExchange> ToolExchanges, IReadOnlyList<AIContent> Contents)>
+		RunStreamingTurnAsync(
 		AIAgent agent,
 		IReadOnlyList<ChatMessage> messages,
 		IAgentTurnStreamSink sink,
@@ -441,7 +453,7 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 			{
 				await EmitToolCallActivityAsync(content, orderedSink, redactor, logger, cancellationToken);
 
-				if (content is FunctionCallContent or FunctionResultContent)
+				if (ToolCallEvidence.CanShowToolUse(content))
 					capturedContents.Add(content);
 			}
 		}
@@ -451,7 +463,7 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 			: ToolCallTranscriptExtractor.Extract(
 				[new ChatMessage(ChatRole.Assistant, capturedContents)], logger);
 
-		return (builder.ToString(), toolExchanges);
+		return (builder.ToString(), toolExchanges, capturedContents);
 	}
 
 	/// <summary>

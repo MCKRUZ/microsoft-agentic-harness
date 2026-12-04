@@ -56,6 +56,9 @@ public static class GovernanceArmer
         ArgumentException.ThrowIfNullOrEmpty(agentId);
         ArgumentNullException.ThrowIfNull(policy);
 
+        // If the parent turn is being scored, its copy of the tool calls will not include the child's.
+        ToolCallEvidenceCapture.MarkUnseenWork();
+
         var context = childServices.GetRequiredService<IAgentExecutionContext>();
         context.Initialize(
             agentId,

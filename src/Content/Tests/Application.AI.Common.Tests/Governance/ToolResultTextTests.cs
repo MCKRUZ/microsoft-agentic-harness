@@ -491,6 +491,106 @@ public sealed class ToolResultTextTests
         ToolResultText.ExtractText(result).Length.Should().BeLessThanOrEqualTo(ceiling);
     }
 
+    // ── alwaysEmbedMarker: a cut made earlier, which this call cannot see, still has to show. ──
+
+    [Fact]
+    public void Bound_AlwaysEmbedMarkerWithTextUnderTheCeiling_AppendsTheMarkerWithoutCutting()
+    {
+        var (result, dropped) = ToolResultText.Bound("abc", 100, "[cut]", alwaysEmbedMarker: true);
+
+        result.Should().Be("abc[cut]");
+        dropped.Should().BeFalse("nothing was cut by this call");
+    }
+
+    [Fact]
+    public void Bound_WithoutAlwaysEmbedMarker_LeavesTextUnderTheCeilingAlone()
+    {
+        ToolResultText.Bound("abc", 100, "[cut]").Result.Should().Be("abc");
+    }
+
+    [Fact]
+    public void Bound_AlwaysEmbedMarkerWithTextThatFillsTheCeiling_CutsToMakeRoom()
+    {
+        var (result, dropped) = ToolResultText.Bound(new string('x', 100), 100, "[cut]", alwaysEmbedMarker: true);
+
+        result.Should().Be(new string('x', 95) + "[cut]");
+        dropped.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Bound_AlwaysEmbedMarkerWhenTheCutAlreadyAddedIt_AddsNoSecondMarker()
+    {
+        var (result, _) = ToolResultText.Bound(new string('x', 500), 100, "[cut]", alwaysEmbedMarker: true);
+
+        result.Should().Be(new string('x', 95) + "[cut]");
+    }
+
+    [Fact]
+    public void Bound_AlwaysEmbedMarkerWithACeilingAtTheMarkerFloor_StillLandsTheMarker()
+    {
+        // The pipeline's aggregate budget never hands out less than the marker plus one character.
+        var (result, _) = ToolResultText.Bound(new string('x', 50), 6, "[cut]", alwaysEmbedMarker: true);
+
+        result.Should().Be("x[cut]");
+    }
+
+    [Fact]
+    public void Bound_AlwaysEmbedMarkerWithACeilingBelowTheMarker_NeverExceedsTheCeiling()
+    {
+        var (result, _) = ToolResultText.Bound(new string('x', 50), 3, "[cut]", alwaysEmbedMarker: true);
+
+        result.Should().BeOfType<string>().Which.Length.Should().BeLessThanOrEqualTo(3);
+    }
+
+    [Fact]
+    public void Bound_AlwaysEmbedMarkerOnSeveralBlocks_AppendsOnceToTheLastBlockAndKeepsTheShape()
+    {
+        var blocks = new AIContent[] { new TextContent("AAAA"), new DataContent("data:image/png;base64,aGVsbG8="), new TextContent("BBBB") };
+
+        var (result, dropped) = ToolResultText.Bound(blocks, 100, "[cut]", alwaysEmbedMarker: true);
+
+        var bounded = result.Should().BeOfType<AIContent[]>().Subject;
+        bounded.Should().HaveCount(3);
+        bounded[0].Should().BeOfType<TextContent>().Which.Text.Should().Be("AAAA");
+        bounded[2].Should().BeOfType<TextContent>().Which.Text.Should().Be("BBBB[cut]");
+        dropped.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Bound_AlwaysEmbedMarkerOnAJsonString_AppendsTheMarker()
+    {
+        object element = JsonSerializer.SerializeToElement("abc");
+
+        var (result, _) = ToolResultText.Bound(element, 100, "[cut]", alwaysEmbedMarker: true);
+
+        ToolResultText.ExtractText(result).Should().Be("abc[cut]");
+    }
+
+    [Fact]
+    public void Bound_AlwaysEmbedMarkerOnABareToolResultBlock_AppendsTheMarker()
+    {
+        var block = new FunctionResultContent("call-1", new TextContent("abc"));
+
+        var (result, _) = ToolResultText.Bound(block, 100, "[cut]", alwaysEmbedMarker: true);
+
+        ToolResultText.ExtractText(result).Should().EndWith("abc[cut]");
+    }
+
+    [Fact]
+    public void Bound_AlwaysEmbedMarkerOnASerializedContentArray_AppendsOnceAndStaysWithinTheCeiling()
+    {
+        object structured = JsonSerializer.SerializeToElement(new
+        {
+            content = new object[] { new { type = "text", text = "AAAA" }, new { type = "text", text = "BBBB" } }
+        });
+        var ceiling = 8 + Environment.NewLine.Length + "[cut]".Length;
+
+        var (result, dropped) = ToolResultText.Bound(structured, ceiling, "[cut]", isFromMcp: true, alwaysEmbedMarker: true);
+
+        ToolResultText.ExtractText(result, isFromMcp: true).Should().Be("AAAA" + Environment.NewLine + "BBBB[cut]");
+        dropped.Should().BeFalse();
+    }
+
     // ── #552 fifth review round (CI security-review): a LONE tool_result block reaches Transform/
     // ExtractText as a bare FunctionResultContent, not wrapped in an AIContent[] of length 1 — the same
     // single-vs-array convention this file's own top-of-class remarks already document for TextContent,
