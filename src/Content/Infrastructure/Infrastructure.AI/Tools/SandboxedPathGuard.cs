@@ -70,7 +70,10 @@ internal sealed class SandboxedPathGuard
     private readonly SandboxFileProbe _probe;
     private readonly SandboxPathCanonicalizer _canonicalizer;
     private readonly SandboxRootAvailability _availability;
-    private readonly HashSet<string> _allowedBasePaths;
+    // Each allowed base path in canonical form, mapped to the configured path made absolute (links not resolved).
+    // Ordered, because the first configured base path where a relative path exists, or else the first one, wins;
+    // a plain Dictionary does not promise to enumerate in the order entries were added.
+    private readonly OrderedDictionary<string, string> _allowedBasePaths;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SandboxedPathGuard"/> class.
@@ -114,7 +117,7 @@ internal sealed class SandboxedPathGuard
         // "/srv/state" and "/srv/State" are two different directories, and case-insensitive
         // hashing would collapse them into one entry. For the deny set that collapse is
         // fail-OPEN — the second protected directory silently stops being protected.
-        _allowedBasePaths = new HashSet<string>(PathScope.Comparer);
+        _allowedBasePaths = new OrderedDictionary<string, string>(PathScope.Comparer);
         _protectedPaths = new HashSet<string>(PathScope.Comparer);
 
         // Both sets are stored in canonical form (absolute, links resolved, trailing separator
@@ -158,7 +161,9 @@ internal sealed class SandboxedPathGuard
                 root.Setting);
         }
 
-        _allowedBasePaths.Add(root.Location);
+        _allowedBasePaths.TryAdd(
+            root.Location,
+            ConfiguredPath.TryNormalize(root.Setting, out var configured) ? configured : root.Setting);
     }
 
     /// <summary>
@@ -199,7 +204,7 @@ internal sealed class SandboxedPathGuard
             throw new ArgumentException("Path contains invalid characters or traversal patterns.");
 
         // Nothing here may touch the file system before the resolver has checked the path's text.
-        var decision = Path.IsPathRooted(path) ? Decide(path) : DecideRelative(path);
+        var decision = Path.IsPathRooted(path) ? Decide(path) : DecideRelative(path).Decision;
         if (!decision.Verdict.IsAllowed)
             throw Refuse(decision);
 
@@ -279,17 +284,46 @@ internal sealed class SandboxedPathGuard
         return new SandboxPathUnavailableException(message, error);
     }
 
-    private Decision DecideRelative(string path)
+    /// <summary>
+    /// The allowed base path, as configured but made absolute (links not resolved), that <see cref="ResolveAndValidate"/> would choose
+    /// for <paramref name="relativePath"/> now.
+    /// </summary>
+    /// <returns>
+    /// The base path, or null when the path is rooted, blank or refused by the text check <see cref="ResolveAndValidate"/>
+    /// makes first, or when no base path is configured. A path refused only after that choice still gets the chosen base
+    /// path.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// The same choice <see cref="ResolveAndValidate"/> makes, after the same text check, so it touches nothing that
+    /// method would not. It may check whether the path exists under each base path, as that method does.
+    /// </para>
+    /// <para>
+    /// A base path that cannot be checked right now does not make it throw: the path counts as refused, as above. It
+    /// does inspect the file system, though, so an error of a kind the guard does not expect can still escape. A caller
+    /// that must not fail has to catch it.
+    /// </para>
+    /// </remarks>
+    public string? FindBaseFolder(string relativePath)
     {
-        Decision? first = null;
-        foreach (var basePath in _allowedBasePaths)
+        if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath)
+            || !SecureInputValidatorHelper.ValidateFilePath(relativePath) || _allowedBasePaths.Count == 0)
+            return null;
+
+        return _allowedBasePaths[DecideRelative(relativePath).BasePath];
+    }
+
+    private (Decision Decision, string BasePath) DecideRelative(string path)
+    {
+        (Decision Decision, string BasePath)? first = null;
+        foreach (var basePath in _allowedBasePaths.Keys)
         {
             var decision = Decide(Path.Join(PathSyntax.RestoreRoot(basePath), path));
             if (decision.Verdict.IsAllowed && Exists(PathSyntax.RestoreRoot(decision.Verdict.CanonicalPath)))
-                return decision;
+                return (decision, basePath);
 
             // Nothing matched yet, so a new file would go under the first configured root.
-            first ??= decision;
+            first ??= (decision, basePath);
         }
 
         return first ?? throw new UnauthorizedAccessException("No allowed base paths configured.");
@@ -426,7 +460,7 @@ internal sealed class SandboxedPathGuard
         _protectedPaths.Any(denied => PathScope.IsSameOrUnderNormalized(canonical, denied));
 
     private bool IsInsideBase(string canonical) =>
-        _allowedBasePaths.Any(basePath => PathScope.IsSameOrUnderNormalized(canonical, basePath));
+        _allowedBasePaths.Keys.Any(basePath => PathScope.IsSameOrUnderNormalized(canonical, basePath));
 
     /// <summary>
     /// Whether a refused path belongs to the sandbox but cannot be checked right now. Callers use this
