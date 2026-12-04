@@ -3,6 +3,7 @@ using Application.AI.Common.Interfaces.Tools;
 using Application.AI.Common.Services.Tools;
 using Domain.AI.Permissions;
 using Domain.Common.Config;
+using Domain.Common.Config.AI.Permissions;
 using FluentAssertions;
 using Application.AI.Common.Interfaces.Governance;
 using Application.Core.Permissions;
@@ -70,6 +71,38 @@ public sealed class ShippedHostPermissionRulesTests
         read.Behavior.Should().Be(PermissionBehaviorType.Ask);
         write.Behavior.Should().Be(PermissionBehaviorType.Ask);
     }
+
+    [Theory]
+    [MemberData(nameof(Hosts))]
+    public async Task CommittedAppSettings_WithTheGuidesReadOnlyRules_AllowReadsAndRefuseEverythingElse(string host)
+    {
+        // The guide's sample applied to a real host's settings, not only to the governance fixture's own tiers:
+        // the host's tier defaults must not turn the granted read into a prompt or let a write through.
+        var config = Load(host);
+        config.AI.Permissions.Rules = Rules(ReadOnlyFileRules.For(ReadOnlyFileRules.ReviewBot));
+        var resolver = Resolver(Mock.Of<IOptionsMonitor<AppConfig>>(m => m.CurrentValue == config));
+
+        var verdicts = new Dictionary<string, PermissionBehaviorType>();
+        foreach (var operation in new[] { "read", "list", "search", "exists", "write", "delete" })
+            verdicts[operation] = (await resolver.ResolvePermissionAsync(
+                ReadOnlyFileRules.ReviewBot, "file_system",
+                ToolCallOperation.Of(operation, new Dictionary<string, object?> { ["path"] = "src" }))).Behavior;
+
+        verdicts.Should().Equal(new Dictionary<string, PermissionBehaviorType>
+        {
+            ["read"] = PermissionBehaviorType.Allow,
+            ["list"] = PermissionBehaviorType.Allow,
+            ["search"] = PermissionBehaviorType.Allow,
+            ["exists"] = PermissionBehaviorType.Allow,
+            ["write"] = PermissionBehaviorType.Deny,
+            ["delete"] = PermissionBehaviorType.Deny,
+        });
+    }
+
+    private static List<PermissionRuleConfig> Rules(string json) =>
+        new ConfigurationBuilder()
+            .AddJsonStream(new MemoryStream(System.Text.Encoding.UTF8.GetBytes($$"""{ "Rules": {{json}} }""")))
+            .Build().GetSection("Rules").Get<List<PermissionRuleConfig>>()!;
 
     private static AppConfig Load(string host)
     {

@@ -27,6 +27,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
+using Tests.Common;
 
 namespace Application.AI.Common.Tests.Governance;
 
@@ -39,20 +40,7 @@ namespace Application.AI.Common.Tests.Governance;
 internal sealed class OperationRulesFixture
 {
     /// <summary>The agent the read-only rules name.</summary>
-    public const string ReviewBot = "code-review-bot";
-
-    /// <summary>
-    /// The exact rule configuration the onboarding guide and the PR body tell a consumer to write, with the
-    /// agent name as a placeholder.
-    /// </summary>
-    private const string ReadOnlyRulesTemplate = """
-        [
-          { "Agents": [ "{agent}" ], "Tool": "file_system",
-            "Operations": [ "read", "list", "search", "exists" ], "Behavior": "Allow" },
-          { "Agents": [ "{agent}" ], "Tool": "file_system",
-            "Operations": [ "write" ], "Behavior": "Deny" }
-        ]
-        """;
+    public const string ReviewBot = ReadOnlyFileRules.ReviewBot;
 
     private readonly AppConfig _appConfig;
     private readonly ThreePhasePermissionResolver _resolver;
@@ -172,7 +160,7 @@ internal sealed class OperationRulesFixture
 
     private static AppConfig BindAppConfig(string tier, string ruleAgent)
     {
-        var rules = ReadOnlyRulesTemplate.Replace("{agent}", ruleAgent, StringComparison.Ordinal);
+        var rules = ReadOnlyFileRules.For(ruleAgent);
         var json = $$"""
             { "AppConfig": { "AI": { "Permissions": {
                 "DefaultAutonomyLevel": "{{tier}}",

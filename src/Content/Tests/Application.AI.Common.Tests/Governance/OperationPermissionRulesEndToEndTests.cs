@@ -61,6 +61,19 @@ public sealed class OperationPermissionRulesEndToEndTests
     }
 
     [Fact]
+    public async Task OperationTheRulesDoNotName_ByTheReadOnlyAgent_IsRefusedEvenUnderAnAllowTier()
+    {
+        // The rules refuse the whole tool and allow only the reads, so an operation the tool may gain later
+        // (here "delete") is refused, not left to a tier that allows everything.
+        var fixture = Build("Autonomous");
+
+        await fixture.InvokeAsAgentAsync(ReviewBot, "delete", new { path = "src/app.cs" });
+
+        fixture.LastDecision.Outcome.Should().Be(ToolDecisionOutcome.Denied);
+        fixture.FileSystem.Invocations.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task Read_ByAnAgentTheRulesDoNotName_FallsToTheTierDefault()
     {
         // The rules are scoped to one agent: another agent under the Ask tier is not granted reads.
