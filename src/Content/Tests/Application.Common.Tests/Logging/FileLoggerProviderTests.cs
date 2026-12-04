@@ -265,6 +265,44 @@ public sealed class FileLoggerProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task StartNewRun_WhileAnotherThreadLogsContinuously_DoesNotWaitOutTheDrainJoin()
+    {
+        // The drain thread takes an entry off the queue and then takes the provider's lock to write it. Joining that
+        // thread while holding the lock deadlocks the two until the join's 2-second timeout, so every run restart under
+        // steady logging used to stall for the full timeout.
+        _provider.StartNewRun("restart-0");
+        var logger = _provider.CreateLogger("Steady");
+        using var stop = new CancellationTokenSource();
+        var logging = Task.Run(() =>
+        {
+            var i = 0;
+            while (!stop.IsCancellationRequested)
+                logger.LogInformation("Entry {Index}", i++);
+        });
+
+        var durations = new List<TimeSpan>();
+        try
+        {
+            await Task.Delay(100);
+            for (var run = 1; run <= 5; run++)
+            {
+                var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                _provider.StartNewRun($"restart-{run}");
+                durations.Add(stopwatch.Elapsed);
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            await logging;
+        }
+
+        durations.Should().OnlyContain(d => d < TimeSpan.FromSeconds(1),
+            "a restart must not wait for a drain thread that is blocked on the lock the restart holds; took {0}",
+            string.Join(", ", durations.Select(d => $"{d.TotalMilliseconds:F0} ms")));
+    }
+
+    [Fact]
     public void Log_WithException_IncludesExceptionInOutput()
     {
         _provider.StartNewRun("run-exception-test");
