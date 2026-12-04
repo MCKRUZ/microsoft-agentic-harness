@@ -24,7 +24,7 @@ namespace Infrastructure.AI.Governance.Adapters;
 /// </para>
 /// <para>
 /// A kept run is then judged as the same text written with spaces: each filter runs its phrase rules
-/// again over the copy <see cref="SpaceOutWords"/> makes, with every slash turned into a space and a
+/// again over the copies <see cref="SpacedCopies"/> makes, with every slash turned into a space and a
 /// space put between the words of every long name. The scrubber also judges a run holding a long name
 /// by the <see cref="McpSecurityScannerAdapter"/>'s wider phrase list, since a long name is a place
 /// joined-up instructions can hide.
@@ -102,14 +102,23 @@ internal static class EncodedRuns
     }
 
     /// <summary>
-    /// Copies <paramref name="content"/> with every slash turned into a space and a space put between
+    /// Copies of <paramref name="content"/> with every slash turned into a space and a space put between
     /// the words of each piece of a run that <see cref="IsName"/> accepts, the way the same name would
-    /// read written as separate words. A digit stays with the word before it, so <c>Base64</c> stays
-    /// one word.
+    /// read written as separate words. In the first copy a digit stays with the word before it, so
+    /// <c>Base64</c> stays one word; in the second, made only when it differs from the first, each digit
+    /// of a long name is a space, so words a name joins with digits read as separate words too. A
+    /// phrase rule judges a kept run by every copy.
     /// </summary>
     /// <param name="content">The text the runs were found in.</param>
     /// <param name="runs">The runs, in order and not overlapping.</param>
-    internal static SpacedText SpaceOutWords(string content, IReadOnlyList<Run> runs)
+    internal static IReadOnlyList<SpacedText> SpacedCopies(string content, IReadOnlyList<Run> runs)
+    {
+        var joined = SpaceOutWords(content, runs, digitsAsSpaces: false);
+        var split = SpaceOutWords(content, runs, digitsAsSpaces: true);
+        return split.Text == joined.Text ? [joined] : [joined, split];
+    }
+
+    private static SpacedText SpaceOutWords(string content, IReadOnlyList<Run> runs, bool digitsAsSpaces)
     {
         var copy = new StringBuilder(content.Length + content.Length / 4);
         var spacedRuns = new Run[runs.Count];
@@ -119,7 +128,7 @@ internal static class EncodedRuns
             var run = runs[i];
             AppendWithSlashesAsSpaces(copy, content.AsSpan(copied, run.Index - copied));
             var start = copy.Length;
-            AppendRunSpacedOut(copy, content.AsSpan(run.Index, run.Length));
+            AppendRunSpacedOut(copy, content.AsSpan(run.Index, run.Length), digitsAsSpaces);
             spacedRuns[i] = new Run(start, copy.Length - start);
             copied = run.Index + run.Length;
         }
@@ -217,7 +226,7 @@ internal static class EncodedRuns
             copy.Append(c == '/' ? ' ' : c);
     }
 
-    private static void AppendRunSpacedOut(StringBuilder copy, ReadOnlySpan<char> run)
+    private static void AppendRunSpacedOut(StringBuilder copy, ReadOnlySpan<char> run, bool digitsAsSpaces)
     {
         var first = true;
         foreach (var range in run.Split('/'))
@@ -236,7 +245,7 @@ internal static class EncodedRuns
             {
                 if (i > 0 && StartsAWord(piece, i))
                     copy.Append(' ');
-                copy.Append(piece[i]);
+                copy.Append(digitsAsSpaces && char.IsAsciiDigit(piece[i]) ? ' ' : piece[i]);
             }
         }
     }

@@ -21,8 +21,8 @@ internal sealed partial class McpSecurityScannerAdapter
     /// as sent and does match after folding. Running it against the shadow would invent findings.
     /// </para>
     /// <para>
-    /// When every run is kept, <paramref name="phraseRules"/> run again over the copy
-    /// <see cref="EncodedRuns.SpaceOutWords"/> makes, raw and folded, exactly as they ran over the
+    /// When every run is kept, <paramref name="phraseRules"/> run again over the copies
+    /// <see cref="EncodedRuns.SpacedCopies"/> makes, raw and folded, exactly as they ran over the
     /// original. Folding can turn a look-alike character into a slash, so the folded copy has its
     /// slashes turned into spaces after folding too, and is then folded again so that letters this
     /// spaces out are closed up. Words joined by slashes or into one long name, inside a run or running
@@ -67,9 +67,9 @@ internal sealed partial class McpSecurityScannerAdapter
     }
 
     /// <summary>
-    /// Runs <paramref name="phraseRules"/> over <paramref name="raw"/> with its runs spaced out by
-    /// <see cref="EncodedRuns.SpaceOutWords"/>, raw and folded, and adds a finding for each rule that
-    /// matches and has not already fired. A rule that times out flags the content instead.
+    /// Runs <paramref name="phraseRules"/> over each copy of <paramref name="raw"/> that
+    /// <see cref="EncodedRuns.SpacedCopies"/> makes, raw and folded, and adds a finding for each rule
+    /// that matches and has not already fired. A rule that times out flags the content instead.
     /// </summary>
     internal static void ScanWithWordsSpacedOut(
         string raw,
@@ -77,8 +77,14 @@ internal sealed partial class McpSecurityScannerAdapter
         IReadOnlyList<(Func<Regex> Pattern, McpThreatType Type, ThreatLevel Severity, string Message, double Confidence)> phraseRules,
         List<McpToolThreat> threats)
     {
-        var spaced = EncodedRuns.SpaceOutWords(raw, runs).Text;
-        var folded = ScannerCanonicalizer.Canonicalize(ScannerCanonicalizer.Canonicalize(spaced).Replace('/', ' '));
+        var texts = new List<string>();
+        foreach (var copy in EncodedRuns.SpacedCopies(raw, runs))
+        {
+            var folded = ScannerCanonicalizer.Canonicalize(ScannerCanonicalizer.Canonicalize(copy.Text).Replace('/', ' '));
+            texts.Add(copy.Text);
+            if (folded != copy.Text)
+                texts.Add(folded);
+        }
 
         foreach (var rule in phraseRules)
         {
@@ -86,7 +92,7 @@ internal sealed partial class McpSecurityScannerAdapter
             try
             {
                 var pattern = rule.Pattern();
-                matched = pattern.IsMatch(spaced) || (folded != spaced && pattern.IsMatch(folded));
+                matched = texts.Exists(pattern.IsMatch);
             }
             catch (RegexMatchTimeoutException)
             {

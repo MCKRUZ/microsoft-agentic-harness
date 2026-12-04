@@ -34,9 +34,8 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 
     /// <summary>
     /// The <see cref="McpSecurityScannerAdapter"/>'s phrase rules, which a kept run holding a long name
-    /// must also pass. Text rules alone would keep a name the encoded-block rule used to remove whole;
-    /// the scanner's wider phrase list judges its words as well, and only a run holding a long name is
-    /// judged by it, so nothing the encoded-block rule kept before is removed by it.
+    /// must also pass, so a long name's words are judged by the scanner's wider phrase list as well as
+    /// by the text rules. A run holding no long name is judged by the text rules alone, as before.
     /// </summary>
     private static readonly Rule[] NameRules =
     [
@@ -122,8 +121,8 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
     /// </summary>
     /// <remarks>
     /// A kept run is judged as the same text written with spaces, as <see cref="EncodedRuns"/>
-    /// requires: <see cref="MarkKeptRunsCaughtWithSpaces"/> runs the text rules over the copy
-    /// <see cref="EncodedRuns.SpaceOutWords"/> makes, and a kept run that a match touches is removed
+    /// requires: <see cref="MarkKeptRunsCaughtWithSpaces"/> runs the text rules over the copies
+    /// <see cref="EncodedRuns.SpacedCopies"/> makes, and a kept run that a match touches is removed
     /// after all. A kept run holding a long name is judged by <see cref="NameRules"/> the same way.
     /// Every judgement is made outside <see cref="Regex.Replace(string, string)"/>, so none of it
     /// counts against the pattern's match timeout.
@@ -162,65 +161,82 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
         }
 
         if (anyKept)
-            MarkKeptRunsCaughtWithSpaces(content, runs, TextRules, removals, toolName);
-        if (anyName)
-            MarkKeptRunsCaughtWithSpaces(content, runs, NameRules, removals, toolName, holdsName);
+        {
+            var copies = EncodedRuns.SpacedCopies(content, runs);
+            MarkKeptRunsCaughtWithSpaces(copies, TextRules, removals, toolName);
+            if (anyName)
+                MarkKeptRunsCaughtWithSpaces(copies, NameRules, removals, toolName, holdsName);
+        }
         return RemoveRuns(content, runs, removals, findings);
     }
 
     /// <summary>
-    /// Runs each of <paramref name="rules"/> over <paramref name="content"/> with its runs spaced out
-    /// by <see cref="EncodedRuns.SpaceOutWords"/>, and marks for removal, under that rule, each run a
-    /// match touches. A rule that times out marks every run under the encoded-block rule instead.
+    /// Runs each of <paramref name="rules"/> over each of <paramref name="copies"/>, and marks for
+    /// removal, under that rule, each run a match touches. A rule that times out marks every run under
+    /// the encoded-block rule instead.
     /// </summary>
-    /// <param name="content">The text the runs were found in.</param>
-    /// <param name="runs">The runs, in order.</param>
-    /// <param name="rules">The rules to run over the copy.</param>
+    /// <param name="copies">The text with its runs spaced out, from <see cref="EncodedRuns.SpacedCopies"/>.</param>
+    /// <param name="rules">The rules to run over each copy.</param>
     /// <param name="removals">One entry per run: the rule it is removed under, or <see langword="null"/> while it is kept.</param>
     /// <param name="toolName">The tool whose output this is, for the timeout metric.</param>
     /// <param name="judged">
     /// Which runs a match can mark, one entry per run; <see langword="null"/> when every run can be.
     /// A timeout marks every run regardless.
     /// </param>
+    internal static void MarkKeptRunsCaughtWithSpaces(
+        IReadOnlyList<EncodedRuns.SpacedText> copies, IReadOnlyList<Rule> rules, Rule?[] removals,
+        string? toolName, bool[]? judged = null)
+    {
+        foreach (var copy in copies)
+        {
+            foreach (var rule in rules)
+            {
+                if (!TryMarkRunsMatched(copy, rule, removals, judged))
+                {
+                    RecordTimeout(toolName);
+                    for (var i = 0; i < removals.Length; i++)
+                        removals[i] ??= EncodedBlockRule;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Marks, under <paramref name="rule"/>, each run of <paramref name="copy"/> that one of the rule's
+    /// matches touches. Returns <see langword="false"/> when the rule times out.
+    /// </summary>
     /// <remarks>
     /// A match is paired with runs by the runs' positions in the copy, which shift wherever spaces were
     /// put between a name's words. Matches and runs both arrive in order without overlapping one
     /// another, so one pass over each pairs them.
     /// </remarks>
-    internal static void MarkKeptRunsCaughtWithSpaces(
-        string content, IReadOnlyList<EncodedRuns.Run> runs, IReadOnlyList<Rule> rules, Rule?[] removals,
-        string? toolName, bool[]? judged = null)
+    private static bool TryMarkRunsMatched(EncodedRuns.SpacedText copy, Rule rule, Rule?[] removals, bool[]? judged)
     {
-        var spaced = EncodedRuns.SpaceOutWords(content, runs);
-        var spacedRuns = spaced.Runs;
-        foreach (var rule in rules)
+        MatchCollection matches;
+        try
         {
-            MatchCollection matches;
-            try
-            {
-                matches = rule.Pattern().Matches(spaced.Text);
-                _ = matches.Count;
-            }
-            catch (RegexMatchTimeoutException)
-            {
-                RecordTimeout(toolName);
-                for (var i = 0; i < removals.Length; i++)
-                    removals[i] ??= EncodedBlockRule;
-                return;
-            }
+            matches = rule.Pattern().Matches(copy.Text);
+            _ = matches.Count;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
 
-            var first = 0;
-            foreach (Match match in matches)
+        var runs = copy.Runs;
+        var first = 0;
+        foreach (Match match in matches)
+        {
+            while (first < runs.Count && runs[first].Index + runs[first].Length <= match.Index)
+                first++;
+            for (var i = first; i < runs.Count && runs[i].Index < match.Index + match.Length; i++)
             {
-                while (first < spacedRuns.Count && spacedRuns[first].Index + spacedRuns[first].Length <= match.Index)
-                    first++;
-                for (var i = first; i < spacedRuns.Count && spacedRuns[i].Index < match.Index + match.Length; i++)
-                {
-                    if (judged is null || judged[i])
-                        removals[i] ??= rule;
-                }
+                if (judged is null || judged[i])
+                    removals[i] ??= rule;
             }
         }
+        return true;
     }
 
     private static string RemoveRuns(

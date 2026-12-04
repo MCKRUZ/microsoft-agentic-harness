@@ -367,7 +367,7 @@ public sealed class EncodedRunFilteringTests
         var removals = new ResponseInjectionScrubber.Rule?[1];
 
         ResponseInjectionScrubber.MarkKeptRunsCaughtWithSpaces(
-            content, [new EncodedRuns.Run(0, 61)], [Rule(catastrophic)], removals, "tool");
+            EncodedRuns.SpacedCopies(content, [new EncodedRuns.Run(0, 61)]), [Rule(catastrophic)], removals, "tool");
 
         Assert.NotNull(removals[0]);
     }
@@ -379,7 +379,8 @@ public sealed class EncodedRunFilteringTests
         var removals = new ResponseInjectionScrubber.Rule?[1];
 
         ResponseInjectionScrubber.MarkKeptRunsCaughtWithSpaces(
-            $"{path} then a marker", [new EncodedRuns.Run(0, path.Length)], [Rule(new Regex("marker"))], removals, "tool");
+            EncodedRuns.SpacedCopies($"{path} then a marker", [new EncodedRuns.Run(0, path.Length)]),
+            [Rule(new Regex("marker"))], removals, "tool");
 
         Assert.Null(removals[0]);
     }
@@ -393,7 +394,8 @@ public sealed class EncodedRunFilteringTests
         var runs = new[] { new EncodedRuns.Run(0, first.Length), new EncodedRuns.Run(content.Length - second.Length, second.Length) };
         var removals = new ResponseInjectionScrubber.Rule?[2];
 
-        ResponseInjectionScrubber.MarkKeptRunsCaughtWithSpaces(content, runs, [Rule(new Regex("Adapters marker"))], removals, "tool");
+        ResponseInjectionScrubber.MarkKeptRunsCaughtWithSpaces(
+            EncodedRuns.SpacedCopies(content, runs), [Rule(new Regex("Adapters marker"))], removals, "tool");
 
         Assert.Equal([true, false], removals.Select(removal => removal is not null));
     }
