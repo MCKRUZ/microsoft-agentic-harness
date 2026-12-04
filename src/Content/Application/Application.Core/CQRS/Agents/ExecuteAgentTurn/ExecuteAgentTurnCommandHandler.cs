@@ -325,6 +325,8 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 			RecordTurnCompletionMetrics(
 				request.AgentName, request.TurnNumber, turnSw.Elapsed, usage.InputTokens, usage.OutputTokens, usage.CostUsd);
 
+			var governance = _admissionPipeline.GetTrace();
+
 			return new AgentTurnResult
 			{
 				Success = true,
@@ -332,8 +334,9 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 				UpdatedHistory = updatedHistory,
 				ToolsInvoked = toolsInvoked,
 				ToolCalls = toolCalls,
-				Governance = _admissionPipeline.GetTrace(),
-				SkillIds = skillIds
+				Governance = governance,
+				SkillIds = skillIds,
+				SkillActivity = TurnSkillActivityBuilder.BuildCompleted(toolExchanges, governance)
 			}.WithUsage(usage);
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -755,15 +758,18 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 	}
 
 	/// <summary>
-	/// Walks the exception chain for a setup problem the operator can fix and whose message is written to be shown:
-	/// an <see cref="AiProviderNotConfiguredException"/>, or a <see cref="SkillNotFoundException"/> for a skill the
-	/// agent needs that is not in this host's skill paths. The chain is walked so either is classified even when the
-	/// agent pipeline wraps it. Anything else stays a generic internal error.
+	/// Finds a setup problem the operator can fix and whose message is written to be shown, even when the agent
+	/// pipeline wraps it. An <see cref="AiProviderNotConfiguredException"/> anywhere among the causes comes first.
+	/// Otherwise, it is a <see cref="SkillNotFoundException"/> in the chain of inner exceptions, for a skill the agent
+	/// needs that is not in this host's skill paths. Anything else stays a generic internal error.
 	/// </summary>
 	private static Exception? FindConfigurationError(Exception? ex)
 	{
+		if (AiProviderNotConfiguredException.FindIn(ex) is { } settingsError)
+			return settingsError;
+
 		for (; ex is not null; ex = ex.InnerException)
-			if (ex is AiProviderNotConfiguredException or SkillNotFoundException)
+			if (ex is SkillNotFoundException)
 				return ex;
 		return null;
 	}

@@ -328,8 +328,8 @@ public sealed class FileSystemToolResultStoreTests : IDisposable
     {
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
         sanitizer
-            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns((string content, string? _) => content.Contains(find, StringComparison.Ordinal)
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns((string content, string? _, SanitizationBudget? _) => content.Contains(find, StringComparison.Ordinal)
                 ? SanitizationResult.WithFindings(content.Replace(find, replacement), content, [])
                 : SanitizationResult.Clean(content));
         return sanitizer;
@@ -346,8 +346,8 @@ public sealed class FileSystemToolResultStoreTests : IDisposable
         // empty string instead of the placeholder.
         var corruptedSanitizer = new Mock<ICompositeResponseSanitizer>();
         corruptedSanitizer
-            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns((string content, string? _) => SanitizationResult.WithFindings(string.Empty, content, []));
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns((string content, string? _, SanitizationBudget? _) => SanitizationResult.WithFindings(string.Empty, content, []));
 
         var monitor = new Mock<IOptionsMonitor<AppConfig>>();
         monitor.Setup(m => m.CurrentValue).Returns(_appConfig);

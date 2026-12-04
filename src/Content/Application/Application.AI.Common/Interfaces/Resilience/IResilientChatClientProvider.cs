@@ -43,9 +43,14 @@ public interface IResilientChatClientProvider
 
 	/// <summary>
 	/// Returns a resilient chat client wrapping the full provider fallback chain.
-	/// The result is cached -- the provider chain does not change at runtime.
+	/// A successful result is cached, so the list of providers then stays the same until a restart.
+	/// A failed one is not cached, so the next call tries again. Callers at the same time share one attempt.
 	/// </summary>
-	/// <param name="ct">Cancellation token.</param>
+	/// <remarks>
+	/// A provider that cannot be set up does not fail the chain. Its setup is tried again when the chain calls it.
+	/// An unexpected setup error, such as a code error, does fail the chain, so that another provider cannot hide it.
+	/// </remarks>
+	/// <param name="ct">Stops this caller's wait. It does not stop the shared attempt.</param>
 	/// <returns>
 	/// An <see cref="IChatClient"/> that transparently handles provider failover
 	/// and per-provider resilience policies.

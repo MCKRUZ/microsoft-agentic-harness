@@ -3,7 +3,7 @@
 # Version: 0.123.0
 #
 # Architecture Flow:
-#   Application (SDK) → Collector (OTLP/gRPC :4317) → Backends (Azure Monitor, Jaeger, Prometheus)
+#   Application (SDK) → Collector (OTLP/gRPC :4317) → Backends (Azure Monitor, Tempo, Prometheus)
 #
 # Note: The harness implements tail-based sampling, PII filtering, and rate limiting
 # in-process via Infrastructure.Observability processors. This Collector config provides

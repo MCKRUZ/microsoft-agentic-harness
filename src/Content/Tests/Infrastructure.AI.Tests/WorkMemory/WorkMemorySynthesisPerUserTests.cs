@@ -182,7 +182,7 @@ public sealed class WorkMemorySynthesisPerUserTests
             new NoOpMemoryIntentClassifier(),
             options,
             NullLogger<ProvenanceMemoryWriteGate>.Instance,
-            scanner: Mock.Of<IPromptInjectionScanner>(s => s.Scan(It.IsAny<string>()) == InjectionScanResult.Clean()),
+            scanner: Mock.Of<IPromptInjectionScanner>(s => s.InspectsInput && s.Scan(It.IsAny<string>()) == InjectionScanResult.Clean()),
             audit: null);
         var handler = new RememberCommandHandler(store, Mock.Of<ILearningNotificationChannel>(), gate, options,
             TimeProvider.System, NullLogger<RememberCommandHandler>.Instance);

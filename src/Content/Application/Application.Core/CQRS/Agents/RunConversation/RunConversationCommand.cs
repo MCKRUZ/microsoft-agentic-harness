@@ -46,6 +46,13 @@ public record RunConversationCommand : IRequest<ConversationResult>, IHasTimeout
 	public int MaxTurns { get; init; } = 10;
 
 	/// <summary>
+	/// Whether these messages come from a real user or API caller; copied onto every turn as
+	/// <see cref="ExecuteAgentTurn.ExecuteAgentTurnCommand.IsUserTurn"/>. Default <see langword="false"/>, so
+	/// evaluation, skill-training and test runs are never recorded as skill evidence.
+	/// </summary>
+	public bool IsUserTurn { get; init; }
+
+	/// <summary>
 	/// Optional callback for streaming turn-by-turn progress.
 	/// </summary>
 	public Func<TurnProgress, Task>? OnProgress { get; init; }

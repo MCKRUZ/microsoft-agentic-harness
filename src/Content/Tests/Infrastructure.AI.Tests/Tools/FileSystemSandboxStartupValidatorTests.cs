@@ -68,6 +68,37 @@ public sealed class FileSystemSandboxStartupValidatorTests : IDisposable
         return path;
     }
 
+    [SkippableFact]
+    public async Task StartAsync_ProtectedPathThatCannotBeResolved_RefusesToStart()
+    {
+        var workspace = CreateDirectory("workspace");
+        var loop = Path.Combine(_root, "loop");
+        var sut = NewSut([workspace], [loop]);
+        await sut.StartAsync(CancellationToken.None); // The control: the same path is fine when missing.
+        SandboxLinkFactory.CreateDirectoryLink(loop, loop);
+
+        var act = () => sut.StartAsync(CancellationToken.None);
+
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*real location cannot be found*");
+    }
+
+    [SkippableTheory]
+    [InlineData(@"\\?\", "")]
+    [InlineData("", @"\\?\")]
+    public async Task StartAsync_OverlapSpelledWithTheExtendedPrefix_IsFoundAsTheGuardWouldFindIt(
+        string allowedPrefix, string protectedPrefix)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Only Windows has the extended prefix.");
+        var state = CreateDirectory("state");
+        var guard = new SandboxedPathGuard(NullLogger.Instance, [allowedPrefix + _root], [protectedPrefix + state]);
+        guard.IsPathAllowed(_root).Should().BeTrue("the control must show that the guard accepts this root");
+        guard.IsPathAllowed(state).Should().BeFalse("and that it sees the protected directory inside it");
+
+        var act = () => NewSut([allowedPrefix + _root], [protectedPrefix + state]).StartAsync(CancellationToken.None);
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
     [Fact]
     public async Task StartAsync_ProtectedDirectoryInsideAllowedBasePath_Throws()
     {

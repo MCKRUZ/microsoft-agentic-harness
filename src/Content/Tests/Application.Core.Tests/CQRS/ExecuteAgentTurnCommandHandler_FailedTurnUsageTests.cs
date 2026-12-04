@@ -121,6 +121,21 @@ public sealed class ExecuteAgentTurnCommandHandler_FailedTurnUsageTests
         result.CacheWrite.Should().Be(5);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Handle_AWrappedSettingsError_ReportsOnlyItsOwnMessage(bool combined)
+    {
+        // A wrapper's message may contain a secret, and a combined error can hold the settings error in any branch.
+        var error = new AiProviderNotConfiguredException("Set the key.");
+        ArrangeAgentThatSpendsThenFails(new InvalidOperationException(
+            "s3cret", combined ? new AggregateException(new TimeoutException(), error) : error));
+
+        var result = await CreateHandler(CreateCapture()).Handle(Command(), CancellationToken.None);
+
+        (result.ErrorKind, result.Error).Should().Be((AgentTurnErrorKind.Configuration, "Set the key."));
+    }
+
     [Fact]
     public async Task Handle_TheAgentsSkillIsNotInThisHost_ReportsAConfigurationErrorThatNamesIt()
     {
@@ -300,5 +315,41 @@ public sealed class ExecuteAgentTurnCommandHandler_FailedTurnUsageTests
         await CreateHandler(capture).Handle(Command(), CancellationToken.None);
 
         capture.TakeSnapshot().InputTokens.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(AgentTurnErrorKind.Internal, Domain.AI.SkillEvidence.SkillEvidenceOutcome.InternalError)]
+    [InlineData(AgentTurnErrorKind.Configuration, Domain.AI.SkillEvidence.SkillEvidenceOutcome.ConfigurationError)]
+    [InlineData(AgentTurnErrorKind.Cancelled, Domain.AI.SkillEvidence.SkillEvidenceOutcome.Cancelled)]
+    public async Task Handle_FailedTurn_CarriesTheEndingForSkillEvidence(
+        AgentTurnErrorKind kind, Domain.AI.SkillEvidence.SkillEvidenceOutcome expected)
+    {
+        ArrangeAgentThatSpendsThenFails(kind switch
+        {
+            AgentTurnErrorKind.Configuration => new AiProviderNotConfiguredException("no endpoint"),
+            AgentTurnErrorKind.Cancelled => new OperationCanceledException(),
+            _ => new InvalidOperationException("boom"),
+        });
+        using var cts = new CancellationTokenSource();
+        if (kind == AgentTurnErrorKind.Cancelled)
+            await cts.CancelAsync();
+
+        var result = await CreateHandler(CreateCapture()).Handle(Command(), cts.Token);
+
+        result.SkillActivity.Outcome.Should().Be(expected);
+    }
+
+    [Fact]
+    public void AgentTurnErrorKind_Members_AreTheOnesSkillEvidenceMaps()
+    {
+        // ExecuteAgentTurnCommandHandler.ToSkillEvidenceOutcome throws on a member it does not map. A new
+        // member fails here first: map it there, then add it to this list.
+        Enum.GetValues<AgentTurnErrorKind>().Should().BeEquivalentTo(new[]
+        {
+            AgentTurnErrorKind.None,
+            AgentTurnErrorKind.Configuration,
+            AgentTurnErrorKind.Internal,
+            AgentTurnErrorKind.Cancelled,
+        });
     }
 }

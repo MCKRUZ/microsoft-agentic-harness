@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using Application.AI.Common.Interfaces.Resilience;
 using Application.AI.Common.OpenTelemetry.Metrics;
 using Domain.AI.Resilience;
@@ -7,6 +9,7 @@ using Domain.AI.Telemetry.Conventions;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Polly;
+using Polly.CircuitBreaker;
 
 namespace Infrastructure.AI.Resilience;
 
@@ -22,6 +25,11 @@ namespace Infrastructure.AI.Resilience;
 /// Each provider's pipeline handles per-provider retry, circuit breaking, and timeout.
 /// When a provider's pipeline throws (meaning all retries are exhausted or circuit is open),
 /// the loop advances to the next provider.
+/// </para>
+/// <para>
+/// <b>Only a provider's own circuit breaker can block a call to it.</b> The health monitor must not. It stores health
+/// by name, so providers with the same name share it, and so do normal and streaming calls. A breaker also leaves the
+/// open state only when a call reaches it after its break, so a skipped provider would never recover.
 /// </para>
 /// <para>
 /// Thread-safe for concurrent calls — all mutable state is per-call (stack-local).
@@ -47,6 +55,14 @@ namespace Infrastructure.AI.Resilience;
 /// waiting for a response, so advancing the chain would only spend wall-clock, and wrapping the
 /// exception would misreport a withdrawal as a provider or chain failure.
 /// </para>
+/// <para>
+/// <b>An unexpected error while setting up a provider stops the loop too.</b> The original exception is rethrown
+/// unchanged, because another provider's answer would hide what is probably a code error.
+/// </para>
+/// <para>
+/// When every provider fails, <see cref="ProviderExhaustedException"/> carries the most useful failure as its cause:
+/// a settings error first, then any other failure, and an open breaker's error only when there is nothing else.
+/// </para>
 /// </remarks>
 public sealed class ResilientChatClient : IChatClient
 {
@@ -64,7 +80,8 @@ public sealed class ResilientChatClient : IChatClient
     /// Creates a resilient chat client wrapping an ordered provider fallback chain.
     /// </summary>
     /// <param name="providers">Ordered provider entries. First is primary, rest are fallbacks.</param>
-    /// <param name="healthMonitor">Provides circuit breaker health state for skip-on-open logic.</param>
+    /// <param name="healthMonitor">Supplies the circuit states reported in the response metadata. It never decides
+    /// which providers are called.</param>
     /// <param name="errorClassifier">Decides whether a provider failure is worth falling back on.</param>
     /// <param name="logger">Optional logger.</param>
     /// <exception cref="ArgumentException">Thrown when <paramref name="providers"/> is empty.</exception>
@@ -93,29 +110,24 @@ public sealed class ResilientChatClient : IChatClient
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var failedProviders = new List<string>();
-        Exception? lastException = null;
+        var failures = new ChainFailures();
 
         foreach (var provider in _providers)
         {
-            if (SkipIfCircuitOpen(provider, failedProviders, isStreaming: false))
-                continue;
-
             try
             {
                 var response = await provider.Pipeline.ExecuteAsync(
                     async ct => await provider.Client.GetResponseAsync(messages, options, ct),
                     cancellationToken);
 
-                AttachMetadata(response, provider.Name, failedProviders);
-
-                if (failedProviders.Count > 0)
-                {
-                    ResilienceMetrics.FallbackActivations.Add(1,
-                        new KeyValuePair<string, object?>(ResilienceConventions.ProviderName, provider.Name));
-                }
+                AttachMetadata(response, provider.Name, failures.Providers);
+                RecordAnswer(provider.Name, failures);
 
                 return response;
+            }
+            catch (UnexpectedProviderSetupException ex)
+            {
+                RethrowOriginal(ex, provider.Name);
             }
             catch (Exception ex)
             {
@@ -124,19 +136,15 @@ public sealed class ResilientChatClient : IChatClient
                 if (classification.IsCallerCancellation)
                     throw;
 
-                if (TryBuildChainFatal(ex, classification, provider.Name, failedProviders) is { } fatal)
+                if (TryBuildChainFatal(ex, classification, provider.Name, failures.Providers) is { } fatal)
                     throw fatal;
 
-                lastException = ex;
-                _logger?.LogWarning(ex, "Provider {Provider} failed, attempting next", provider.Name);
-                failedProviders.Add(provider.Name);
+                _logger?.Log(LevelFor(ex), ex, "Provider {Provider} failed, attempting next", provider.Name);
+                failures.Add(provider.Name, ex);
             }
         }
 
-        ResilienceMetrics.DegradationEvents.Add(1);
-        throw lastException is not null
-            ? new ProviderExhaustedException(failedProviders, DefaultRetryAfter, lastException)
-            : new ProviderExhaustedException(failedProviders, DefaultRetryAfter);
+        throw CreateExhausted(failures);
     }
 
     /// <inheritdoc/>
@@ -147,156 +155,161 @@ public sealed class ResilientChatClient : IChatClient
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var failedProviders = new List<string>();
-        Exception? lastException = null;
+        var failures = new ChainFailures();
 
         foreach (var provider in _providers)
         {
-            if (SkipIfCircuitOpen(provider, failedProviders, isStreaming: true))
+            if (await StartStreamAsync(provider, messages, options, failures, cancellationToken) is not { } stream)
                 continue;
 
-            var succeeded = false;
+            // Null means the stream failed part way. False is a success, even for a stream with no updates.
+            bool? hasUpdate = stream.HasFirst;
 
-            // Drive the FIRST network interaction (the real request) inside the resilience
-            // pipeline. IChatClient.GetStreamingResponseAsync only builds a lazy iterator and
-            // performs no I/O, so wrapping the bare call leaves retry/circuit-breaker/timeout
-            // observing only instant successes. Priming the enumerator here surfaces
-            // connection/auth/timeout failures to the pipeline and the health monitor.
-            IAsyncEnumerator<ChatResponseUpdate>? enumerator = null;
-            var hasFirst = false;
-            try
+            await using (stream.Updates)
             {
-                await provider.StreamPipeline.ExecuteAsync(async _ =>
+                while (hasUpdate is true)
                 {
-                    // A retry re-invokes this delegate; dispose any enumerator from the prior attempt.
-                    if (enumerator is not null)
-                    {
-                        await enumerator.DisposeAsync();
-                        enumerator = null;
-                        hasFirst = false;
-                    }
-
-                    // Create the stream with the long-lived outer token, NOT Polly's per-attempt
-                    // token: that token's CancellationTokenSource is recycled once ExecuteAsync
-                    // returns, but the stream is enumerated afterwards in the yield loop below.
-                    enumerator = provider.Client
-                        .GetStreamingResponseAsync(messages, options, cancellationToken)
-                        .GetAsyncEnumerator(cancellationToken);
-                    hasFirst = await enumerator.MoveNextAsync();
-                }, cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                // Build the decision before disposing, but act after — an abandoned enumerator
-                // from the failed attempt must still be released regardless of which way this
-                // goes. TryBuildChainFatal is safe to call unconditionally here: it already
-                // returns null for any classification that isn't StopsChain, CallerCancelled
-                // included, the same as the other two catch blocks in this class rely on.
-                var classification = _errorClassifier.Classify(ex, cancellationToken);
-                var fatal = TryBuildChainFatal(ex, classification, provider.Name, failedProviders);
-
-                if (enumerator is not null)
-                {
-                    await enumerator.DisposeAsync();
-                }
-
-                if (classification.IsCallerCancellation)
-                    throw;
-
-                if (fatal is not null)
-                    throw fatal;
-
-                lastException = ex;
-                _logger?.LogWarning(ex, "Stream initiation failed for provider {Provider}", provider.Name);
-                failedProviders.Add(provider.Name);
-                continue;
-            }
-
-            try
-            {
-                if (hasFirst)
-                {
-                    yield return enumerator!.Current;
-
-                    while (true)
-                    {
-                        bool hasNext;
-                        try
-                        {
-                            hasNext = await enumerator!.MoveNextAsync();
-                        }
-                        catch (Exception ex)
-                        {
-                            // The enclosing finally releases the enumerator on the way out.
-                            var classification = _errorClassifier.Classify(ex, cancellationToken);
-
-                            if (classification.IsCallerCancellation)
-                                throw;
-
-                            if (TryBuildChainFatal(ex, classification, provider.Name, failedProviders) is { } fatal)
-                                throw fatal;
-
-                            lastException = ex;
-                            _logger?.LogWarning(ex, "Mid-stream failure for provider {Provider}", provider.Name);
-                            failedProviders.Add(provider.Name);
-                            break;
-                        }
-
-                        if (!hasNext)
-                        {
-                            succeeded = true;
-                            break;
-                        }
-
-                        yield return enumerator!.Current;
-                    }
-                }
-                else
-                {
-                    // Pipeline-confirmed initiation with an empty stream is a success.
-                    succeeded = true;
-                }
-            }
-            finally
-            {
-                if (enumerator is not null)
-                {
-                    await enumerator.DisposeAsync();
+                    yield return stream.Updates.Current;
+                    hasUpdate = await MoveNextAsync(stream.Updates, provider.Name, failures, cancellationToken);
                 }
             }
 
-            if (succeeded)
+            if (hasUpdate is false)
             {
-                if (failedProviders.Count > 0)
-                {
-                    ResilienceMetrics.FallbackActivations.Add(1,
-                        new KeyValuePair<string, object?>(ResilienceConventions.ProviderName, provider.Name));
-                }
+                RecordAnswer(provider.Name, failures);
                 yield break;
             }
         }
 
-        ResilienceMetrics.DegradationEvents.Add(1);
-        throw lastException is not null
-            ? new ProviderExhaustedException(failedProviders, DefaultRetryAfter, lastException)
-            : new ProviderExhaustedException(failedProviders, DefaultRetryAfter);
+        throw CreateExhausted(failures);
     }
 
     /// <summary>
-    /// Whether <paramref name="provider"/>'s circuit is open, recording the skip if so.
+    /// Starts one provider's stream and reads its first update. Returns null, with the failure recorded, when the
+    /// chain should try the next provider.
     /// </summary>
-    /// <remarks>Shared by <see cref="GetResponseAsync"/> and <see cref="GetStreamingResponseAsync"/>, which
-    /// otherwise duplicated this check with only their log wording differing.</remarks>
-    private bool SkipIfCircuitOpen(ProviderEntry provider, List<string> failedProviders, bool isStreaming)
+    /// <remarks>
+    /// Drives the FIRST network interaction (the real request) inside the resilience pipeline.
+    /// <see cref="IChatClient.GetStreamingResponseAsync"/> only builds a lazy iterator and performs no I/O, so
+    /// wrapping the bare call would leave retry, circuit breaker and timeout observing only instant successes.
+    /// </remarks>
+    private async Task<(IAsyncEnumerator<ChatResponseUpdate> Updates, bool HasFirst)?> StartStreamAsync(
+        ProviderEntry provider, IEnumerable<ChatMessage> messages, ChatOptions? options,
+        ChainFailures failures, CancellationToken cancellationToken)
     {
-        if (_healthMonitor.GetProviderHealth(provider.Name) != ProviderHealthState.Unavailable)
-            return false;
+        IAsyncEnumerator<ChatResponseUpdate>? updates = null;
+        try
+        {
+            var hasFirst = await provider.StreamPipeline.ExecuteAsync(async _ =>
+            {
+                // A retry re-invokes this delegate; dispose any enumerator from the prior attempt.
+                await DisposeAsync(updates);
+                updates = null;
 
-        _logger?.LogDebug(
-            isStreaming ? "Skipping streaming provider {Provider} — circuit open" : "Skipping provider {Provider} — circuit open",
-            provider.Name);
-        failedProviders.Add(provider.Name);
-        return true;
+                // Create the stream with the long-lived outer token, NOT Polly's per-attempt token: that token's
+                // CancellationTokenSource is recycled once ExecuteAsync returns, but the caller reads the stream
+                // after that.
+                updates = provider.Client
+                    .GetStreamingResponseAsync(messages, options, cancellationToken)
+                    .GetAsyncEnumerator(cancellationToken);
+                return await updates.MoveNextAsync();
+            }, cancellationToken);
+
+            return (updates!, hasFirst);
+        }
+        catch (UnexpectedProviderSetupException ex)
+        {
+            await DisposeAsync(updates);
+            RethrowOriginal(ex, provider.Name);
+        }
+        catch (Exception ex)
+        {
+            // Build the decision before disposing, but act after: the failed attempt's enumerator must be released
+            // whichever way this goes. TryBuildChainFatal returns null for a caller cancellation.
+            var classification = _errorClassifier.Classify(ex, cancellationToken);
+            var fatal = TryBuildChainFatal(ex, classification, provider.Name, failures.Providers);
+            await DisposeAsync(updates);
+
+            if (classification.IsCallerCancellation)
+                throw;
+
+            if (fatal is not null)
+                throw fatal;
+
+            _logger?.Log(LevelFor(ex), ex, "Stream initiation failed for provider {Provider}", provider.Name);
+            failures.Add(provider.Name, ex);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Moves a started stream on. Returns null, with the failure recorded, when the chain should try the next
+    /// provider. The caller disposes the stream.
+    /// </summary>
+    private async ValueTask<bool?> MoveNextAsync(
+        IAsyncEnumerator<ChatResponseUpdate> updates,
+        string providerName,
+        ChainFailures failures,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await updates.MoveNextAsync();
+        }
+        catch (Exception ex)
+        {
+            var classification = _errorClassifier.Classify(ex, cancellationToken);
+
+            if (classification.IsCallerCancellation)
+                throw;
+
+            if (TryBuildChainFatal(ex, classification, providerName, failures.Providers) is { } fatal)
+                throw fatal;
+
+            _logger?.Log(LevelFor(ex), ex, "Mid-stream failure for provider {Provider}", providerName);
+            failures.Add(providerName, ex);
+            return null;
+        }
+    }
+
+    private static ValueTask DisposeAsync(IAsyncEnumerator<ChatResponseUpdate>? updates) =>
+        updates?.DisposeAsync() ?? ValueTask.CompletedTask;
+
+    /// <summary>
+    /// Stops the chain with the error that setting up a provider failed with, as the same exception object. Another
+    /// provider's answer, or a wrapper, could hide what is probably a code error.
+    /// </summary>
+    [DoesNotReturn]
+    private void RethrowOriginal(UnexpectedProviderSetupException exception, string providerName)
+    {
+        var original = exception.InnerException!;
+        _logger?.LogError(
+            original, "Setting up provider {Provider} failed with an unexpected error, stopping the chain", providerName);
+        ExceptionDispatchInfo.Throw(original);
+    }
+
+    /// <summary>An open breaker repeats for every call until its break ends, so it is not worth a warning.</summary>
+    private static LogLevel LevelFor(Exception exception) =>
+        exception is BrokenCircuitException ? LogLevel.Debug : LogLevel.Warning;
+
+    /// <summary>Counts a fallback when another provider failed before this one answered.</summary>
+    private static void RecordAnswer(string providerName, ChainFailures failures)
+    {
+        if (failures.Providers.Count > 0)
+        {
+            ResilienceMetrics.FallbackActivations.Add(1,
+                new KeyValuePair<string, object?>(ResilienceConventions.ProviderName, providerName));
+        }
+    }
+
+    /// <summary>Counts and creates the error for a call that every provider failed.</summary>
+    private static ProviderExhaustedException CreateExhausted(ChainFailures failures)
+    {
+        ResilienceMetrics.DegradationEvents.Add(1);
+
+        // There is always a cause: the chain is never empty, and it only moves on after recording a failure.
+        return new ProviderExhaustedException(failures.Providers, DefaultRetryAfter, failures.Cause!);
     }
 
     /// <inheritdoc/>
@@ -324,7 +337,7 @@ public sealed class ResilientChatClient : IChatClient
     /// Takes the classification rather than re-deriving it from <paramref name="exception"/>:
     /// every call site already classifies the exception once to decide
     /// <see cref="ProviderFailureClassification.IsCallerCancellation"/>, and classifying twice
-    /// per failed attempt would repeat the bounded exception-chain walk and message scan for no
+    /// per failed attempt would repeat the exception-chain walks and message scan for no
     /// reason.
     /// <para>
     /// The provider's own message is written to the log here and deliberately not carried on
@@ -365,7 +378,7 @@ public sealed class ResilientChatClient : IChatClient
         return fatal;
     }
 
-    private void AttachMetadata(ChatResponse response, string activeProvider, List<string> failedProviders)
+    private void AttachMetadata(ChatResponse response, string activeProvider, IReadOnlyList<string> failedProviders)
     {
         var metadata = new FallbackMetadata
         {

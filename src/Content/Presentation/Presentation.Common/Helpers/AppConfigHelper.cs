@@ -193,8 +193,7 @@ public static class AppConfigHelper
             },
             Agent = new()
             {
-                DefaultRequestTimeoutSec = 30,
-                DefaultTokenBudget = 128_000
+                DefaultRequestTimeoutSec = 30
             },
             Http = new()
             {

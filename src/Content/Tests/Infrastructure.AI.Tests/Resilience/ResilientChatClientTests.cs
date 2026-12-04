@@ -7,6 +7,7 @@ using Infrastructure.AI.Resilience;
 using Microsoft.Extensions.AI;
 using Moq;
 using Polly;
+using Polly.CircuitBreaker;
 using Xunit;
 
 namespace Infrastructure.AI.Tests.Resilience;
@@ -78,12 +79,18 @@ public sealed class ResilientChatClientTests : IDisposable
     [Fact]
     public async Task GetResponseAsync_CircuitOpen_SkipsProvider_TriesNext()
     {
-        _healthMonitor.Setup(h => h.GetProviderHealth("primary"))
-            .Returns(ProviderHealthState.Unavailable);
+        // The call and its one retry both fail, which opens the breaker.
+        var config = ResilienceTestSupport.CreateConfig(minimumThroughput: 2);
+        var pipeline = ProviderResiliencePipelineBuilder.Build(
+            "primary", config, ResilienceTestSupport.CreateClassifier(config), out var breaker);
+        await Record.ExceptionAsync(() => pipeline.ExecuteAsync(
+            _ => ValueTask.FromException<ChatResponse>(new HttpRequestException("unavailable"))).AsTask());
+        breaker.CircuitState.Should().Be(CircuitState.Open);
 
         var primary = new FakeChatClient("should-not-be-called");
         var secondary = new FakeChatClient("fallback-response");
-        _sut = CreateClient([Entry("primary", primary), Entry("secondary", secondary)]);
+        _sut = CreateClient(
+            [Entry("primary", primary) with { Pipeline = pipeline }, Entry("secondary", secondary)]);
 
         var response = await _sut.GetResponseAsync([new ChatMessage(ChatRole.User, "hello")]);
 

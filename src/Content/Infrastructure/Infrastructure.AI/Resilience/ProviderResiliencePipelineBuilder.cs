@@ -211,7 +211,7 @@ public static class ProviderResiliencePipelineBuilder
 
     /// <summary>
     /// Whether this failure should consume a retry. Delegates to the classifier for anything the
-    /// provider actually said, having first excluded this pipeline's own rejections.
+    /// provider actually said, having first excluded what <see cref="IsNotAProviderFailure"/> covers.
     /// </summary>
     /// <param name="cancellationToken">
     /// The ambient token from <see cref="Polly.ResilienceContext"/> — the same one the caller
@@ -221,32 +221,32 @@ public static class ProviderResiliencePipelineBuilder
     /// </param>
     private static bool ShouldRetry(IProviderErrorClassifier classifier, Exception? exception, CancellationToken cancellationToken)
         => exception is not null
-           && !IsOurOwnRejection(exception)
+           && !IsNotAProviderFailure(exception)
            && classifier.Classify(exception, cancellationToken).ShouldRetry;
 
     /// <summary>
     /// Whether this failure is evidence about the provider's health. Same shape as
-    /// <see cref="ShouldRetry"/>: our own rejections are excluded, then the classifier decides.
+    /// <see cref="ShouldRetry"/>: the same exclusions, then the classifier decides.
     /// </summary>
     /// <param name="cancellationToken">See the parameter of the same name on <see cref="ShouldRetry"/>.</param>
     private static bool ShouldCountTowardBreaker(IProviderErrorClassifier classifier, Exception? exception, CancellationToken cancellationToken)
         => exception is not null
-           && !IsOurOwnRejection(exception)
+           && !IsNotAProviderFailure(exception)
            && classifier.Classify(exception, cancellationToken).CountsTowardHealth;
 
     /// <summary>
-    /// True when the failure is this pipeline refusing the call rather than a provider response —
-    /// the request never left the process.
+    /// True when the failure is this pipeline refusing the call, or an unexpected error from setting
+    /// the provider up, rather than a failed call to the provider.
     /// </summary>
     /// <remarks>
     /// <para>
     /// This lives here, not in <see cref="IProviderErrorClassifier"/>, because it is a fact about
-    /// how <b>this pipeline</b> is composed rather than about any provider's errors — and because
-    /// the classifier is a seam consumers are invited to replace. A consumer who replaces it to
+    /// how <b>this pipeline</b> and the chain around it are composed rather than about any
+    /// provider's errors — and because the classifier is a seam consumers are invited to replace. A consumer who replaces it to
     /// teach the harness a fourth SDK must not thereby lose this rule.
     /// </para>
     /// <para>
-    /// What makes it load-bearing is the retry strategy, which is composed <i>outside</i> the
+    /// What makes the open-breaker rule load-bearing is the retry strategy, which is composed <i>outside</i> the
     /// breaker and so does see the rejection. An open breaker reports itself with a
     /// <see cref="BrokenCircuitException"/> that <i>wraps the exception which broke the circuit</i>,
     /// so any classifier that inspects inner exceptions finds the original 503, calls it transient,
@@ -256,11 +256,16 @@ public static class ProviderResiliencePipelineBuilder
     /// <para>
     /// The breaker's own predicate is a different matter: Polly does not evaluate a rejection it
     /// generated itself, so <see cref="ShouldCountTowardBreaker"/> never actually receives one —
-    /// measured as zero predicate invocations while the circuit is open. The guard is applied
-    /// there anyway because both predicates share this one helper, so the symmetry is free, and
-    /// because a future change to the strategy order would otherwise let a breaker start counting
-    /// its own output. It is deliberately not covered by a test: there is no way to observe it
-    /// today, and a test that cannot fail is worse than none.
+    /// measured as zero predicate invocations while the circuit is open. The open-breaker rule is
+    /// applied there anyway because both predicates share this one helper, so the symmetry is free,
+    /// and because a future change to the strategy order would otherwise let a breaker start
+    /// counting its own output. That half is deliberately not covered by a test: there is no way to
+    /// observe it today, and a test that cannot fail is worse than none.
+    /// </para>
+    /// <para>
+    /// For an <see cref="UnexpectedProviderSetupException"/>, both predicates matter. A retry would
+    /// repeat what is probably a code error, and may not be safe. Counting it could open the
+    /// breaker, and later calls would then get a backup's answer instead of the error.
     /// </para>
     /// <para>
     /// Matched on <see cref="BrokenCircuitException"/> specifically, <b>not</b> its base
@@ -268,7 +273,8 @@ public static class ProviderResiliencePipelineBuilder
     /// and a per-attempt timeout must stay retryable.
     /// </para>
     /// </remarks>
-    private static bool IsOurOwnRejection(Exception exception) => exception is BrokenCircuitException;
+    private static bool IsNotAProviderFailure(Exception exception) =>
+        exception is BrokenCircuitException or UnexpectedProviderSetupException;
 
     private static TimeoutStrategyOptions CreateTimeoutOptions(TimeoutConfig timeoutConfig)
     {

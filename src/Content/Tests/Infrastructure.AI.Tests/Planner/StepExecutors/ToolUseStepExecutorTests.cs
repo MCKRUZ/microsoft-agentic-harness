@@ -57,8 +57,8 @@ public sealed class ToolUseStepExecutorTests
         _capabilityEnforcer.Setup(c => c.ResolveProfileAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ToolPermissionProfile { RequiredCapabilities = ToolCapability.FileRead });
 
-        _responseSanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns<string, string?>((content, _) => SanitizationResult.Clean(content));
+        _responseSanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns<string, string?, SanitizationBudget?>((content, _, _) => SanitizationResult.Clean(content));
 
         var services = new ServiceCollection();
         services.AddKeyedSingleton<ISandboxExecutor>(SandboxIsolationLevel.Process, _sandboxExecutor.Object);

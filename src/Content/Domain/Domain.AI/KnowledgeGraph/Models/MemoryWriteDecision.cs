@@ -29,7 +29,8 @@ public sealed record MemoryWriteDecision
 
     /// <summary>
     /// A short, log- and audit-safe explanation of the decision
-    /// (e.g. <c>"trusted"</c>, <c>"quarantined: DirectOverride"</c>, <c>"rejected: Critical"</c>).
+    /// (e.g. <c>"trusted"</c>, <c>"unchecked"</c> when no scanner inspected the content,
+    /// <c>"quarantined: DirectOverride"</c>, <c>"rejected: Critical"</c>).
     /// </summary>
     public string Reason { get; init; } = string.Empty;
 

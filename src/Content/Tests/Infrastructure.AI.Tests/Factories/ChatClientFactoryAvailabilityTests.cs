@@ -150,7 +150,7 @@ public sealed class ChatClientFactoryAvailabilityTests : IDisposable
     public void IsAvailable_AnthropicDirect_ApiKeyOnly_ReturnsTrue()
     {
         // No Endpoint set at all — unlike Anthropic (via Foundry), AnthropicDirect must not
-        // require one; AnthropicClient defaults to api.anthropic.com on its own.
+        // require one; it always uses api.anthropic.com.
         var config = new AppConfig
         {
             AI = new AIConfig

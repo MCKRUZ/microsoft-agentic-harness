@@ -27,6 +27,7 @@ using Domain.Common.Config.AI.Schedules;
 using Domain.Common.Config.AI.Telemetry;
 using Domain.Common.Config.AI.WorkflowSubmission;
 using Domain.Common.Config.AI.WorkMemory;
+using Domain.Common.Config.AI.SkillEvidence;
 
 namespace Domain.Common.Config.AI;
 
@@ -57,6 +58,7 @@ namespace Domain.Common.Config.AI;
 /// ├── DriftDetection    — EWMA-based drift detection for quality regressions
 /// ├── Learnings         — Cross-session learnings: feedback blending, decay, pruning
 /// ├── WorkMemory        — Self-improving work memory: per-turn episode capture for synthesis
+/// ├── SkillEvidence     — Per-turn skill performance records for on-demand skill-edit proposals
 /// ├── SkillTraining     — Governed skill-training proposer and rollout runner: evidence root, agent, budget
 /// ├── Planner           — Plan execution: concurrency, timeouts, persistence
 /// ├── Sandbox           — Sandbox execution: resource limits, isolation, containers
@@ -198,6 +200,15 @@ public class AIConfig
     /// task executions — what worked, what failed, and what it cost.
     /// </summary>
     public WorkMemoryConfig WorkMemory { get; set; } = new();
+
+    /// <summary>
+    /// Skill-evidence capture. Off by default — when enabled for an opted-in tenant, each agent turn
+    /// records, without any model call, which skills were in play, which tools ran and how each ended, and
+    /// a redacted gist of the request (<c>SkillTurnEvidence</c>), as the evidence base for proposing edits
+    /// to a skill from production use. Distinct from <see cref="WorkMemory"/>: work memory is one user's
+    /// lesson corpus, while skill evidence feeds a change that reaches every user of a skill.
+    /// </summary>
+    public SkillEvidenceConfig SkillEvidence { get; set; } = new();
 
     /// <summary>
     /// Harmonic memory representation (Memora port). Off by default — when enabled, the cross-session

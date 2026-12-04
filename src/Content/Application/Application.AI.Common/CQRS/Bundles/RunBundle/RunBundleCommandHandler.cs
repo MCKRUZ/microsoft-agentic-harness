@@ -115,6 +115,7 @@ public sealed class RunBundleCommandHandler
             JobId = Guid.NewGuid().ToString("N"),
             Handle = request.Handle,
             OwnerId = request.OwnerId,
+            TenantId = request.TenantId,
             AgentName = staged.Agent.Id,
             UserMessages = request.UserMessages,
             MaxTurns = request.MaxTurns,

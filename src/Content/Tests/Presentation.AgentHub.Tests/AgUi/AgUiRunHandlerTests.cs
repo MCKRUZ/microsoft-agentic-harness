@@ -848,6 +848,7 @@ public sealed class AgUiRunHandlerTests
             MakeInput(threadId, "Hi", sending.ToString()), new AgUiEventWriter(ms), MakeUser(userId));
 
         sent!.UserMessage.Should().Be("Hi");
+        sent.IsUserTurn.Should().BeTrue("an AG-UI run carries the person's own message");
         sent.ConversationHistory.Select(m => m.Text).Should().Equal("earlier", "reply");
     }
 

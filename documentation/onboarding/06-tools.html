@@ -428,7 +428,7 @@ services.AddKeyedSingleton&lt;ITool&gt;(RestrictedSearchTool.ToolName, (sp, _) =
                         Every tool invocation is wrapped in an OpenTelemetry span by the chat client middleware. The
                         span includes the tool name, the operation, latency, and success/failure. <code>ToolExecutionMetrics</code>
                         also emits a <code>Counter</code> per invocation. When an agent goes off the rails, the first
-                        place to look is the tool-call sequence in a Jaeger trace — see
+                        place to look is the tool-call sequence in a trace — see
                         <a href="10-observability.html">Observability &amp; Safety</a>.
                     </p>
 

@@ -11,8 +11,8 @@ namespace Infrastructure.AI.Caching;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Registered only on the OpenAI client path and only when
-/// <c>AppConfig:AI:AgentFramework:EnablePromptCaching</c> is true. It targets
+/// Added only by <see cref="Clients.PromptCachingOpenAIClient"/>, which the app registers for OpenAI when
+/// <c>AppConfig:AI:AgentFramework:EnablePromptCaching</c> is true when the app starts. It targets
 /// <c>/chat/completions</c> requests exclusively — embeddings, model listing, and any other
 /// operation pass through untouched. The body rewrite itself is delegated to the pure, defensive
 /// <see cref="PromptCacheInjector"/>, which returns the body unchanged if anything is unexpected.
@@ -23,7 +23,7 @@ namespace Infrastructure.AI.Caching;
 /// retry.
 /// </para>
 /// </remarks>
-public sealed class PromptCachingPipelinePolicy : PipelinePolicy
+internal sealed class PromptCachingPipelinePolicy : PipelinePolicy
 {
     private const string ChatCompletionsPath = "/chat/completions";
 

@@ -2326,13 +2326,13 @@
     <div class="pattern-cards">
       <div class="pattern-card" style="border-top: 3px solid var(--color-actor-1)">
         <div class="pattern-icon" style="background: var(--color-actor-1)">&#x1F6AB;</div>
-        <h4 class="pattern-title">Deny Gates</h4>
-        <p class="pattern-desc">Absolute blocks on Windows system folders &mdash; <code>%WINDIR%</code>, <code>Program Files</code>, <code>System32</code>. No override, no appeal.</p>
+        <h4 class="pattern-title">Deny Rules</h4>
+        <p class="pattern-desc">Rules that refuse a tool outright. A plugin&rsquo;s <code>DeniedTools</code> become deny rules, and no auto-approve mode overrides them.</p>
       </div>
       <div class="pattern-card" style="border-top: 3px solid var(--color-actor-2)">
         <div class="pattern-icon" style="background: var(--color-actor-2)">&#x2753;</div>
         <h4 class="pattern-title">Ask Rules</h4>
-        <p class="pattern-desc">Operations that pause and ask the human for confirmation before proceeding. Like a popup that says &ldquo;Are you sure?&rdquo;</p>
+        <p class="pattern-desc">Operations that pause and ask the human for confirmation before proceeding. Like a popup that says &ldquo;Are you sure?&rdquo; When no rule matches at all, the answer is also Ask.</p>
       </div>
       <div class="pattern-card" style="border-top: 3px solid var(--color-actor-3)">
         <div class="pattern-icon" style="background: var(--color-actor-3)">&#x2705;</div>
@@ -2341,46 +2341,76 @@
       </div>
     </div>
 
+    <p>
+      One check runs before any rule: <span class="term" data-definition="A safety gate is a protected path. When a tool call's path argument points into one, the permission resolver answers Ask before it even looks at the rules, so no allow rule or autonomy tier can skip the question.">safety gates</span>.
+      When a call&rsquo;s path argument points into a protected folder (<code>.git/</code>, <code>.ssh/</code>, <code>.env</code> or <code>.claude/</code> by default, set in <code>SafetyGatePaths</code>), the resolver answers Ask.
+    </p>
+    <p>
+      The code below is the resolver itself, <code>ThreePhasePermissionResolver</code>, trimmed for the screen: logging is left out and the reason text is shortened.
+      It is not a pipeline step. The tool governor calls it for each tool call, as one of the checks you will meet in the quality-loop module.
+    </p>
+
     <div class="translation-block animate-in">
       <div class="translation-code">
         <span class="translation-label">CODE</span>
         <pre><code>
-<span class="code-line"><span class="code-keyword">public class</span> <span class="code-type">ToolPermissionBehavior</span>&lt;TRequest, TResponse&gt;</span>
-<span class="code-line">    : <span class="code-type">IPipelineBehavior</span>&lt;TRequest, TResponse&gt;</span>
-<span class="code-line">    <span class="code-keyword">where</span> TRequest : notnull</span>
+<span class="code-line"><span class="code-keyword">public async</span> ValueTask&lt;<span class="code-type">PermissionDecision</span>&gt; <span class="code-function">ResolvePermissionAsync</span>(</span>
+<span class="code-line">    <span class="code-keyword">string</span> agentId, <span class="code-keyword">string</span> toolName, <span class="code-keyword">string</span>? operation,</span>
+<span class="code-line">    IReadOnlyDictionary&lt;<span class="code-keyword">string</span>, <span class="code-keyword">object</span>?&gt;? parameters, CancellationToken ct)</span>
 <span class="code-line">{</span>
-<span class="code-line">    <span class="code-keyword">public async</span> Task&lt;TResponse&gt; <span class="code-function">Handle</span>(TRequest request, RequestHandlerDelegate&lt;TResponse&gt; next, CancellationToken ct)</span>
-<span class="code-line">    {</span>
-<span class="code-line">        <span class="code-comment">// Runtime check &mdash; only requests that opt in get gated</span></span>
-<span class="code-line">        <span class="code-keyword">if</span> (request <span class="code-keyword">is not</span> IToolRequest toolRequest) <span class="code-keyword">return await</span> next();</span>
+<span class="code-line">    <span class="code-keyword">if</span> (_denialTracker.<span class="code-function">IsRateLimited</span>(agentId, toolName, operation))</span>
+<span class="code-line">        <span class="code-keyword">return</span> PermissionDecision.<span class="code-function">Deny</span>(<span class="code-string">"... Auto-denied by rate limiter."</span>);</span>
 <span class="code-line"></span>
-<span class="code-line">        <span class="code-comment">// 3-phase resolution via ThreePhasePermissionResolver:</span></span>
-<span class="code-line">        <span class="code-comment">// Phase 1: Deny gates &mdash; absolute blocks (%WINDIR%, Program Files, System32)</span></span>
-<span class="code-line">        <span class="code-comment">// Phase 2: Ask rules &mdash; requires user confirmation</span></span>
-<span class="code-line">        <span class="code-comment">// Phase 3: Allow rules &mdash; permitted operations</span></span>
-<span class="code-line">        <span class="code-keyword">var</span> decision = <span class="code-keyword">await</span> _resolver.<span class="code-function">ResolveAsync</span>(toolRequest, ct);</span>
-<span class="code-line">        <span class="code-keyword">return</span> decision.Allowed ? <span class="code-keyword">await</span> next() : <span class="code-function">CreateRejection</span>(decision);</span>
-<span class="code-line">    }</span>
+<span class="code-line">    <span class="code-keyword">var</span> triggeredGate = _safetyGateRegistry.<span class="code-function">CheckSafetyGate</span>(toolName, parameters);</span>
+<span class="code-line">    <span class="code-keyword">if</span> (triggeredGate <span class="code-keyword">is not null</span>)</span>
+<span class="code-line">        <span class="code-keyword">return</span> PermissionDecision.<span class="code-function">Ask</span>(<span class="code-string">"Safety gate triggered: ..."</span>);</span>
+<span class="code-line"></span>
+<span class="code-line">    <span class="code-keyword">var</span> rules = (<span class="code-keyword">await</span> <span class="code-function">CollectRulesAsync</span>(agentId, ct)).<span class="code-function">OrderBy</span>(r =&gt; r.Priority).<span class="code-function">ToList</span>();</span>
+<span class="code-line"></span>
+<span class="code-line">    <span class="code-keyword">var</span> denyRule = <span class="code-function">FindFirstMatchingRule</span>(rules, toolName, operation, PermissionBehaviorType.Deny);</span>
+<span class="code-line">    <span class="code-keyword">if</span> (denyRule <span class="code-keyword">is not null</span>) <span class="code-keyword">return</span> PermissionDecision.<span class="code-function">Deny</span>(<span class="code-string">"Denied by rule ..."</span>, denyRule);</span>
+<span class="code-line"></span>
+<span class="code-line">    <span class="code-comment">// A plugin's authoritative baseline is checked here (trimmed).</span></span>
+<span class="code-line"></span>
+<span class="code-line">    <span class="code-keyword">var</span> askRule = <span class="code-function">FindFirstMatchingRule</span>(rules, toolName, operation, PermissionBehaviorType.Ask);</span>
+<span class="code-line">    <span class="code-keyword">if</span> (askRule <span class="code-keyword">is not null</span>) <span class="code-keyword">return</span> PermissionDecision.<span class="code-function">Ask</span>(<span class="code-string">"Confirmation required ..."</span>, askRule);</span>
+<span class="code-line"></span>
+<span class="code-line">    <span class="code-keyword">var</span> allowRule = <span class="code-function">FindFirstMatchingRule</span>(rules, toolName, operation, PermissionBehaviorType.Allow);</span>
+<span class="code-line">    <span class="code-keyword">if</span> (allowRule <span class="code-keyword">is not null</span>) <span class="code-keyword">return</span> PermissionDecision.<span class="code-function">Allow</span>(<span class="code-string">"Allowed by rule ..."</span>, allowRule);</span>
+<span class="code-line"></span>
+<span class="code-line">    <span class="code-keyword">return</span> PermissionDecision.<span class="code-function">Ask</span>(<span class="code-string">"No matching permission rule ... Defaulting to Ask."</span>);</span>
 <span class="code-line">}</span>
         </code></pre>
       </div>
       <div class="translation-english">
         <span class="translation-label">PLAIN ENGLISH</span>
         <div class="translation-lines">
-          <p class="tl">This is a permission gatekeeper that runs before every command.</p>
-          <p class="tl">It plugs into the <span class="term" data-definition="A pipeline behavior is middleware that intercepts every request flowing through the system. Like a security checkpoint at an airport &mdash; every passenger (request) must pass through it.">pipeline</span> so no command can skip it.</p>
-          <p class="tl">The constraint is just <code>notnull</code> &mdash; any request can pass through.</p>
+          <p class="tl">The resolver answers one question: may this agent use this tool?</p>
+          <p class="tl">It gets the agent, the tool and the operation &hellip;</p>
+          <p class="tl">&hellip; plus the call&rsquo;s arguments, which the safety gates read.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Inside Handle, the behavior receives the request and a delegate to invoke the next layer.</p>
+          <p class="tl">Has this tool been refused for this agent too many times already?</p>
+          <p class="tl">Then refuse again straight away.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Runtime check: only requests that implement IToolRequest get gated. Everything else short-circuits to the next behavior.</p>
+          <p class="tl">Does a path argument point into a protected folder?</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Otherwise, run the three-phase resolver: deny gates &rarr; ask rules &rarr; allow rules.</p>
+          <p class="tl">Then ask a human, before any rule is consulted.</p>
           <p class="tl">&nbsp;</p>
+          <p class="tl">Gather every rule from every provider, sorted by priority.</p>
           <p class="tl">&nbsp;</p>
+          <p class="tl">Look for a deny rule first &hellip;</p>
+          <p class="tl">&hellip; and refuse if one matches.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Ask the resolver for a decision (allow / ask / deny).</p>
-          <p class="tl">If allowed, run the inner handler. Otherwise, return a structured rejection.</p>
+          <p class="tl">A plugin can set its own starting level for its own tools here.</p>
+          <p class="tl">&nbsp;</p>
+          <p class="tl">Then look for an ask rule &hellip;</p>
+          <p class="tl">&hellip; and ask a human if one matches.</p>
+          <p class="tl">&nbsp;</p>
+          <p class="tl">Then look for an allow rule &hellip;</p>
+          <p class="tl">&hellip; and let the call through if one matches.</p>
+          <p class="tl">&nbsp;</p>
+          <p class="tl">Nothing matched: the safe default is to ask.</p>
+          <p class="tl">&nbsp;</p>
         </div>
       </div>
     </div>
@@ -2390,7 +2420,9 @@
       <div class="callout-content">
         <strong class="callout-title">Defense in Depth</strong>
         <p>
-          This 3-phase pattern &mdash; deny, then ask, then allow &mdash; is a classic security strategy called
+          The order is fixed: the rate limit, then safety gates, then deny rules, then ask rules, then allow rules, and Ask when nothing matches.
+          Deny rules are checked before ask and allow rules, so a broad allow rule can never cancel a specific deny.
+          Layering checks like this is a classic security strategy called
           <span class="term" data-definition="Defense in depth means having multiple layers of protection so that if one layer fails, the next one catches the problem. Like a castle with a moat, a wall, and guards inside.">defense in depth</span>.
           Even if one check has a bug, the others still protect you.
         </p>
@@ -2718,7 +2750,7 @@
     <div class="pattern-cards animate-in">
       <div class="pattern-card" style="border-top: 3px solid #2A7B9B">
         <div class="pattern-icon" style="background: #2A7B9B">&#128270;</div>
-        <h4 class="pattern-title">Traces (<span class="term" data-definition="Jaeger is an open-source tool for viewing distributed traces. It shows you a timeline of every operation in a request, like a flight recorder for your software.">Jaeger</span>)</h4>
+        <h4 class="pattern-title">Traces (<span class="term" data-definition="Tempo stores distributed traces and Grafana displays them. Together they show a timeline of every operation in a request, like a flight recorder for your software.">Tempo + Grafana</span>)</h4>
         <p class="pattern-desc">Follow one conversation from start to finish. Every turn, every tool call, every LLM request becomes a <span class="term" data-definition="A span is a single named operation within a trace &mdash; like one leg of a relay race. It records when the operation started, how long it took, and what happened. Spans nest inside each other to show parent-child relationships.">span</span> on a timeline &mdash; like a flight recorder for your agent.</p>
       </div>
       <div class="pattern-card" style="border-top: 3px solid #1F9E8F">
@@ -2736,7 +2768,7 @@
     <h3 class="animate-in">Custom LLM <span class="term" data-definition="A span processor is code that runs every time a new span (operation record) is created or finished. It can add extra information to the span before it gets exported to your monitoring dashboard.">Span Processor</span></h3>
 
     <p class="animate-in">
-      The harness adds a custom span processor that enriches every <span class="term" data-definition="A trace is the complete record of a single request flowing through a system, from start to finish. It contains multiple spans (individual operations) arranged in a timeline, showing exactly what happened and in what order.">trace</span> with agentic context &mdash; agent name, turn index, tool calls, and token counts. This means when you open Jaeger, you see the agent&rsquo;s perspective, not just raw HTTP calls.
+      The harness adds a custom span processor that enriches every <span class="term" data-definition="A trace is the complete record of a single request flowing through a system, from start to finish. It contains multiple spans (individual operations) arranged in a timeline, showing exactly what happened and in what order.">trace</span> with agentic context &mdash; agent name, turn index, tool calls, and token counts. This means when you open a trace in Grafana, you see the agent&rsquo;s perspective, not just raw HTTP calls.
     </p>
 
     <div class="translation-block animate-in">
@@ -3189,7 +3221,7 @@
           </button>
           <button class="quiz-option" data-value="option-1b" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
-            <span>Jaeger traces &mdash; find that conversation and inspect the span timeline</span>
+            <span>Tempo traces in Grafana &mdash; find that conversation and inspect the span timeline</span>
           </button>
           <button class="quiz-option" data-value="option-1c" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
@@ -3536,8 +3568,8 @@
         <div class="step-num" style="background: var(--color-actor-1)">6</div>
         <div class="step-body">
           <strong><code>ChatClientFactory</code> picks the model</strong>
-          <p><code>Infrastructure.AI/Factories/ChatClientFactory.cs:116&ndash;131</code></p>
-          <p>A C# switch on <code>AIAgentFrameworkClientType</code> from <code>AppConfig</code> &mdash; <code>AzureOpenAI</code>, <code>OpenAI</code>, <code>AzureAIInference</code>, <code>PersistentAgents</code>, or <code>Anthropic</code>. For Claude via Azure Foundry the factory returns an <code>AnthropicClient</code> wrapped with an <code>AzureFoundryRewritingHandler</code> that rewrites <code>api.anthropic.com</code> URLs to your Foundry endpoint.</p>
+          <p><code>Infrastructure.AI/Factories/ChatClientFactory.cs:251&ndash;265</code></p>
+          <p>A C# switch on <code>AIAgentFrameworkClientType</code> from <code>AppConfig</code> &mdash; such as <code>AzureOpenAI</code>, <code>OpenAI</code>, <code>AzureAIInference</code>, <code>PersistentAgents</code>, <code>Anthropic</code>, or <code>AnthropicDirect</code>. For Claude via Azure Foundry the factory points an <code>AnthropicClient</code> at your Foundry endpoint and wraps it in an <code>AnthropicHarnessChatClient</code>, which adapts requests and token counts to what the harness expects.</p>
         </div>
       </div>
 
@@ -4513,15 +4545,15 @@
 
       <div class="quiz-question-block"
            data-correct="opt-m2"
-           data-explanation-right="Yes. AzureFoundryRewritingHandler is registered in ChatClientFactory.GetAnthropicChatClient. If api.anthropic.com is not being rewritten to your Foundry endpoint, that handler is the place to look — possibly your AppConfig.AI.AgentFramework.Anthropic section is missing the FoundryEndpoint."
-           data-explanation-wrong="Look back at Walkthrough A, stop 6. The Anthropic client path goes through AzureFoundryRewritingHandler — that's where api.anthropic.com gets swapped for your Foundry endpoint.">
+           data-explanation-right="Yes. ChatClientFactory.GetAnthropicChatClient builds the Foundry client from AppConfig:AI:AgentFramework:Endpoint. It never calls api.anthropic.com, so check that ClientType is Anthropic: AnthropicDirect is the type that calls that address."
+           data-explanation-wrong="Look back at Walkthrough A, stop 6. ChatClientFactory decides where Claude calls go: GetAnthropicChatClient uses your Foundry endpoint, and only the AnthropicDirect type calls api.anthropic.com.">
         <h3 class="quiz-question">1. Your agent is configured for Anthropic via Azure Foundry. Calls fail with "host not allowed: api.anthropic.com." Where do you look first?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="opt-m1" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div><span>The <code>ContentSafetyBehavior</code> &mdash; it must be blocking the request</span>
           </button>
           <button class="quiz-option" data-value="opt-m2" onclick="selectOption(this)">
-            <div class="quiz-option-radio"></div><span><code>ChatClientFactory.GetAnthropicChatClient</code> + <code>AzureFoundryRewritingHandler</code></span>
+            <div class="quiz-option-radio"></div><span><code>ChatClientFactory</code> and the configured <code>ClientType</code></span>
           </button>
           <button class="quiz-option" data-value="opt-m3" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div><span>The AG-UI handler &mdash; it must be sending the wrong endpoint over SSE</span>
@@ -4703,7 +4735,7 @@
           <div class="chat-avatar" style="background: var(--color-actor-3)">E</div>
           <div class="chat-bubble">
             <span class="chat-sender" style="color: var(--color-actor-3)">Escalation</span>
-            <p>Approver ops-team voted Deny. Emitting <code>EscalationResolvedEvent</code>. The turn fails closed with <code>Result.GovernanceBlocked</code>.</p>
+            <p>Approver ops-team voted Deny. Emitting <code>EscalationResolvedEvent</code>. The call is refused, and the agent gets a refusal message instead of the tool&rsquo;s result.</p>
           </div>
         </div>
       </div>
@@ -4747,7 +4779,7 @@
       <div class="pattern-card" style="border-top: 3px solid var(--color-actor-1)">
         <div class="pattern-icon" style="background: var(--color-actor-1)">&#x1F512;</div>
         <h4 class="pattern-title">Restricted</h4>
-        <p class="pattern-desc">Default behavior is <code>Ask</code>. Every action requires approval. Safety gates still apply as hard denies. Use for new agents, untrusted skills, demos.</p>
+        <p class="pattern-desc">Default behavior is <code>Ask</code>. Every action requires approval. Safety gates still apply, and no tier can switch them off. Use for new agents, untrusted skills, demos.</p>
       </div>
       <div class="pattern-card" style="border-top: 3px solid var(--color-actor-2)">
         <div class="pattern-icon" style="background: var(--color-actor-2)">&#x1F441;</div>
@@ -4826,115 +4858,151 @@
        ============================================================ -->
   <div class="screen" id="screen-8-3">
     <h2 class="screen-title">Governance &mdash; The Rulebook Engine</h2>
-    <p class="screen-subtitle">Six decisions, one pipeline behavior, a YAML policy file. Sits at position 7 of the pipeline &mdash; between tool permission and the hook layer.</p>
+    <p class="screen-subtitle">Every tool call is checked at the moment the agent tries to run it. A YAML policy file is one of the rules that check can apply.</p>
 
-    <p><span class="term" data-definition="Governance in this harness means policy-driven evaluation of every tool call. The rules live in YAML files; an engine (Microsoft AGT) evaluates them at runtime and returns one of six decisions. Different from tool permissions, which are about what the agent is allowed to call at all &mdash; governance is about whether each specific call should proceed.">Governance</span> answers: &ldquo;Should this specific tool call, by this specific agent, on these specific arguments, proceed?&rdquo; The answer is one of six verdicts.</p>
+    <p><span class="term" data-definition="Governance in this harness means checking each tool call just before it runs. Every tool the agent holds is wrapped in GovernedAIFunction. Before the real tool runs, the wrapper asks the turn's admission pipeline whether this call may go ahead. Tool permissions are one check inside that pipeline. YAML policies, evaluated by the Microsoft AGT engine, are another.">Governance</span> answers: &ldquo;Should this specific tool call, by this specific agent, on these specific arguments, proceed?&rdquo; It is not a step in the MediatR pipeline. It lives in the wrapper around each tool, so it runs once for every tool call the agent makes.</p>
 
-    <div class="step-cards" style="margin-top: var(--space-8);">
+    <h3 style="margin-top: var(--space-8);">Six checks, in a fixed order</h3>
+    <p>The wrapper hands each call to the turn&rsquo;s <strong>admission pipeline</strong>. The first check that refuses stops the call.</p>
+
+    <div class="step-cards" style="margin-top: var(--space-6);">
+      <div class="step-card" style="border-left-color: var(--color-actor-1)">
+        <div class="step-num" style="background: var(--color-actor-1)">1</div>
+        <div class="step-body">
+          <strong>Agent identity</strong>
+          <p>Is this agent&rsquo;s identity allowed to use this tool at all?</p>
+        </div>
+      </div>
+      <div class="step-card" style="border-left-color: var(--color-actor-2)">
+        <div class="step-num" style="background: var(--color-actor-2)">2</div>
+        <div class="step-body">
+          <strong>Tool governor</strong>
+          <p>Permission rules, capability limits and, when they are switched on, the YAML policies. Off by default (<code>EnforceToolInvocation</code>). When it is on and something goes wrong inside it, the call is refused, not waved through.</p>
+        </div>
+      </div>
+      <div class="step-card" style="border-left-color: var(--color-actor-3)">
+        <div class="step-num" style="background: var(--color-actor-3)">3</div>
+        <div class="step-body">
+          <strong>Data sensitivity</strong>
+          <p>Checks the call against the data classification rules, when classification is switched on.</p>
+        </div>
+      </div>
+      <div class="step-card" style="border-left-color: var(--color-actor-4)">
+        <div class="step-num" style="background: var(--color-actor-4)">4</div>
+        <div class="step-body">
+          <strong>Host rules</strong>
+          <p>Extra checks the host application adds. They can only make the answer stricter, never looser.</p>
+        </div>
+      </div>
+      <div class="step-card" style="border-left-color: var(--color-actor-5)">
+        <div class="step-num" style="background: var(--color-actor-5)">5</div>
+        <div class="step-body">
+          <strong>Loop guard</strong>
+          <p>Stops an agent that keeps repeating the same call without making progress.</p>
+        </div>
+      </div>
+      <div class="step-card" style="border-left-color: var(--color-actor-1)">
+        <div class="step-num" style="background: var(--color-actor-1)">6</div>
+        <div class="step-body">
+          <strong>Call once</strong>
+          <p>A tool marked &ldquo;once per conversation&rdquo; is refused the second time, even in a later turn.</p>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top: var(--space-12);">The six YAML policy actions</h3>
+    <p>A policy rule names one of six actions. Policies are opt-in: they run only when <code>Governance.Enabled</code> is true and policy files are loaded from <code>PolicyPaths</code>.</p>
+
+    <div class="step-cards" style="margin-top: var(--space-6);">
       <div class="step-card" style="border-left-color: var(--color-actor-1)">
         <div class="step-num" style="background: var(--color-actor-1)">A</div>
         <div class="step-body">
           <strong>Allow</strong>
-          <p>Proceed without intervention. The vast majority of calls land here when the agent is well-instructed.</p>
+          <p>The call goes ahead.</p>
         </div>
       </div>
       <div class="step-card" style="border-left-color: var(--color-actor-2)">
         <div class="step-num" style="background: var(--color-actor-2)">D</div>
         <div class="step-body">
           <strong>Deny</strong>
-          <p>Hard block. Returns <code>Result.GovernanceBlocked</code> with the reason and the matched rule. No appeal.</p>
+          <p>The tool never runs. The agent gets a short refusal message where the tool&rsquo;s result would have been, and the refusal is recorded. The message deliberately does not say which check refused.</p>
         </div>
       </div>
       <div class="step-card" style="border-left-color: var(--color-actor-3)">
         <div class="step-num" style="background: var(--color-actor-3)">W</div>
         <div class="step-body">
           <strong>Warn</strong>
-          <p>Allow the call but log it as concerning. Used for tools that aren&rsquo;t banned but warrant a second look in audit review.</p>
+          <p>The call goes ahead. The decision is still counted in the governance metrics under its action name, so it shows up when you review them.</p>
         </div>
       </div>
       <div class="step-card" style="border-left-color: var(--color-actor-4)">
         <div class="step-num" style="background: var(--color-actor-4)">R</div>
         <div class="step-body">
           <strong>RequireApproval</strong>
-          <p>Pause the turn and hand off to the Escalation system (next screen). The agent waits until a human votes or the timeout fires.</p>
+          <p>Goes to a human (the Escalation system, next screen) only when tool approval is switched on: <code>ToolApproval.Enabled</code>, which is off by default, plus <code>Escalation.Enabled</code>. Otherwise the call is blocked and recorded as waiting for approval.</p>
         </div>
       </div>
       <div class="step-card" style="border-left-color: var(--color-actor-5)">
         <div class="step-num" style="background: var(--color-actor-5)">L</div>
         <div class="step-body">
           <strong>Log</strong>
-          <p>Allow and quietly record. The lightest verdict &mdash; used when you want a paper trail without changing behavior.</p>
+          <p>The call goes ahead and the decision is counted, like Warn. Use it when you want a record without changing behaviour.</p>
         </div>
       </div>
       <div class="step-card" style="border-left-color: var(--color-actor-1)">
         <div class="step-num" style="background: var(--color-actor-1)">T</div>
         <div class="step-body">
           <strong>RateLimit</strong>
-          <p>Allow up to N calls per window, then reject the rest. Useful for expensive or rate-capped external APIs.</p>
+          <p>Allows up to N calls per window, then refuses the rest. Useful for expensive or rate-capped external APIs.</p>
         </div>
       </div>
     </div>
 
-    <h3 style="margin-top: var(--space-12);">Inside <code>GovernancePolicyBehavior.Handle</code></h3>
-    <p>The pipeline behavior at position 7 of the gauntlet. Note the early bail-out if the request isn&rsquo;t a tool call, and the fail-closed behavior when the engine isn&rsquo;t available.</p>
+    <h3 style="margin-top: var(--space-12);">Inside <code>GovernedAIFunction.InvokeCoreAsync</code></h3>
+    <p>The wrapper around every tool the agent holds. Notice what happens when no turn is in progress, and that a refused call returns a message instead of throwing. Trimmed for the screen: the skill scope, <code>ConfigureAwait</code> calls and the error-reporting <code>catch</code> are left out.</p>
 
     <div class="translation-block animate-in">
       <div class="translation-code">
         <span class="translation-label">CODE</span>
         <pre><code>
-<span class="code-line"><span class="code-keyword">public async</span> Task&lt;TResponse&gt; <span class="code-function">Handle</span>(TRequest request,</span>
-<span class="code-line">    RequestHandlerDelegate&lt;TResponse&gt; next, CancellationToken cancellationToken)</span>
+<span class="code-line"><span class="code-keyword">protected override async</span> ValueTask&lt;<span class="code-keyword">object</span>?&gt; <span class="code-function">InvokeCoreAsync</span>(</span>
+<span class="code-line">    AIFunctionArguments arguments, CancellationToken cancellationToken)</span>
 <span class="code-line">{</span>
-<span class="code-line">    <span class="code-keyword">if</span> (request <span class="code-keyword">is not</span> IToolRequest toolRequest)</span>
-<span class="code-line">        <span class="code-keyword">return await</span> next();</span>
+<span class="code-line">    <span class="code-keyword">var</span> admissionPipeline = ToolAdmissionAccessor.Current;</span>
+<span class="code-line">    <span class="code-keyword">if</span> (admissionPipeline <span class="code-keyword">is null</span>)</span>
+<span class="code-line">        <span class="code-keyword">return</span> <span class="code-function">Unwrap</span>(<span class="code-keyword">await base</span>.<span class="code-function">InvokeCoreAsync</span>(arguments, cancellationToken));</span>
 <span class="code-line"></span>
-<span class="code-line">    <span class="code-keyword">if</span> (!_config.CurrentValue.Enabled || !_policyEngine.HasPolicies)</span>
-<span class="code-line">        <span class="code-keyword">return await</span> next();</span>
+<span class="code-line">    <span class="code-keyword">var</span> admission = <span class="code-keyword">await</span> admissionPipeline.<span class="code-function">AdmitAsync</span>(</span>
+<span class="code-line">        <span class="code-keyword">new</span> ToolCallAdmissionRequest(Name, arguments, ...), cancellationToken);</span>
 <span class="code-line"></span>
-<span class="code-line">    <span class="code-keyword">var</span> agentId = _executionContext.AgentId ?? <span class="code-string">"unknown"</span>;</span>
+<span class="code-line">    <span class="code-keyword">if</span> (!admission.IsAllowed)</span>
+<span class="code-line">        <span class="code-keyword">return</span> admission.DeniedMessage;</span>
 <span class="code-line"></span>
-<span class="code-line">    <span class="code-keyword">var</span> decision = _policyEngine.<span class="code-function">EvaluateToolCall</span>(agentId, toolRequest.ToolName);</span>
+<span class="code-line">    <span class="code-keyword">var</span> result = <span class="code-keyword">await base</span>.<span class="code-function">InvokeCoreAsync</span>(arguments, cancellationToken);</span>
 <span class="code-line"></span>
-<span class="code-line">    <span class="code-keyword">if</span> (_config.CurrentValue.EnableAudit)</span>
-<span class="code-line">        _auditService.<span class="code-function">Log</span>(agentId, toolRequest.ToolName, decision.Action.ToString());</span>
-<span class="code-line"></span>
-<span class="code-line">    <span class="code-keyword">if</span> (decision.IsAllowed) <span class="code-keyword">return await</span> next();</span>
-<span class="code-line"></span>
-<span class="code-line">    <span class="code-keyword">if</span> (decision.Action == GovernancePolicyAction.RequireApproval)</span>
-<span class="code-line">        <span class="code-keyword">return await</span> <span class="code-function">HandleRequireApprovalAsync</span>(agentId, toolRequest, decision, next, cancellationToken);</span>
-<span class="code-line"></span>
-<span class="code-line">    <span class="code-keyword">if</span> (ResultHelper.<span class="code-function">TryCreateFailure</span>&lt;TResponse&gt;(<span class="code-keyword">nameof</span>(Result.GovernanceBlocked),</span>
-<span class="code-line">            decision.Reason, <span class="code-keyword">out var</span> blocked)) <span class="code-keyword">return</span> blocked;</span>
-<span class="code-line"></span>
-<span class="code-line">    <span class="code-keyword">throw new</span> InvalidOperationException($<span class="code-string">"Governance policy denied: {decision.Reason}"</span>);</span>
+<span class="code-line">    <span class="code-keyword">return await</span> <span class="code-function">ReportOutcomeAndApplyPolicyAsync</span>(admissionPipeline, admission, result);</span>
 <span class="code-line">}</span>
         </code></pre>
       </div>
       <div class="translation-english">
         <span class="translation-label">PLAIN ENGLISH</span>
         <div class="translation-lines">
-          <p class="tl">The behavior&rsquo;s Handle method &mdash; runs for every command in the pipeline.</p>
-          <p class="tl">&nbsp;</p>
-          <p class="tl">First gate: governance only cares about tool requests. Everything else passes through unchanged.</p>
+          <p class="tl">Runs every time the agent calls this tool.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Second gate: if governance is disabled in config, or no policies are loaded, pass through.</p>
+          <p class="tl">Fetch the admission pipeline the current turn published.</p>
+          <p class="tl">No turn in progress (a tool called directly, outside any agent turn)?</p>
+          <p class="tl">Then there is nothing to check against, so run the tool as it is.</p>
           <p class="tl">&nbsp;</p>
+          <p class="tl">Run the six checks: this tool name, these arguments &hellip;</p>
+          <p class="tl">&hellip; in the fixed order shown above.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Pull the agent ID from the ambient execution context (set earlier by AgentContextPropagationBehavior).</p>
+          <p class="tl">If any check refused &hellip;</p>
+          <p class="tl">&hellip; hand the agent a refusal message instead. The tool never runs.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Ask the policy engine: given this agent, this tool, what should happen? Returns a <code>GovernanceDecision</code>.</p>
+          <p class="tl">Every check passed: run the real tool.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">If auditing is on, write a tamper-evident audit record &mdash; agent, tool, decision.</p>
-          <p class="tl">&nbsp;</p>
-          <p class="tl">If the decision is Allow (or any "ok to proceed" verdict like Log/Warn), continue to the inner handler.</p>
-          <p class="tl">&nbsp;</p>
-          <p class="tl">If RequireApproval, branch into the escalation flow &mdash; we&rsquo;ll see this on the next screen.</p>
-          <p class="tl">&nbsp;</p>
-          <p class="tl">Otherwise the decision was Deny (or RateLimit refused). Try to return a structured Result.GovernanceBlocked &hellip;</p>
-          <p class="tl">&hellip; if the response type supports it. Carries the reason string back to the caller.</p>
-          <p class="tl">&nbsp;</p>
-          <p class="tl">If the response type isn&rsquo;t a Result, throw &mdash; better to fail loudly than silently allow.</p>
+          <p class="tl">Record how the call ended, apply any output rules, and return the result.</p>
           <p class="tl">&nbsp;</p>
         </div>
       </div>
@@ -4944,18 +5012,18 @@
     <div class="quiz-container" id="quiz-module8-governance">
       <div class="quiz-question-block"
            data-correct="opt-g2"
-           data-explanation-right="Right. Governance is a per-call decision engine; tool permissions are a static allowlist on the skill. A tool can pass the permission check (it's in AllowedTools) but still be denied by a runtime governance policy that fires only for certain arguments or agents."
-           data-explanation-wrong="Re-read the screen. Tool permissions are about whether the agent is allowed to call this tool AT ALL (from its SKILL.md). Governance is about whether this SPECIFIC call, with these specific arguments, should proceed.">
-        <h3 class="quiz-question">What is the difference between ToolPermission and Governance?</h3>
+           data-explanation-right="Right. Every tool the agent holds is wrapped in GovernedAIFunction, and the wrapper runs the admission checks just before the tool runs, once per call. It is not a MediatR pipeline step."
+           data-explanation-wrong="Re-read the screen. Governance lives in the wrapper around each tool, not in the MediatR pipeline, and it decides before the tool runs, not after.">
+        <h3 class="quiz-question">Where does the governance check run?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="opt-g1" onclick="selectOption(this)">
-            <div class="quiz-option-radio"></div><span>They&rsquo;re the same thing &mdash; Governance is the new name for ToolPermission</span>
+            <div class="quiz-option-radio"></div><span>As one step in the MediatR pipeline, before the command handler</span>
           </button>
           <button class="quiz-option" data-value="opt-g2" onclick="selectOption(this)">
-            <div class="quiz-option-radio"></div><span>ToolPermission is a static allowlist from the skill; Governance is per-call decision based on runtime context</span>
+            <div class="quiz-option-radio"></div><span>In the wrapper around each tool, just before that tool runs, once per call</span>
           </button>
           <button class="quiz-option" data-value="opt-g3" onclick="selectOption(this)">
-            <div class="quiz-option-radio"></div><span>ToolPermission runs after the LLM, Governance runs before</span>
+            <div class="quiz-option-radio"></div><span>After the tool runs, to decide whether to keep its result</span>
           </button>
         </div>
         <div class="quiz-feedback"></div>
@@ -4970,7 +5038,7 @@
        ============================================================ -->
   <div class="screen" id="screen-8-4">
     <h2 class="screen-title">Escalation &mdash; Pause and Ask a Human</h2>
-    <p class="screen-subtitle">When governance returns <code>RequireApproval</code>, the agent pauses. The UI receives a <code>EscalationRequestedEvent</code> over Server-Sent Events. A human votes. The agent resumes &mdash; or fails closed.</p>
+    <p class="screen-subtitle">When tool approval is switched on and governance returns <code>RequireApproval</code>, the agent pauses. The UI receives a <code>EscalationRequestedEvent</code> over Server-Sent Events. A human votes. The call goes ahead, or it is refused.</p>
 
     <p>This is the single most concrete benefit of the whole governance stack: <span class="term" data-definition="Human-in-the-loop (HITL) means a human gets to approve or reject specific agent actions before they happen. It is the difference between an agent that surprises you and an agent that asks first.">human-in-the-loop</span> without the agent permanently blocking on every call. The cost of being safe is one extra <span class="term" data-definition="SSE = Server-Sent Events. A one-way HTTP streaming protocol where the server pushes events to the browser over a long-lived connection. Simpler than WebSockets when only the server needs to push.">SSE</span> event when something risky happens.</p>
 
@@ -5437,8 +5505,8 @@
 
       <div class="quiz-question-block"
            data-correct="opt-q1-c"
-           data-explanation-right="Right. The chain is: governance returns RequireApproval (so the call doesn&rsquo;t go through) &rarr; escalation fires SSE event &rarr; human votes &rarr; result either unblocks the call or fails closed with Result.GovernanceBlocked."
-           data-explanation-wrong="Re-read screen 3 and 4. Governance returns the decision; if it&rsquo;s RequireApproval, the behavior delegates to escalation, which awaits a human vote.">
+           data-explanation-right="Right. The chain is: governance returns RequireApproval (so the call doesn&rsquo;t go through yet) &rarr; with tool approval switched on, escalation fires an SSE event &rarr; human votes &rarr; the call either runs or is refused, and the agent gets a refusal message."
+           data-explanation-wrong="Re-read screens 3 and 4. Governance returns the decision; if it&rsquo;s RequireApproval and tool approval is switched on, the call is routed to escalation, which awaits a human vote.">
         <h3 class="quiz-question">Your agent asks for <code>file_system.write</code> on <code>/etc/hosts</code>. Trace the order of systems that fire.</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="opt-q1-a" onclick="selectOption(this)">
@@ -5448,7 +5516,7 @@
             <div class="quiz-option-radio"></div><span>Drift &rarr; Learnings &rarr; Autonomy &rarr; Governance</span>
           </button>
           <button class="quiz-option" data-value="opt-q1-c" onclick="selectOption(this)">
-            <div class="quiz-option-radio"></div><span>Governance (returns RequireApproval) &rarr; Escalation (asks human) &rarr; human vote &rarr; resume or Result.GovernanceBlocked</span>
+            <div class="quiz-option-radio"></div><span>Governance (returns RequireApproval) &rarr; Escalation (asks human) &rarr; human vote &rarr; the call runs or is refused</span>
           </button>
         </div>
         <div class="quiz-feedback"></div>

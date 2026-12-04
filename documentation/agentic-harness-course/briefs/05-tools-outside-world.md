@@ -92,16 +92,21 @@ if (loadedPlugin?.Declaration.DeniedTools is { Count: > 0 } denied)
     tools = tools.Where(t => !denied.Contains(t.Name, StringComparer.OrdinalIgnoreCase)).ToList();
 ```
 
-### Snippet 2: ToolPermissionBehavior (safety)
+### Snippet 2: ThreePhasePermissionResolver (safety)
 ```csharp
-public class ToolPermissionBehavior<TRequest, TResponse>
-    : IPipelineBehavior<TRequest, TResponse>
-    where TRequest : IToolRequest
+// Called by the tool governor (admission check 2) for each tool call. Not a MediatR behavior.
+public async ValueTask<PermissionDecision> ResolvePermissionAsync(
+    string agentId, string toolName, string? operation = null,
+    IReadOnlyDictionary<string, object?>? parameters = null,
+    CancellationToken cancellationToken = default)
 {
-    // 3-phase permission resolution:
-    // Phase 1: Deny gates — absolute blocks (e.g., .git/, .ssh/)
-    // Phase 2: Ask rules — requires user confirmation
-    // Phase 3: Allow rules — permitted operations
+    // Phase 0: rate limit. Auto-deny a tool refused too many times
+    // Phase 1a: safety gates. A path argument under .git/, .ssh/, .env or .claude/ returns Ask
+    // Phase 1b: deny rules
+    // Phase 1.5: a plugin's authoritative baseline
+    // Phase 2: ask rules
+    // Phase 3: allow rules
+    // No match: Ask
 }
 ```
 
@@ -121,7 +126,7 @@ public sealed record AgentCard
 ## Interactive Elements
 
 - [x] **Data flow animation** — tool resolution chain: Skill → Factory → MCP → Keyed DI → AITool conversion. 6 actors, 8 steps.
-- [x] **Code↔English translation** — ProvisionToolAsync (tool resolution) and ToolPermissionBehavior concept
+- [x] **Code↔English translation** — ProvisionToolAsync (tool resolution) and the ThreePhasePermissionResolver order
 - [x] **Group chat animation** — MCP client/server discovery and invocation (7 messages)
 - [x] **Quiz** — 6 questions: (1) Why does the harness try MCP before keyed DI? (2) Scenario: you add a new tool but the agent can't see it — what did you forget? (3) What does "sandboxed" mean for FileSystemService? (4) Match: MCP vs A2A vs keyed DI — what each does (5) What is the difference between Managed and Injected skill mode for tool resolution? (answer: Managed resolves each declared tool individually via MCP/keyed DI; Injected gets all MCP tools from the plugin's servers and applies governance filters) (6) A plugin's DeniedTools list blocks `delete_file` — can the agent still call it? (answer: No — plugin deny rules emit bypass-immune permission rules at high priority; the tool is filtered out before the agent ever sees it)
 - [x] **Glossary tooltips** — dependency injection, keyed DI, lazy resolution, MCP (Model Context Protocol), A2A (Agent-to-Agent), AITool, ITool, sandbox, allowed base paths, JWT, HTTP transport, AgentCard, tool declaration, fallback, plugin, plugin declaration, plugin.json, AllowedTools, DeniedTools, AutonomyLevel, Managed mode, Injected mode, plugin governance

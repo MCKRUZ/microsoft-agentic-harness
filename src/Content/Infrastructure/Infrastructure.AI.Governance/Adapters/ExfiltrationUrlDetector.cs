@@ -18,7 +18,7 @@ internal sealed partial class ExfiltrationUrlDetector : IResponseSanitizer
     public SanitizationCategory Category => SanitizationCategory.ExfiltrationUrl;
 
     /// <inheritdoc />
-    public SanitizationResult Sanitize(string content, string? toolName = null)
+    public SanitizationResult Sanitize(string content, string? toolName = null, SanitizationBudget? budget = null)
     {
         if (string.IsNullOrEmpty(content))
             return SanitizationResult.Clean(content ?? string.Empty);

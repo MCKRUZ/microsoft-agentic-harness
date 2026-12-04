@@ -35,6 +35,7 @@ public sealed class SkillFileReader : SandboxedSkillFileReaderBase
 {
     private readonly IOptionsMonitor<AppConfig> _appConfig;
     private readonly ILogger<SkillFileReader> _logger;
+    private readonly SandboxFileProbe? _probe;
     private readonly Lock _lock = new();
 
     private string? _cachedSignature;
@@ -46,12 +47,20 @@ public sealed class SkillFileReader : SandboxedSkillFileReaderBase
     /// <param name="appConfig">Monitor over the live configuration supplying the skill content roots.</param>
     /// <param name="logger">Logger for sandbox refusals.</param>
     public SkillFileReader(IOptionsMonitor<AppConfig> appConfig, ILogger<SkillFileReader> logger)
+        : this(appConfig, logger, probe: null)
+    {
+    }
+
+    /// <summary>Lets tests replace the file system the guard asks.</summary>
+    internal SkillFileReader(
+        IOptionsMonitor<AppConfig> appConfig, ILogger<SkillFileReader> logger, SandboxFileProbe? probe)
     {
         ArgumentNullException.ThrowIfNull(appConfig);
         ArgumentNullException.ThrowIfNull(logger);
 
         _appConfig = appConfig;
         _logger = logger;
+        _probe = probe;
     }
 
     /// <inheritdoc />
@@ -79,7 +88,7 @@ public sealed class SkillFileReader : SandboxedSkillFileReaderBase
             // No protected paths: this sandbox permits only skill content roots, and the bundle
             // staging service already refuses a staging root that overlaps a discovery root. The
             // governance-state directory is guarded on the surface that can write to it.
-            var guard = new SandboxedPathGuard(_logger, roots);
+            var guard = new SandboxedPathGuard(_logger, roots, probe: _probe, previous: _cachedGuard);
 
             if (guard.AllowedPathCount == 0)
             {

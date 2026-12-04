@@ -53,6 +53,12 @@ public class FileSystemConfig
     /// Gets or sets the list of base paths the agent file system tool is allowed to access.
     /// All file operations are restricted to paths beneath these directories.
     /// </summary>
+    /// <remarks>
+    /// On Windows, a link alone never makes a network location, or a drive Windows does not list as a
+    /// local disk (such as a mapped drive), reachable. If a path here leads through links to any of
+    /// these, add each one here too, spelled as the link spells it. Otherwise, nothing in the linked
+    /// path is allowed. Adding any path on such a drive lets links lead anywhere on that drive.
+    /// </remarks>
     /// <value>
     /// Default: empty — inherits <c>Logging.LogsBasePath</c> only.
     /// Add project source paths to allow agents to search and read source files.

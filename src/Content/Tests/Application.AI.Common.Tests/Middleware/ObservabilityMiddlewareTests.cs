@@ -225,7 +225,7 @@ public class ObservabilityMiddlewareTests
             Times.AtLeastOnce);
     }
 
-    // Issue #592: Anthropic.SDK's IChatClient bridge builds its AdditionalCounts keys from
+    // Issue #592: the harness's Claude clients build their AdditionalCounts keys from
     // nameof(Usage.CacheReadInputTokens)/nameof(Usage.CacheCreationInputTokens) — the literal C#
     // property names, PascalCase — not the API's own snake_case wire field names. Reading only the
     // snake_case spelling meant every Claude call (via Foundry or direct) silently reported zero

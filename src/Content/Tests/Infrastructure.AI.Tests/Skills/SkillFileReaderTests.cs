@@ -49,6 +49,20 @@ public sealed class SkillFileReaderTests : IDisposable
             Directory.Delete(_root, recursive: true);
     }
 
+    [SkippableTheory]
+    [InlineData(@"D:\shared \skills")]
+    [InlineData(@"\\?\Volume{0}\skills")]
+    public void DirectoryExists_OneConfiguredRootIsUnusable_TheOtherRootsStillWork(string badRoot)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Only Windows gives these paths two meanings.");
+        var config = new AppConfig();
+        config.AI.Skills.BasePath = _skillsRoot;
+        config.AI.Skills.AdditionalPaths = [badRoot];
+        var reader = new SkillFileReader(new OptionsMonitorStub(config), NullLogger<SkillFileReader>.Instance);
+
+        reader.DirectoryExists(_skillsRoot).Should().BeTrue();
+    }
+
     [Fact]
     public void ReadText_SkillManifestInsideConfiguredSkillRoot_IsRead()
     {

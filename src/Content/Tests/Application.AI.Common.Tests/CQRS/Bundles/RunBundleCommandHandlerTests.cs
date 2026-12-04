@@ -171,6 +171,22 @@ public sealed class RunBundleCommandHandlerTests
     }
 
     [Fact]
+    public async Task Handle_WithCallerTenant_CarriesItOntoTheRunRecord()
+    {
+        // A queued run executes on a background worker after the request is gone, so the record is the
+        // only place the caller's tenant survives. Dropped here, the run executes under the default tenant.
+        _handleStore.Setup(h => h.GetOwner("handle-1")).Returns("owner-1");
+        _handleStore.Setup(h => h.TryGet("handle-1")).Returns(Staged());
+        AcceptCreate();
+
+        var result = await BuildSut(enabled: true)
+            .Handle(Command() with { TenantId = "tenant-a" }, CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        _created!.TenantId.Should().Be("tenant-a");
+    }
+
+    [Fact]
     public async Task Handle_WithoutConversationId_LeavesTheRunSelfContainedAndNeverTouchesTheStore()
     {
         // A one-shot run must not consult the transcript store at all — reaching it would make every

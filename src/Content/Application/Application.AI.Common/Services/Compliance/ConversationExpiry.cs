@@ -75,7 +75,7 @@ public sealed class ConversationExpiry : IConversationExpiry
         ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentNullException.ThrowIfNull(logger);
 
-        _erasers = erasers.OfType<IPersonalDataEraser>()
+        _erasers = PersonalDataRegistrations.DistinctErasers(erasers)
             .Where(e => e.ErasureReach == ErasureReach.NamedConversations)
             .ToList();
         _source = sources.OfType<IIdleConversationSource>().FirstOrDefault();

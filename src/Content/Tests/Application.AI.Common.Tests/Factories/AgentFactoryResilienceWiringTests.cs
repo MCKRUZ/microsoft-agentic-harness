@@ -220,6 +220,29 @@ public sealed class AgentFactoryResilienceWiringTests
             Times.Once);
     }
 
+    [Theory]
+    [InlineData(AIAgentFrameworkClientType.PersistentAgents, null)]
+    [InlineData(AIAgentFrameworkClientType.AzureOpenAI, "custom-model")]
+    public async Task CreateAgentAsync_AgentCannotUseTheStashedClient_StillChecksAvailability(
+        AIAgentFrameworkClientType clientType, string? deployment)
+    {
+        var (factory, chatClientFactory) = CreateAgentFactory(new FakeChatClient());
+        chatClientFactory.Setup(f => f.IsAvailable(clientType)).Returns(false);
+        chatClientFactory.Setup(f => f.GetAvailableProviders())
+            .Returns(new Dictionary<AIAgentFrameworkClientType, bool>());
+
+        var act = () => factory.CreateAgentAsync(new AgentExecutionContext
+        {
+            Name = "agent",
+            AIAgentFrameworkType = clientType,
+            DeploymentName = deployment,
+            AgentId = "agent-123",
+            AdditionalProperties = new Dictionary<string, object> { [ResilientClientKey] = new FakeChatClient() }
+        });
+
+        await act.Should().ThrowAsync<Application.AI.Common.Exceptions.AiProviderNotConfiguredException>();
+    }
+
     // ---------------------------------------------------------------------
     // AgentExecutionContextFactory: config-gated stash
     // ---------------------------------------------------------------------

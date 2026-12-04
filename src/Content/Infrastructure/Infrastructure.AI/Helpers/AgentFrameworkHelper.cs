@@ -1,7 +1,8 @@
 using System.ClientModel;
 using System.ClientModel.Primitives;
+using System.Net;
 using Azure.Core;
-using Infrastructure.AI.Caching;
+using Infrastructure.AI.Clients;
 using OpenAI;
 using OpenAI.Responses;
 
@@ -107,12 +108,29 @@ public static class AgentFrameworkHelper
         ArgumentNullException.ThrowIfNull(resourceEndpoint);
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
 
-        var options = GetOpenAIClientOptions(
-            AzureOpenAIV1Endpoint(resourceEndpoint).AbsoluteUri, disableProviderRetry: disableProviderRetry);
+        var endpoint = AzureOpenAIV1Endpoint(resourceEndpoint);
+        var options = GetOpenAIClientOptions(endpoint.AbsoluteUri, disableProviderRetry: disableProviderRetry);
+
+        if (transport is null && endpoint.Scheme == Uri.UriSchemeHttp)
+            transport = new HttpClientPipelineTransport(CreateLocalHttpClient());
         if (transport is not null) options.Transport = transport;
 
         return new OpenAIClient(new ApiKeyCredential(apiKey), options);
     }
+
+    /// <summary>
+    /// Creates the connection for plain http calls, which must stay on this machine. It never uses a proxy, which
+    /// could read the key and prompt. By default, .NET uses one even for <c>localhost</c>.
+    /// </summary>
+    /// <remarks>
+    /// Like the SDK's own connection, it does not follow redirects, which could lead to another machine, and has
+    /// no time limit. .NET's default of 100 seconds would end a call before the SDK's network timeout does.
+    /// </remarks>
+    internal static HttpClient CreateLocalHttpClient() =>
+        new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
 
     // The v1 base URL for a resource endpoint, with one trailing slash. Accepts the bare resource endpoint
     // (what configuration holds today), one ending in /openai, or one already ending in /openai/v1, so a
@@ -120,14 +138,14 @@ public static class AgentFrameworkHelper
     // path prefix in front (a gateway) is kept.
     //
     // The key travels as a bearer credential, so the endpoint is checked once, here, at startup rather than
-    // discovered as a 404 or a leak later: https only (loopback http is allowed for local stubs), no
-    // credentials, query or fragment in the URL, and not a legacy per-deployment URL, which would build a
-    // route that cannot exist.
+    // discovered as a 404 or a leak later: https only (http that stays on this machine is allowed for local
+    // stubs), no credentials, query or fragment in the URL, and not a legacy per-deployment URL, which would
+    // build a route that cannot exist.
     private static Uri AzureOpenAIV1Endpoint(Uri resourceEndpoint)
     {
         const string setting = "AppConfig:AI:AgentFramework:Endpoint";
 
-        if (resourceEndpoint.Scheme != Uri.UriSchemeHttps && !resourceEndpoint.IsLoopback)
+        if (!IsSafeToSendKeyTo(resourceEndpoint))
             throw new InvalidOperationException(
                 $"{setting} must use https because the API key is sent as a bearer credential (http is allowed only for loopback).");
 
@@ -151,6 +169,25 @@ public static class AgentFrameworkHelper
         };
 
         return new UriBuilder(resourceEndpoint) { Path = v1Path + "/" }.Uri;
+    }
+
+    /// <summary>
+    /// Whether a key can safely be sent to an address: https, or http that stays on this machine. Anyone on the
+    /// network path can read a key sent over plain http. This checks only the address, so a plain http connection
+    /// must also never use a proxy or follow redirects.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Uri.IsLoopback"/> also accepts old-style addresses such as <c>[::127.0.0.1]</c>, which are sent
+    /// out over the network, so an IP address must pass <see cref="IPAddress.IsLoopback"/> too.
+    /// </remarks>
+    internal static bool IsSafeToSendKeyTo(Uri address)
+    {
+        if (address.Scheme == Uri.UriSchemeHttps)
+            return true;
+
+        return address.Scheme == Uri.UriSchemeHttp
+            && address.IsLoopback
+            && (!IPAddress.TryParse(address.DnsSafeHost, out var ip) || IPAddress.IsLoopback(ip));
     }
 
     /// <summary>
@@ -252,19 +289,14 @@ public static class AgentFrameworkHelper
     /// <c>https://openrouter.ai/api/v1</c>). When null/blank/invalid, the SDK default
     /// (<c>https://api.openai.com/v1</c>) is used.
     /// </param>
-    /// <param name="enablePromptCaching">
-    /// When true, adds the <see cref="PromptCachingPipelinePolicy"/> so each chat-completions
-    /// request stamps an Anthropic prompt-cache breakpoint on its system prefix. Intended for
-    /// Claude-via-OpenRouter; harmless against providers that ignore <c>cache_control</c>.
-    /// </param>
     /// <param name="networkTimeoutSeconds">Network timeout in seconds. Default: 300.</param>
     /// <param name="disableProviderRetry">
     /// When true, turns off the SDK's own retry policy, leaving retry entirely to the caller.
     /// </param>
     /// <returns>Configured <see cref="OpenAIClientOptions"/>.</returns>
+    /// <remarks>For prompt caching, use <see cref="PromptCachingOpenAIClient"/> instead.</remarks>
     public static OpenAIClientOptions GetOpenAIClientOptions(
         string? endpoint = null,
-        bool enablePromptCaching = false,
         int networkTimeoutSeconds = DefaultNetworkTimeoutSeconds,
         bool disableProviderRetry = false)
     {
@@ -286,11 +318,6 @@ public static class AgentFrameworkHelper
             }
 
             options.Endpoint = endpointUri;
-        }
-
-        if (enablePromptCaching)
-        {
-            options.AddPolicy(new PromptCachingPipelinePolicy(), PipelinePosition.PerCall);
         }
 
         return options;

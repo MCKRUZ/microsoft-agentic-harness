@@ -71,6 +71,7 @@ public sealed class HarnessAgentInvokerTests
         captured.Should().NotBeNull();
         captured!.AgentName.Should().Be("my-agent");
         captured.UserMessage.Should().Be("user msg");
+        captured.IsUserTurn.Should().BeFalse("evaluation and skill-training turns are not production use");
     }
 
     [Fact]

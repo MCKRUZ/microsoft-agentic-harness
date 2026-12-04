@@ -203,13 +203,13 @@
     <div class="pattern-cards">
       <div class="pattern-card" style="border-top: 3px solid var(--color-actor-1)">
         <div class="pattern-icon" style="background: var(--color-actor-1)">&#x1F6AB;</div>
-        <h4 class="pattern-title">Deny Gates</h4>
-        <p class="pattern-desc">Absolute blocks on Windows system folders &mdash; <code>%WINDIR%</code>, <code>Program Files</code>, <code>System32</code>. No override, no appeal.</p>
+        <h4 class="pattern-title">Deny Rules</h4>
+        <p class="pattern-desc">Rules that refuse a tool outright. A plugin&rsquo;s <code>DeniedTools</code> become deny rules, and no auto-approve mode overrides them.</p>
       </div>
       <div class="pattern-card" style="border-top: 3px solid var(--color-actor-2)">
         <div class="pattern-icon" style="background: var(--color-actor-2)">&#x2753;</div>
         <h4 class="pattern-title">Ask Rules</h4>
-        <p class="pattern-desc">Operations that pause and ask the human for confirmation before proceeding. Like a popup that says &ldquo;Are you sure?&rdquo;</p>
+        <p class="pattern-desc">Operations that pause and ask the human for confirmation before proceeding. Like a popup that says &ldquo;Are you sure?&rdquo; When no rule matches at all, the answer is also Ask.</p>
       </div>
       <div class="pattern-card" style="border-top: 3px solid var(--color-actor-3)">
         <div class="pattern-icon" style="background: var(--color-actor-3)">&#x2705;</div>
@@ -218,46 +218,76 @@
       </div>
     </div>
 
+    <p>
+      One check runs before any rule: <span class="term" data-definition="A safety gate is a protected path. When a tool call's path argument points into one, the permission resolver answers Ask before it even looks at the rules, so no allow rule or autonomy tier can skip the question.">safety gates</span>.
+      When a call&rsquo;s path argument points into a protected folder (<code>.git/</code>, <code>.ssh/</code>, <code>.env</code> or <code>.claude/</code> by default, set in <code>SafetyGatePaths</code>), the resolver answers Ask.
+    </p>
+    <p>
+      The code below is the resolver itself, <code>ThreePhasePermissionResolver</code>, trimmed for the screen: logging is left out and the reason text is shortened.
+      It is not a pipeline step. The tool governor calls it for each tool call, as one of the checks you will meet in the quality-loop module.
+    </p>
+
     <div class="translation-block animate-in">
       <div class="translation-code">
         <span class="translation-label">CODE</span>
         <pre><code>
-<span class="code-line"><span class="code-keyword">public class</span> <span class="code-type">ToolPermissionBehavior</span>&lt;TRequest, TResponse&gt;</span>
-<span class="code-line">    : <span class="code-type">IPipelineBehavior</span>&lt;TRequest, TResponse&gt;</span>
-<span class="code-line">    <span class="code-keyword">where</span> TRequest : notnull</span>
+<span class="code-line"><span class="code-keyword">public async</span> ValueTask&lt;<span class="code-type">PermissionDecision</span>&gt; <span class="code-function">ResolvePermissionAsync</span>(</span>
+<span class="code-line">    <span class="code-keyword">string</span> agentId, <span class="code-keyword">string</span> toolName, <span class="code-keyword">string</span>? operation,</span>
+<span class="code-line">    IReadOnlyDictionary&lt;<span class="code-keyword">string</span>, <span class="code-keyword">object</span>?&gt;? parameters, CancellationToken ct)</span>
 <span class="code-line">{</span>
-<span class="code-line">    <span class="code-keyword">public async</span> Task&lt;TResponse&gt; <span class="code-function">Handle</span>(TRequest request, RequestHandlerDelegate&lt;TResponse&gt; next, CancellationToken ct)</span>
-<span class="code-line">    {</span>
-<span class="code-line">        <span class="code-comment">// Runtime check &mdash; only requests that opt in get gated</span></span>
-<span class="code-line">        <span class="code-keyword">if</span> (request <span class="code-keyword">is not</span> IToolRequest toolRequest) <span class="code-keyword">return await</span> next();</span>
+<span class="code-line">    <span class="code-keyword">if</span> (_denialTracker.<span class="code-function">IsRateLimited</span>(agentId, toolName, operation))</span>
+<span class="code-line">        <span class="code-keyword">return</span> PermissionDecision.<span class="code-function">Deny</span>(<span class="code-string">"... Auto-denied by rate limiter."</span>);</span>
 <span class="code-line"></span>
-<span class="code-line">        <span class="code-comment">// 3-phase resolution via ThreePhasePermissionResolver:</span></span>
-<span class="code-line">        <span class="code-comment">// Phase 1: Deny gates &mdash; absolute blocks (%WINDIR%, Program Files, System32)</span></span>
-<span class="code-line">        <span class="code-comment">// Phase 2: Ask rules &mdash; requires user confirmation</span></span>
-<span class="code-line">        <span class="code-comment">// Phase 3: Allow rules &mdash; permitted operations</span></span>
-<span class="code-line">        <span class="code-keyword">var</span> decision = <span class="code-keyword">await</span> _resolver.<span class="code-function">ResolveAsync</span>(toolRequest, ct);</span>
-<span class="code-line">        <span class="code-keyword">return</span> decision.Allowed ? <span class="code-keyword">await</span> next() : <span class="code-function">CreateRejection</span>(decision);</span>
-<span class="code-line">    }</span>
+<span class="code-line">    <span class="code-keyword">var</span> triggeredGate = _safetyGateRegistry.<span class="code-function">CheckSafetyGate</span>(toolName, parameters);</span>
+<span class="code-line">    <span class="code-keyword">if</span> (triggeredGate <span class="code-keyword">is not null</span>)</span>
+<span class="code-line">        <span class="code-keyword">return</span> PermissionDecision.<span class="code-function">Ask</span>(<span class="code-string">"Safety gate triggered: ..."</span>);</span>
+<span class="code-line"></span>
+<span class="code-line">    <span class="code-keyword">var</span> rules = (<span class="code-keyword">await</span> <span class="code-function">CollectRulesAsync</span>(agentId, ct)).<span class="code-function">OrderBy</span>(r =&gt; r.Priority).<span class="code-function">ToList</span>();</span>
+<span class="code-line"></span>
+<span class="code-line">    <span class="code-keyword">var</span> denyRule = <span class="code-function">FindFirstMatchingRule</span>(rules, toolName, operation, PermissionBehaviorType.Deny);</span>
+<span class="code-line">    <span class="code-keyword">if</span> (denyRule <span class="code-keyword">is not null</span>) <span class="code-keyword">return</span> PermissionDecision.<span class="code-function">Deny</span>(<span class="code-string">"Denied by rule ..."</span>, denyRule);</span>
+<span class="code-line"></span>
+<span class="code-line">    <span class="code-comment">// A plugin's authoritative baseline is checked here (trimmed).</span></span>
+<span class="code-line"></span>
+<span class="code-line">    <span class="code-keyword">var</span> askRule = <span class="code-function">FindFirstMatchingRule</span>(rules, toolName, operation, PermissionBehaviorType.Ask);</span>
+<span class="code-line">    <span class="code-keyword">if</span> (askRule <span class="code-keyword">is not null</span>) <span class="code-keyword">return</span> PermissionDecision.<span class="code-function">Ask</span>(<span class="code-string">"Confirmation required ..."</span>, askRule);</span>
+<span class="code-line"></span>
+<span class="code-line">    <span class="code-keyword">var</span> allowRule = <span class="code-function">FindFirstMatchingRule</span>(rules, toolName, operation, PermissionBehaviorType.Allow);</span>
+<span class="code-line">    <span class="code-keyword">if</span> (allowRule <span class="code-keyword">is not null</span>) <span class="code-keyword">return</span> PermissionDecision.<span class="code-function">Allow</span>(<span class="code-string">"Allowed by rule ..."</span>, allowRule);</span>
+<span class="code-line"></span>
+<span class="code-line">    <span class="code-keyword">return</span> PermissionDecision.<span class="code-function">Ask</span>(<span class="code-string">"No matching permission rule ... Defaulting to Ask."</span>);</span>
 <span class="code-line">}</span>
         </code></pre>
       </div>
       <div class="translation-english">
         <span class="translation-label">PLAIN ENGLISH</span>
         <div class="translation-lines">
-          <p class="tl">This is a permission gatekeeper that runs before every command.</p>
-          <p class="tl">It plugs into the <span class="term" data-definition="A pipeline behavior is middleware that intercepts every request flowing through the system. Like a security checkpoint at an airport &mdash; every passenger (request) must pass through it.">pipeline</span> so no command can skip it.</p>
-          <p class="tl">The constraint is just <code>notnull</code> &mdash; any request can pass through.</p>
+          <p class="tl">The resolver answers one question: may this agent use this tool?</p>
+          <p class="tl">It gets the agent, the tool and the operation &hellip;</p>
+          <p class="tl">&hellip; plus the call&rsquo;s arguments, which the safety gates read.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Inside Handle, the behavior receives the request and a delegate to invoke the next layer.</p>
+          <p class="tl">Has this tool been refused for this agent too many times already?</p>
+          <p class="tl">Then refuse again straight away.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Runtime check: only requests that implement IToolRequest get gated. Everything else short-circuits to the next behavior.</p>
+          <p class="tl">Does a path argument point into a protected folder?</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Otherwise, run the three-phase resolver: deny gates &rarr; ask rules &rarr; allow rules.</p>
+          <p class="tl">Then ask a human, before any rule is consulted.</p>
           <p class="tl">&nbsp;</p>
+          <p class="tl">Gather every rule from every provider, sorted by priority.</p>
           <p class="tl">&nbsp;</p>
+          <p class="tl">Look for a deny rule first &hellip;</p>
+          <p class="tl">&hellip; and refuse if one matches.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Ask the resolver for a decision (allow / ask / deny).</p>
-          <p class="tl">If allowed, run the inner handler. Otherwise, return a structured rejection.</p>
+          <p class="tl">A plugin can set its own starting level for its own tools here.</p>
+          <p class="tl">&nbsp;</p>
+          <p class="tl">Then look for an ask rule &hellip;</p>
+          <p class="tl">&hellip; and ask a human if one matches.</p>
+          <p class="tl">&nbsp;</p>
+          <p class="tl">Then look for an allow rule &hellip;</p>
+          <p class="tl">&hellip; and let the call through if one matches.</p>
+          <p class="tl">&nbsp;</p>
+          <p class="tl">Nothing matched: the safe default is to ask.</p>
+          <p class="tl">&nbsp;</p>
         </div>
       </div>
     </div>
@@ -267,7 +297,9 @@
       <div class="callout-content">
         <strong class="callout-title">Defense in Depth</strong>
         <p>
-          This 3-phase pattern &mdash; deny, then ask, then allow &mdash; is a classic security strategy called
+          The order is fixed: the rate limit, then safety gates, then deny rules, then ask rules, then allow rules, and Ask when nothing matches.
+          Deny rules are checked before ask and allow rules, so a broad allow rule can never cancel a specific deny.
+          Layering checks like this is a classic security strategy called
           <span class="term" data-definition="Defense in depth means having multiple layers of protection so that if one layer fails, the next one catches the problem. Like a castle with a moat, a wall, and guards inside.">defense in depth</span>.
           Even if one check has a bug, the others still protect you.
         </p>

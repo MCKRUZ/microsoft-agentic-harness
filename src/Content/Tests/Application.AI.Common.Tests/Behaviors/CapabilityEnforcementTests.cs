@@ -62,6 +62,12 @@ public sealed class CapabilityEnforcementTests
     private static (ToolPermissionProfileResolver Resolver, CapabilityEnforcer Enforcer) Build(
         SandboxConfig? config,
         Mock<ILogger<CapabilityEnforcer>>? logger,
+        params (string Name, ITool Tool)[] tools) => Build(config, logger, null, tools);
+
+    private static (ToolPermissionProfileResolver Resolver, CapabilityEnforcer Enforcer) Build(
+        SandboxConfig? config,
+        Mock<ILogger<CapabilityEnforcer>>? logger,
+        IPathCanonicalizer? canonicalizer,
         params (string Name, ITool Tool)[] tools)
     {
         var services = new ServiceCollection();
@@ -79,7 +85,8 @@ public sealed class CapabilityEnforcementTests
             services.BuildServiceProvider(), new HashSet<string>(tools.Select(t => t.Name)));
         var resolver = new ToolPermissionProfileResolver(
             lookup, configMock.Object, NullLogger<ToolPermissionProfileResolver>.Instance);
-        var enforcer = new CapabilityEnforcer(resolver, (logger ?? new Mock<ILogger<CapabilityEnforcer>>()).Object);
+        var enforcer = new CapabilityEnforcer(
+            resolver, (logger ?? new Mock<ILogger<CapabilityEnforcer>>()).Object, canonicalizer);
         return (resolver, enforcer);
     }
 
@@ -89,6 +96,240 @@ public sealed class CapabilityEnforcementTests
             i.Arguments.Count > 2 &&
             i.Arguments[2] is not null &&
             i.Arguments[2]!.ToString()!.Contains(substring, StringComparison.Ordinal));
+
+    // --- Requested Path Contact ---
+
+    private const ToolCapability AllFileToolCapabilities =
+        ToolCapability.FileRead | ToolCapability.FileWrite | ToolCapability.NetworkAccess;
+
+    private static SandboxConfig PathLimits(string[] allowed, string[] denied) => new()
+    {
+        ToolOverrides = new()
+        {
+            ["file_system"] = new ToolOverrideConfig { AllowedPaths = [.. allowed], DeniedPaths = [.. denied] }
+        }
+    };
+
+    [Theory]
+    [InlineData(@"\\blocked\share\x", false)]
+    [InlineData("//blocked/share/x", false)]
+    [InlineData(@"\\?\UNC\blocked\share\x", false)]
+    [InlineData(@"\\.\pipe\blocked", false)]
+    [InlineData(@"\\blocked\share\x", true)]
+    [InlineData("//blocked/share/x", true)]
+    [InlineData(@"\\?\UNC\blocked\share\x", true)]
+    [InlineData(@"\\.\pipe\blocked", true)]
+    public async Task EnforceAsync_NetworkOrDevicePathNotConfigured_IsRefusedFromItsTextAlone(
+        string path, bool denyListOnly)
+    {
+        // Only Windows has network and device path forms.
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var limits = denyListOnly
+            ? PathLimits([], [@"C:\sandbox\secrets"])
+            : PathLimits([@"C:\sandbox"], []);
+        var (_, enforcer) = Build(limits, null, null, ("file_system", FileTool()));
+
+        var result = await enforcer.EnforceAsync("file_system", AllFileToolCapabilities, [path]);
+
+        result.IsSuccess.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EnforceAsync_RequestedPath_IsNeverGivenToTheMethodThatMayInspectAnything(bool refuses)
+    {
+        var requested = OperatingSystem.IsWindows() ? @"C:\sandbox\requested" : "/sandbox/requested";
+        var denied = OperatingSystem.IsWindows() ? @"C:\denied" : "/denied";
+        var canonicalizer = new RecordingCanonicalizer { RefusesRequests = refuses };
+        var (_, enforcer) = Build(
+            PathLimits([], [denied]), null, canonicalizer, ("file_system", FileTool()));
+
+        var result = await enforcer.EnforceAsync("file_system", AllFileToolCapabilities, [requested]);
+
+        result.IsSuccess.Should().Be(!refuses);
+        canonicalizer.Asked.Should().Equal([denied], "only configured paths may be inspected freely");
+    }
+
+    [Fact]
+    public async Task EnforceAsync_NetworkPathInsideConfiguredAllowPath_IsStillAllowed()
+    {
+        // Only Windows has network path forms.
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var (_, enforcer) = Build(
+            PathLimits([@"\\trusted\share"], []), null, null, ("file_system", FileTool()));
+
+        var result = await enforcer.EnforceAsync(
+            "file_system", AllFileToolCapabilities, [@"\\trusted\share\x"]);
+
+        result.IsSuccess.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(@"\\?\C:\sandbox", @"C:\sandbox\x", true)]
+    [InlineData(@"\\?\C:\sandbox", @"C:\elsewhere\x", false)]
+    [InlineData(@"\\?\UNC\trusted\share", @"\\trusted\share\x", true)]
+    public async Task EnforceAsync_ConfiguredPathWithExtendedPrefix_MeansItsPlainForm(
+        string configured, string requested, bool isInside)
+    {
+        // Only Windows has the extended prefix.
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        foreach (var canonicalizer in new[] { null, new RecordingCanonicalizer() })
+        {
+            var (_, allowing) = Build(
+                PathLimits([configured], []), null, canonicalizer, ("file_system", FileTool()));
+            (await allowing.EnforceAsync("file_system", AllFileToolCapabilities, [requested]))
+                .IsSuccess.Should().Be(isInside);
+
+            if (requested.StartsWith('\\'))
+                continue;
+
+            var (_, denying) = Build(
+                PathLimits([], [configured]), null, canonicalizer, ("file_system", FileTool()));
+            (await denying.EnforceAsync("file_system", AllFileToolCapabilities, [requested]))
+                .IsSuccess.Should().Be(!isInside);
+        }
+    }
+
+    // Local only: if this check were ever lost, the runtime would look this path up for real.
+    [Fact]
+    public async Task EnforceAsync_ShortNameWithNothingToExpandIt_IsRefusedRatherThanLookedUp()
+    {
+        const string path = @"C:\sandbox\NAMEOF~1\x";
+
+        // Only Windows has short names.
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var (_, enforcer) = Build(
+            PathLimits([], [@"C:\sandbox\secrets"]), null, null, ("file_system", FileTool()));
+
+        var refused = await enforcer.EnforceAsync("file_system", AllFileToolCapabilities, [path]);
+        var control = await enforcer.EnforceAsync(
+            "file_system", AllFileToolCapabilities, [@"C:\sandbox\work\x"]);
+
+        refused.IsSuccess.Should().BeFalse("left unexpanded it could name the denied directory");
+        control.IsSuccess.Should().BeTrue("the control must show an ordinary request passes");
+    }
+
+    [Theory]
+    [InlineData(typeof(IOException))]
+    [InlineData(typeof(UnauthorizedAccessException))]
+    public async Task EnforceAsync_CanonicalizerFails_IsRefusedRatherThanThrown(Type failure)
+    {
+        var path = OperatingSystem.IsWindows() ? @"C:\sandbox\x" : "/sandbox/x";
+        var canonicalizer = new Mock<IPathCanonicalizer>();
+        canonicalizer.Setup(c => c.Canonicalize(It.IsAny<string>())).Returns<string>(p => p);
+        canonicalizer.Setup(c => c.CanonicalizeRequest(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>()))
+            .Throws((Exception)Activator.CreateInstance(failure)!);
+        var (_, enforcer) = Build(
+            PathLimits([path], []), null, canonicalizer.Object, ("file_system", FileTool()));
+
+        var result = await enforcer.EnforceAsync("file_system", AllFileToolCapabilities, [path]);
+
+        result.IsSuccess.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task EnforceAsync_DenyPathThatCannotBeResolved_RefusesRatherThanIgnoringTheRule()
+    {
+        var denied = OperatingSystem.IsWindows() ? @"C:\denied" : "/denied";
+        var requested = OperatingSystem.IsWindows() ? @"C:\sandbox\x" : "/sandbox/x";
+        string? resolved = denied;
+        var canonicalizer = new Mock<IPathCanonicalizer>();
+        canonicalizer.Setup(c => c.Canonicalize(denied)).Returns(() => resolved!);
+        canonicalizer.Setup(c => c.CanonicalizeRequest(requested, It.IsAny<IReadOnlyList<string>>()))
+            .Returns(requested);
+        var (_, enforcer) = Build(
+            PathLimits([], [denied]), null, canonicalizer.Object, ("file_system", FileTool()));
+
+        var control = await enforcer.EnforceAsync("file_system", AllFileToolCapabilities, [requested]);
+        resolved = null;
+        var refused = await enforcer.EnforceAsync("file_system", AllFileToolCapabilities, [requested]);
+
+        control.IsSuccess.Should().BeTrue("the control must show a resolved rule does not match this request");
+        refused.IsSuccess.Should().BeFalse("where the denied folder really is cannot be ruled out");
+    }
+
+    // Local only, like the test above.
+    [Fact]
+    public async Task EnforceAsync_DenyPathWithShortNameAndNothingToExpandIt_RefusesRatherThanIgnoringTheRule()
+    {
+        // Only Windows has short names.
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var (_, enforcer) = Build(
+            PathLimits([], [@"C:\sandbox\NAMEOF~1"]), null, null, ("file_system", FileTool()));
+
+        var result = await enforcer.EnforceAsync(
+            "file_system", AllFileToolCapabilities, [@"C:\sandbox\name-of-the-folder\x"]);
+
+        result.IsSuccess.Should().BeFalse("left unexpanded, the rule could miss the folder it names");
+    }
+
+    [Theory]
+    [InlineData(@"C:\sandbox\secrets \")]
+    [InlineData(@"C:\sandbox\secrets::$INDEX_ALLOCATION")]
+    [InlineData(@"\\?\Volume{0}\secrets")]
+    public async Task EnforceAsync_DenyPathWithTwoMeanings_RefusesRatherThanIgnoringTheRule(string denied)
+    {
+        // Only Windows gives these paths two meanings.
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var (_, enforcer) = Build(
+            PathLimits([], [denied]), null, new RecordingCanonicalizer(), ("file_system", FileTool()));
+
+        var result = await enforcer.EnforceAsync(
+            "file_system", AllFileToolCapabilities, [@"C:\sandbox\secrets\x"]);
+
+        result.IsSuccess.Should().BeFalse("a deny rule that cannot be read must not become a rule that does nothing");
+    }
+
+    [Theory]
+    [InlineData(@"C:\sandbox\NUL")]
+    [InlineData(@"C:\sandbox\work \x")]
+    [InlineData(@"C:\sandbox\work \")]
+    [InlineData(@"C:\sandbox\secrets::$INDEX_ALLOCATION")]
+    public async Task EnforceAsync_RequestWithTwoMeanings_IsRefusedFromItsTextAlone(string path)
+    {
+        // Only Windows gives these paths two meanings.
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var (_, enforcer) = Build(
+            PathLimits([], [@"C:\sandbox\secrets"]), null, null, ("file_system", FileTool()));
+
+        var refused = await enforcer.EnforceAsync("file_system", AllFileToolCapabilities, [path]);
+        var control = await enforcer.EnforceAsync(
+            "file_system", AllFileToolCapabilities, [@"C:\sandbox\work\x"]);
+
+        refused.IsSuccess.Should().BeFalse();
+        control.IsSuccess.Should().BeTrue("the control must show an ordinary request passes");
+    }
+
+    private sealed class RecordingCanonicalizer : IPathCanonicalizer
+    {
+        public List<string> Asked { get; } = [];
+
+        public string Canonicalize(string normalizedPath)
+        {
+            Asked.Add(normalizedPath);
+            return normalizedPath;
+        }
+
+        public bool RefusesRequests { get; init; }
+
+        public string? CanonicalizeRequest(string path, IReadOnlyList<string> trustedPaths) =>
+            RefusesRequests ? null : path;
+    }
 
     // --- Capability Checks ---
 

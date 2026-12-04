@@ -276,6 +276,75 @@ public class ExecuteAgentTurnCommandHandlerTests
     }
 
     [Fact]
+    public async Task Handle_CompletedTurn_CarriesSkillActivityForEvidence()
+    {
+        var agent = new TestableAIAgent(_ => new AgentResponse(
+        [
+            new ChatMessage(ChatRole.Assistant,
+            [
+                new FunctionCallContent("call-1", Microsoft.Agents.AI.AgentSkillsProvider.LoadSkillToolName,
+                    new Dictionary<string, object?> { ["skillName"] = "Researcher" }),
+                new FunctionCallContent("call-2", "search", new Dictionary<string, object?> { ["q"] = "weather" }),
+            ]),
+            new ChatMessage(ChatRole.Tool,
+            [
+                new FunctionResultContent("call-1", "loaded"),
+                new FunctionResultContent("call-2", "Error: Function failed.") { Exception = new InvalidOperationException("boom") },
+            ]),
+            new ChatMessage(ChatRole.Assistant, "done"),
+        ]));
+        _agentCache
+            .Setup(c => c.GetOrCreateAsync(
+                It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<SkillAgentOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(agent);
+        var trace = new Domain.AI.Governance.GovernanceTrace
+        {
+            ToolDecisions =
+            [
+                new Domain.AI.Governance.ToolDecisionRecord("delete_file", Domain.AI.Governance.ToolDecisionOutcome.Denied,
+                    "not allowed", Domain.AI.Changes.BlastRadius.Trivial, false, false, true),
+            ]
+        };
+
+        var result = await CreateHandlerWithTrace(trace).Handle(CreateCommand(), CancellationToken.None);
+
+        result.SkillActivity.Should().BeEquivalentTo(new Domain.AI.SkillEvidence.TurnSkillActivity
+        {
+            LoadedSkillNames = ["Researcher"],
+            ToolUses =
+            [
+                new Domain.AI.SkillEvidence.SkillToolUse(
+                    Microsoft.Agents.AI.AgentSkillsProvider.LoadSkillToolName, Domain.AI.SkillEvidence.ToolUseStatus.Returned, 0),
+                new Domain.AI.SkillEvidence.SkillToolUse("search", Domain.AI.SkillEvidence.ToolUseStatus.Threw, 1),
+            ],
+            DeniedToolNames = ["delete_file"],
+            Outcome = Domain.AI.SkillEvidence.SkillEvidenceOutcome.Succeeded,
+        });
+    }
+
+    private ExecuteAgentTurnCommandHandler CreateHandlerWithTrace(Domain.AI.Governance.GovernanceTrace trace)
+    {
+        var usageCapture = new Mock<ILlmUsageCapture>();
+        usageCapture.Setup(c => c.TakeSnapshot())
+            .Returns(new LlmUsageSnapshot(0, 0, 0, 0, null, 0m, 0m, Array.Empty<string>()));
+
+        return new ExecuteAgentTurnCommandHandler(
+            _agentCache.Object,
+            Mock.Of<Application.AI.Common.Interfaces.Governance.IToolCallAdmissionPipeline>(p => p.GetTrace() == trace),
+            _agentRegistry.Object,
+            new Mock<ISkillMetadataRegistry>().Object,
+            new Application.AI.Common.Services.Context.ConversationRegistrationTracker(),
+            new Mock<IObservabilityStore>().Object,
+            usageCapture.Object,
+            new DefaultContextSnapshotComputer(),
+            new NullContextSnapshotNotifier(),
+            TimeProvider.System,
+            NullLogger<ExecuteAgentTurnCommandHandler>.Instance,
+            new PassthroughToolCallReplayTreatment(),
+            Mock.Of<Application.Core.Orchestration.Magentic.IMagenticAgentTurnRunner>());
+    }
+
+    [Fact]
     public async Task Handle_StreamingRunWithToolCall_PopulatesTreatedToolCallsOnResult()
     {
         // Arrange — the streaming path never produces an AgentResponse to extract from, so this

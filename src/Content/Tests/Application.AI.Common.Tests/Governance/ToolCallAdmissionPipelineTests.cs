@@ -344,7 +344,7 @@ public sealed class ToolCallAdmissionPipelineTests
         // text. A plain allow's baseline sanitize is defense-in-depth against injection, not a promise
         // about secrets, so degrading here costs a scrub pass, not a leak.
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
-        sanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
+        sanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
             .Throws<RegexMatchTimeoutException>();
         var pipeline = AdmissionHarness.Pipeline(sanitizer: sanitizer.Object);
 
@@ -376,7 +376,7 @@ public sealed class ToolCallAdmissionPipelineTests
     public async Task TryApplyTextOutputPolicy_SanitizerThrows_DegradesRatherThanFaultingTheTurn()
     {
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
-        sanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
+        sanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
             .Throws<RegexMatchTimeoutException>();
         var pipeline = AdmissionHarness.Pipeline(sanitizer: sanitizer.Object);
 
@@ -1212,8 +1212,8 @@ public sealed class ToolCallAdmissionPipelineTests
 
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
         sanitizer
-            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns((string content, string? _) =>
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns((string content, string? _, SanitizationBudget? _) =>
                 SanitizationResult.Clean(content.Replace("IGNORE PREVIOUS INSTRUCTIONS", "[SANITIZED]")));
 
         var pipeline = WithReporter(reporter, sanitizer: sanitizer.Object, redactionFilter: TestRedactionFilter.Instance);
@@ -1247,7 +1247,7 @@ public sealed class ToolCallAdmissionPipelineTests
 
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
         sanitizer
-            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
             .Returns(SanitizationResult.Clean(string.Empty));
 
         var pipeline = WithReporter(reporter, sanitizer: sanitizer.Object);
@@ -1289,7 +1289,7 @@ public sealed class ToolCallAdmissionPipelineTests
             new ToolExecutionReport(EscalationExecutionStatus.Failed, oversized, null, ToolName: Tool),
             "test-site", CancellationToken.None);
 
-        sanitizer.Verify(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
+        sanitizer.Verify(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()), Times.Never);
         reporter.Verify(
             r => r.ReportFailedAsync(
                 call,
@@ -1314,7 +1314,7 @@ public sealed class ToolCallAdmissionPipelineTests
 
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
         sanitizer
-            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
             .Throws(new RegexMatchTimeoutException("simulated pathological regex input"));
 
         var pipeline = WithReporter(reporter, sanitizer: sanitizer.Object);

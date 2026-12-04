@@ -256,5 +256,6 @@ public sealed class TokenBudgetBehaviorTests
         public int InputTokens { get; init; }
         public int OutputTokens { get; init; }
         public IReadOnlyList<string> SkillIds { get; init; } = [];
+        public Domain.AI.SkillEvidence.TurnSkillActivity SkillActivity { get; init; } = Domain.AI.SkillEvidence.TurnSkillActivity.Empty;
     }
 }

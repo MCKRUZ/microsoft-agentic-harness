@@ -69,8 +69,8 @@ public sealed class SkillSearchPathResolverTests
     [Fact]
     public void Resolve_ChecksExistenceThroughTheSandboxedReader_NotRawDirectoryExists()
     {
-        // The deliberate difference from AgentSearchPathResolver: this resolver must route through
-        // ISkillFileReader (issue #247's sandbox), never raw Directory.Exists.
+        // This resolver must route through ISkillFileReader (issue #247's sandbox), never raw
+        // Directory.Exists. Unlike AgentSearchPathResolver, it lets a refusal propagate.
         var realPath = Path.Combine(Path.GetTempPath(), $"skills-resolver-sandboxed-{Guid.NewGuid():N}");
         Directory.CreateDirectory(realPath);
         try

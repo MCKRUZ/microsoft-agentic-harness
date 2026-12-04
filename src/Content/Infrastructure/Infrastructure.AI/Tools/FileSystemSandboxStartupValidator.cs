@@ -137,8 +137,8 @@ public sealed class FileSystemSandboxStartupValidator : IHostedService
 
     /// <inheritdoc />
     /// <exception cref="InvalidOperationException">
-    /// A protected harness-state directory lies inside an allowed base path, or protected
-    /// directories are configured on a platform where the hard-link control cannot run.
+    /// A protected harness-state directory is not a usable path, or lies inside an allowed base path,
+    /// or protected directories are configured on a platform where the hard-link control cannot run.
     /// </exception>
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -216,23 +216,27 @@ public sealed class FileSystemSandboxStartupValidator : IHostedService
     /// nested under, the latter.
     /// </summary>
     /// <remarks>
-    /// Both sides are canonicalized first, using the same resolver <see cref="FileSystemService"/>
-    /// applies at runtime, so an overlap reached through a symlinked or 8.3-aliased parent is
+    /// Both sides are resolved first, by the same <see cref="SandboxPathCanonicalizer"/> that
+    /// <see cref="FileSystemService"/> uses at runtime, so an overlap reached through a symlinked or 8.3-aliased parent is
     /// still detected. Only this direction is checked: a protected directory <em>containing</em>
     /// an allowed base path is incoherent but not exploitable, since the deny list wins over the
-    /// allowlist and every path under it is refused anyway.
+    /// allowlist and every path under it is refused anyway. An allowed base path that is not usable
+    /// is skipped, because the sandbox leaves it out too. A protected directory whose real location
+    /// is not known could overlap anything, so it stops the host from starting.
     /// </remarks>
     private List<SandboxOverlap> FindOverlaps()
     {
-        var canonicalBases = _allowedBasePaths
-            .Where(p => !string.IsNullOrWhiteSpace(p))
-            .Select(p => SandboxPathCanonicalizer.Canonicalize(PathScope.Normalize(p)))
-            .ToList();
+        var canonicalizer = new SandboxPathCanonicalizer(_allowedBasePaths);
+        var canonicalBases = canonicalizer.Roots.Select(root => root.Location).OfType<string>().ToList();
 
         return (from protectedPath in _protectedPaths
                 where !string.IsNullOrWhiteSpace(protectedPath)
-                let canonicalProtected =
-                    SandboxPathCanonicalizer.Canonicalize(PathScope.Normalize(protectedPath))
+                let canonicalProtected = canonicalizer.CanonicalizeSetting(protectedPath)
+                    ?? throw new InvalidOperationException(
+                        $"The protected harness-state directory '{protectedPath}' is not a usable path, or " +
+                        "its real location cannot be found, so the file-system tool cannot protect it. " +
+                        "Correct the configured path, or let this account inspect each directory and link " +
+                        "in it. On Windows, that needs the \"Read attributes\" permission.")
                 from basePath in canonicalBases
                 where PathScope.IsSameOrUnderNormalized(canonicalProtected, basePath)
                 select new SandboxOverlap(canonicalProtected, basePath))

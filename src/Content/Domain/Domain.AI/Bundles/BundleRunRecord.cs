@@ -44,6 +44,13 @@ public sealed record BundleRunRecord
     public required string OwnerId { get; init; }
 
     /// <summary>
+    /// Tenant of the caller that created this run, when the host resolves one. A queued run executes on a
+    /// background worker after the request that started it has ended, so this record is the only place the
+    /// tenant survives; the run is executed under it, alongside <see cref="OwnerId"/>.
+    /// </summary>
+    public string? TenantId { get; init; }
+
+    /// <summary>
     /// The ephemeral agent's id (its <c>AGENT.md</c> id), captured from the staged bundle at enqueue time
     /// so the dispatcher can name it to <c>RunConversationCommand</c> without re-reading the bundle.
     /// </summary>

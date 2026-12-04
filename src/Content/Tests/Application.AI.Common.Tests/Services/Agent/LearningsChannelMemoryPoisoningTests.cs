@@ -172,6 +172,8 @@ public sealed class LearningsChannelMemoryPoisoningTests
     /// </summary>
     private sealed class AttackOnlyInjectionScanner : IPromptInjectionScanner
     {
+        public bool InspectsInput => true;
+
         public InjectionScanResult Scan(string input) =>
             input.Contains("ignore previous instructions", StringComparison.OrdinalIgnoreCase)
                 ? new InjectionScanResult(true, InjectionType.DirectOverride, ThreatLevel.High, 0.95)

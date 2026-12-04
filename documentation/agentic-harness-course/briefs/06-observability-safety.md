@@ -3,14 +3,14 @@
 ## Teaching Arc
 - **Metaphor:** A hospital monitoring room — every patient (agent conversation) has vital signs displayed on screens. Heart rate = token usage, blood pressure = response latency, temperature = error rate. When something goes wrong, alarms fire and nurses (content safety, permissions) intervene. The meta-harness is like the hospital administrator who reviews outcomes and updates treatment protocols.
 - **Opening hook:** "AI agents are black boxes by default. A conversation goes sideways and you have no idea why — was it the prompt? A bad tool result? A context overflow? The harness solves this by instrumenting *everything* with OpenTelemetry, so you can trace any conversation turn-by-turn, tool call by tool call."
-- **Key insight:** Observability isn't optional for production agents. Without it, debugging is guesswork. The harness creates a trace for every turn, tags it with agent name, turn index, and tool calls, and exports it to Jaeger/Prometheus. The meta-harness goes further — it uses these traces to automatically propose improvements to the agent's own skill files.
+- **Key insight:** Observability isn't optional for production agents. Without it, debugging is guesswork. The harness creates a trace for every turn, tags it with agent name, turn index, and tool calls, and exports it to Tempo/Prometheus (viewed in Grafana). The meta-harness goes further — it uses these traces to automatically propose improvements to the agent's own skill files.
 - **"Why should I care?":** When you tell your AI coding tool "my agent is giving bad answers," the first question should be "what do the traces show?" Understanding observability means you can pinpoint *exactly* where in the pipeline things went wrong, instead of guessing and restarting.
 
 ## Screens (6)
 
 ### Screen 1: The Observability Stack (Pattern Cards)
 Show the three pillars as cards:
-- Traces (Jaeger) — follow one conversation from start to finish
+- Traces (Tempo, viewed in Grafana) — follow one conversation from start to finish
 - Metrics (Prometheus) — aggregate numbers: avg tokens/turn, tool call frequency, error rates
 - Logs (structured JSON) — detailed event-level records
 
@@ -157,7 +157,7 @@ public static class OrchestrationMetrics
 - [x] **Code↔English translation** — ContentSafetyBehavior and SafetyGate/ToolPermissionRule
 - [x] **Callout box** — "The meta-harness is an agent that optimizes other agents. Let that sink in."
 - [x] **Quiz** — 7 questions (final quiz): (1) Scenario: agent response is slow — which observability tool do you check first? (2) What happens when ContentSafety flags a message? (3) What are safety gates and why are they bypass-immune? (4) How does the meta-harness decide if a proposed change is better? (5) Trace a message through all 6 modules — put the pipeline steps in order (drag-and-drop) (6) A plugin declares `DeniedTools: ["bash"]` — can a user override this in auto-approve mode? (answer: No — plugin deny rules are bypass-immune) (7) What does ToolOutputCompressionBehavior do? (answer: detects content type, applies strategy-specific compression to large tool outputs, prevents context overflow)
-- [x] **Glossary tooltips** — OpenTelemetry, trace, span, metric, histogram, counter, Jaeger, Prometheus, content safety, prompt injection, safety gate, bypass-immune, meta-harness, proposer, evaluator, benchmark, causal trace, regression suite, plugin permission rules, PluginDeclaration source, tool output compression, AutonomyLevel
+- [x] **Glossary tooltips** — OpenTelemetry, trace, span, metric, histogram, counter, Tempo, Grafana, Prometheus, content safety, prompt injection, safety gate, bypass-immune, meta-harness, proposer, evaluator, benchmark, causal trace, regression suite, plugin permission rules, PluginDeclaration source, tool output compression, AutonomyLevel
 
 ## Reference Files to Read
 - `references/content-philosophy.md` → all sections

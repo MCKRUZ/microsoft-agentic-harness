@@ -1,5 +1,6 @@
 using Application.AI.Common.Interfaces;
 using Azure.AI.Projects;
+using Infrastructure.AI.Clients;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -69,7 +70,12 @@ public sealed class FoundryAgentProvider : IFoundryAgentProvider
 
         // Non-versioned (direct-inference) Responses agent. The harness middleware pipeline is
         // injected through clientFactory; serviceProvider resolves tool dependencies at invocation.
-        var agent = _projectClient.AsAIAgent(options, clientFactory, _loggerFactory, _serviceProvider);
+        // This client does not come from ChatClientFactory, so the cache marker has to be removed here too.
+        var agent = _projectClient.AsAIAgent(
+            options,
+            inner => clientFactory(new CacheMarkerRemovingChatClient(inner)),
+            _loggerFactory,
+            _serviceProvider);
 
         return Task.FromResult<AIAgent>(agent);
     }

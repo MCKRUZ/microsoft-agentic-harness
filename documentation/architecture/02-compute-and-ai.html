@@ -318,10 +318,9 @@
                                 <td><code>AppConfig:AI:AgentFramework:Endpoint</code> (your Foundry resource)</td>
                                 <td><code>DefaultDeployment</code> is the model id (e.g.
                                     <code>claude-sonnet-4-6</code>). Claude ships through Azure AI Foundry, not a
-                                    direct connection: the Anthropic SDK builds <code>api.anthropic.com</code> URLs, and
-                                    <code>AzureFoundryRewritingHandler</code> rewrites each request to the configured
+                                    direct connection: the official Anthropic SDK sends each request to the configured
                                     Foundry endpoint (native Messages API at <code>/anthropic/v1/messages</code>),
-                                    keeping the <code>x-api-key</code> header.</td>
+                                    with the key in the <code>x-api-key</code> header.</td>
                             </tr>
                             <tr>
                                 <td>Azure AI Foundry (inference)</td>
@@ -361,8 +360,8 @@
                                     <code>https://api.anthropic.com</code></td>
                                 <td>Talks to Anthropic's own API with just <code>AppConfig:AI:AgentFramework:ApiKey</code>,
                                     no Azure AI Foundry relay. <code>DefaultDeployment</code> is the model id (e.g.
-                                    <code>claude-sonnet-4-6</code>). Native prompt caching is enabled automatically
-                                    when <code>EnablePromptCaching</code> is set.</td>
+                                    <code>claude-sonnet-4-6</code>). Native prompt caching is off unless
+                                    <code>EnablePromptCaching</code> is set.</td>
                             </tr>
                         </tbody>
                     </table>

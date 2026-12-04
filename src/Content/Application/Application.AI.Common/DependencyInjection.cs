@@ -126,6 +126,7 @@ public static class DependencyInjection
             .AddTransient(typeof(IPipelineBehavior<,>), typeof(KnowledgeExtractionBehavior<,>))
             .AddTransient(typeof(IPipelineBehavior<,>), typeof(WorkEpisodeCaptureBehavior<,>))
             .AddTransient(typeof(IPipelineBehavior<,>), typeof(SkillEffectivenessTrackingBehavior<,>))
+            .AddTransient(typeof(IPipelineBehavior<,>), typeof(SkillEvidenceCaptureBehavior<,>))
             .AddTransient(typeof(IPipelineBehavior<,>), typeof(PromptUsageTrackingBehavior<,>));
 
         // Shared bounded-key-set-gated first-party ITool lookup — the one place ToolCapabilityResolver

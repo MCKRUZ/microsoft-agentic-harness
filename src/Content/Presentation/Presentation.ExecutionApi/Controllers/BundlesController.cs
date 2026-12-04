@@ -102,6 +102,7 @@ public sealed class BundlesController : ControllerBase
             ConversationId = request.ConversationId,
             Envelope = envelope,
             OwnerId = callerId,
+            TenantId = User.GetTenantId(),
             Stream = request.Stream
         }, cancellationToken).ConfigureAwait(false);
 

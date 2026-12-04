@@ -70,8 +70,10 @@ public static partial class DependencyInjection
         // Conversations nobody has used for the configured period are deleted with what belongs to them (#901). The
         // idle-conversation source is forwarded from whichever store the branch below registers; a replacement store that
         // cannot list idle conversations forwards null, and then nothing expires. The sweep is registered unconditionally
-        // and reads its switch live, like the budget sweep.
-        services.AddScoped<IIdleConversationSource>(sp => (sp.GetService<IConversationStore>() as IIdleConversationSource)!);
+        // and reads its switch live, like the budget sweep. The holder keeps a closing scope from disposing the store.
+        services.AddScoped<IIdleConversationSource>(sp => sp.GetService<IConversationStore>() is IIdleConversationSource source
+            ? new ForwardedIdleConversationSource(source)
+            : null!);
         services.AddScoped<IConversationExpiry, ConversationExpiry>();
         services.AddHostedService<ConversationRetentionService>();
 

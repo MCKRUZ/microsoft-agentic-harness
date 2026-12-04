@@ -64,6 +64,9 @@ public sealed class AgentMetadataParser
     /// <exception cref="Application.AI.Common.Exceptions.SkillPathRefusedException">
     /// The path is outside the configured skill content roots.
     /// </exception>
+    /// <exception cref="Application.AI.Common.Exceptions.SkillPathUnavailableException">
+    /// The path belongs to those roots, but cannot be checked right now.
+    /// </exception>
     public AgentDefinition ParseFromFile(string agentFilePath, string baseDirectory)
     {
         var raw = _fileReader.ReadText(agentFilePath);
@@ -190,8 +193,8 @@ public sealed class AgentMetadataParser
     /// for a bundle: <c>BundleStagingService</c>'s AGENT.md parse sits inside a plain
     /// <c>catch (Exception ex)</c> that fails the whole bundle — an agent manifest is the bundle's
     /// identity, so refusing the entire bundle when it's poisoned is the intended behaviour, not a
-    /// gap. Discovery-path callers (<c>AgentMetadataRegistry.DiscoverInDirectory</c>) already catch
-    /// generically and skip that one agent, continuing with the rest.
+    /// gap. On the discovery path, <c>AgentDiscovery</c> already catches generically and skips that one
+    /// agent, continuing with the rest.
     /// </remarks>
     private void ScanOrRefuse(string name, string description, string? instructions, string agentFilePath) =>
         ManifestSecurityGate.ScanOrRefuse(

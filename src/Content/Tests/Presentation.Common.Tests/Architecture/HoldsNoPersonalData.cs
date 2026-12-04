@@ -190,6 +190,13 @@ internal static class HoldsNoPersonalData
             "The archiver job: copies finished audit day-files into an archive store and deletes the live copies; it keeps nothing itself.",
             "System.IO.FileStream::.ctor",
             "calls channel Infrastructure.AI.Audit.HashChainedJsonlWriter"),
+        ["Infrastructure.AI/Infrastructure.AI.Conversations.ForwardedIdleConversationSource"] = new(
+            "The holder the idle-conversation registration returns so a closing scope does not dispose the conversation store; it only calls that store, which is declared, and keeps nothing.",
+            "shares Application.AI.Common.Interfaces.Compliance.IIdleConversationSource with store Infrastructure.AI.Conversations.EfCoreConversationStore",
+            "shares Application.AI.Common.Interfaces.Compliance.IIdleConversationSource with store Infrastructure.AI.Conversations.FileSystemConversationStore"),
+        ["Infrastructure.AI/Infrastructure.AI.Planner.ForwardedPlanRunTraceSource"] = new(
+            "The holder the plan run trace registration returns so a closing scope does not dispose the plan store; it only calls that store, which is declared, and keeps nothing.",
+            "shares Application.AI.Common.Interfaces.Compliance.IPlanRunTraceSource with store Infrastructure.AI.Planner.EfCorePlanStateStore"),
         ["Infrastructure.AI/Infrastructure.AI.Conversations.SqliteConversationTurnLease"] = new(
             "Only stamps a lease token and expiry onto conversation rows that EfCoreConversationStore owns, and clears them on release.",
             "Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions::AsNoTracking",

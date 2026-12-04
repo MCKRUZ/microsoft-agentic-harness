@@ -992,7 +992,7 @@ public sealed class DirectToolInvokerTests
         /// </summary>
         public string? ScrubTarget { get; set; }
 
-        public SanitizationResult Sanitize(string content, string? toolName = null)
+        public SanitizationResult Sanitize(string content, string? toolName = null, SanitizationBudget? budget = null)
         {
             if (ScrubTarget is not null)
             {

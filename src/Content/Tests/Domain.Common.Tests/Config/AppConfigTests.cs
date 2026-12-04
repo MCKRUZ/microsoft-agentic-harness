@@ -63,14 +63,6 @@ public class AgentConfigTests
 
         config.DefaultRequestTimeoutSec.Should().Be(30);
     }
-
-    [Fact]
-    public void DefaultTokenBudget_DefaultsTo128K()
-    {
-        var config = new AgentConfig();
-
-        config.DefaultTokenBudget.Should().Be(128_000);
-    }
 }
 
 /// <summary>

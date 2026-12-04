@@ -26,9 +26,18 @@ public static class PersonalDataEraserServiceCollectionExtensions
     /// <item><description>It keeps nothing (a null object, with no descriptor): nothing is registered for it.</description></item>
     /// </list>
     /// <para>
-    /// Scoped, so it can forward to a scoped store as well as a singleton one. <c>EveryErasableStoreReachesTheCoordinatorTests</c>
-    /// proves in the real composition that every store implementing <see cref="IPersonalDataEraser"/> the host resolves
-    /// is one the coordinator receives.
+    /// Scoped, so it can forward to a scoped store as well as a singleton one. The container disposes whatever a scoped
+    /// factory returns when the scope closes, even an instance a singleton registration owns. The registration therefore
+    /// returns a <c>ForwardedPersonalDataEraser</c>, a holder that is not disposable, which leaves disposing the
+    /// store to the store's own registration. <c>PersonalDataRegistrations.DistinctErasers</c> replaces the holder
+    /// with the store before anything compares stores. <c>EveryErasableStoreReachesTheCoordinatorTests</c> proves in the
+    /// real composition that every store implementing <see cref="IPersonalDataEraser"/> the host resolves is one the
+    /// coordinator receives.
+    /// </para>
+    /// <para>
+    /// A store can also be registered as <see cref="IPersonalDataEraser"/> directly. A scoped factory written for that must
+    /// not return an instance another registration owns, such as a singleton it resolved, or the first scope to close
+    /// disposes it for every other request. Use this method to forward to one.
     /// </para>
     /// </remarks>
     /// <typeparam name="TService">The service the store is registered as.</typeparam>
@@ -46,7 +55,7 @@ public static class PersonalDataEraserServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         services.AddScoped(sp => sp.GetService<TService>() switch
         {
-            IPersonalDataEraser eraser => eraser,
+            IPersonalDataEraser eraser => new ForwardedPersonalDataEraser(eraser),
             { } store when store.GetType().GetCustomAttribute<PersonalDataStoreAttribute>() is not null =>
                 new NonErasableStore(store.GetType().Name, stageIfNotErasable),
             _ => (IPersonalDataEraser)null!,

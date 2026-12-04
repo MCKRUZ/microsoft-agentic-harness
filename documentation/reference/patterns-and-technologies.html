@@ -334,7 +334,7 @@ while (!queue.IsEmpty)
 
     public void DoThing()
     {
-        var budget = Cfg.Agent.DefaultTokenBudget;        // use locally; don't cache across methods
+        var budget = Cfg.AI.AgentFramework.DefaultTokenBudget; // use locally; don't cache across methods
         // ...
     }
 }</code></pre>
@@ -1373,7 +1373,7 @@ await _store.SaveAsync(attestation, ct);</code></pre>
                         <li><code>Microsoft.Extensions.AI</code> — provider-agnostic AI abstractions</li>
                         <li><code>Azure.AI.Agents.Persistent</code> — AI Foundry persistent agents</li>
                         <li><code>OpenAI</code> — OpenAI SDK (also serves Azure OpenAI through the resource's <code>/openai/v1/</code> route)</li>
-                        <li><code>Anthropic.SDK</code> — Anthropic direct API</li>
+                        <li><code>Anthropic</code> — official Anthropic SDK (Claude directly and through Azure AI Foundry)</li>
                     </ul>
 
                     <p><strong>RAG &amp; knowledge</strong></p>

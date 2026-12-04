@@ -336,6 +336,35 @@ public sealed class DependencyInjectionTests
             Task.FromResult(new Domain.AI.SkillTraining.Patch { Edits = [] });
     }
 
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AddInfrastructureAIDependencies_UnusableAllowedRoot_IsRefusedBeforeItIsCreated(bool isLogsFolder)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Only Windows has device paths.");
+        var directory = Path.Combine(
+            Path.GetTempPath(), "infra-ai-tests-unusable-root-" + Guid.NewGuid().ToString("N"));
+        var config = IsolatedAppConfig.Create();
+        if (isLogsFolder)
+            config.Logging.LogsBasePath = @"\\.\" + directory;
+        else
+            config.Infrastructure.FileSystem.AllowedBasePaths = [@"\\.\" + directory];
+
+        try
+        {
+            var failure = Record.Exception(
+                () => CreateBaseServices().AddInfrastructureAIDependencies(config));
+
+            (failure?.GetType(), Directory.Exists(directory)).Should().Be(
+                (typeof(InvalidOperationException), false), "a root must be checked before it is created");
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+                Directory.Delete(directory);
+        }
+    }
+
     [Fact]
     public void AddInfrastructureAIDependencies_LogsBasePathCollidesWithAnAllowedBasePath_StillEndsUpOwnerOnly()
     {

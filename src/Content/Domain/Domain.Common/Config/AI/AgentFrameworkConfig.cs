@@ -15,6 +15,9 @@ public class AgentFrameworkConfig
     /// bearer key; one that only exposes the legacy <c>/openai/deployments/{name}/</c> routes or reads the
     /// <c>api-key</c> header will return 404 or 401. The endpoint must be https (loopback http is allowed
     /// for local stubs) with no credentials, query string or fragment.
+    /// For Claude on Azure Foundry (<c>Anthropic</c>): the Foundry resource address, under the same rules. A
+    /// call to any other address fails without sending the key. Redirects are not followed, so this must be
+    /// the final address.
     /// For OpenAI: leave empty (uses default endpoint).
     /// Store in User Secrets or Key Vault — never in appsettings.json.
     /// </summary>
@@ -91,17 +94,32 @@ public class AgentFrameworkConfig
     public int ConversationTokenBudget { get; set; } = 1_000_000;
 
     /// <summary>
-    /// Gets or sets whether to enable Anthropic prompt caching on the OpenAI-compatible client path
-    /// (e.g. Claude via OpenRouter). When true, a request-pipeline policy stamps a
-    /// <c>cache_control</c> breakpoint on the stable system prefix of each chat-completions call so
-    /// the provider caches and reuses it, cutting the cost of the repeated prefix by ~90%.
+    /// Gets or sets whether to ask Claude to cache the start of each prompt, which makes that part cost about
+    /// 90% less each time it is reused. Applies to <see cref="AIAgentFrameworkClientType.OpenAI"/>, for Claude
+    /// through a gateway such as OpenRouter, and to <see cref="AIAgentFrameworkClientType.AnthropicDirect"/>.
     /// </summary>
     /// <remarks>
-    /// Off by default — it is a no-op (and a small net cost from the cache-write premium) for
-    /// single-shot calls or prefixes below the provider's minimum cacheable size, so consumers opt
-    /// in deliberately. Only affects the <see cref="AIAgentFrameworkClientType.OpenAI"/> path; other
-    /// providers (Azure OpenAI caches automatically; native Anthropic uses a different mechanism)
-    /// ignore this flag.
+    /// <para>
+    /// Off by default, so consumers opt in deliberately. Saving text to the cache costs more than sending it
+    /// normally, so caching costs extra when that text is not reused. Prompts below the provider's minimum size
+    /// are not cached.
+    /// </para>
+    /// <list type="bullet">
+    ///   <item><see cref="AIAgentFrameworkClientType.OpenAI"/> caches an agent's fixed instructions, but not the
+    ///   text added after them, which can change on every turn. It caches only if this is on when the app
+    ///   starts, and then keeps caching until a restart, even if this is turned off.</item>
+    ///   <item><see cref="AIAgentFrameworkClientType.AnthropicDirect"/> caches the tools, the fixed instructions
+    ///   and the text added after them. Each time that added text changes, saving it again costs more than
+    ///   normal input. It reads this setting on every call.</item>
+    /// </list>
+    /// <para>
+    /// An agent built while this was off has nothing to show where its fixed instructions end, so both
+    /// connections cache its whole system prompt as one piece.
+    /// </para>
+    /// <para>
+    /// The other client types ignore this, including <see cref="AIAgentFrameworkClientType.Anthropic"/>. Azure
+    /// OpenAI caches automatically.
+    /// </para>
     /// </remarks>
     public bool EnablePromptCaching { get; set; }
 

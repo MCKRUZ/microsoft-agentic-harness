@@ -107,7 +107,7 @@ function Start-DockerCollector {
             Write-Host "  OTLP gRPC:         http://localhost:4317" -ForegroundColor Cyan
             Write-Host "  OTLP HTTP:         http://localhost:4318" -ForegroundColor Cyan
             Write-Host "  Prometheus:        http://localhost:8889/metrics" -ForegroundColor Cyan
-            Write-Host "  Jaeger UI:         http://localhost:16686" -ForegroundColor Cyan
+            Write-Host "  Tempo API:         http://localhost:3200" -ForegroundColor Cyan
             Write-Host "  Health Check:      http://localhost:13133/health" -ForegroundColor Cyan
             Write-Host "  Collector Metrics: http://localhost:8888/metrics" -ForegroundColor Cyan
             Write-Host "  zpages Debug:      http://localhost:55679/debug/tracez" -ForegroundColor Cyan

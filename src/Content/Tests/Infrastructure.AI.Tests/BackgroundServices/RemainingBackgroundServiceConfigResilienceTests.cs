@@ -11,6 +11,7 @@ using Infrastructure.AI.Audit;
 using Infrastructure.AI.BackgroundServices;
 using Infrastructure.AI.Bundles;
 using Infrastructure.AI.Runs;
+using Infrastructure.AI.Skills;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -35,8 +36,8 @@ public sealed class RemainingBackgroundServiceConfigResilienceTests
     public async Task AgentManifestWatcher_ConfigUnreadable_StartsAndSurvivesItsCallbacks()
     {
         var sut = new AgentManifestWatcherService(
-            ThrowingMonitor(), Mock.Of<IAgentRegistryRefresher>(), new FakeTimeProvider(),
-            NullLogger<AgentManifestWatcherService>.Instance);
+            ThrowingMonitor(), Mock.Of<IAgentRegistryRefresher>(), new UnsandboxedSkillFileReader(),
+            new FakeTimeProvider(), NullLogger<AgentManifestWatcherService>.Instance);
 
         await AssertWatcherSurvivesAsync(sut, sut.ScheduleInvalidate, () => sut.OnWatcherError(null, new ErrorEventArgs(new IOException())));
     }
@@ -92,8 +93,9 @@ public sealed class RemainingBackgroundServiceConfigResilienceTests
         using var dir = new TempDirectory();
         var monitor = new ReloadableMonitor(AgentsConfigWatching(dir.Path, watch: false));
         using var sut = new AgentManifestWatcherService(
-            monitor, Mock.Of<IAgentRegistryRefresher>(), new FakeTimeProvider(),
-            NullLogger<AgentManifestWatcherService>.Instance);
+            monitor, Mock.Of<IAgentRegistryRefresher>(),
+            new SkillFileReader(monitor, NullLogger<SkillFileReader>.Instance),
+            new FakeTimeProvider(), NullLogger<AgentManifestWatcherService>.Instance);
         await sut.StartAsync(CancellationToken.None);
         sut.WatchedPaths.Should().BeEmpty("the host started with watching off");
 

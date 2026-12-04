@@ -464,6 +464,25 @@ public class RunConversationCommandHandlerTests
         capturedCommands[1].ConversationHistory.Should().BeEquivalentTo(turnHistory);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Handle_CopiesIsUserTurnOntoEveryTurn(bool isUserTurn)
+    {
+        var capturedCommands = new List<ExecuteAgentTurnCommand>();
+        _mediator
+            .Setup(m => m.Send(It.IsAny<ExecuteAgentTurnCommand>(), It.IsAny<CancellationToken>()))
+            .Callback<IRequest<AgentTurnResult>, CancellationToken>((req, _) =>
+                capturedCommands.Add((ExecuteAgentTurnCommand)req))
+            .ReturnsAsync(new AgentTurnResult { Success = true, Response = "reply", UpdatedHistory = [] });
+
+        await _handler.Handle(
+            new RunConversationCommand { AgentName = "TestAgent", UserMessages = ["msg1", "msg2"], IsUserTurn = isUserTurn },
+            CancellationToken.None);
+
+        capturedCommands.Should().HaveCount(2).And.OnlyContain(c => c.IsUserTurn == isUserTurn);
+    }
+
     [Fact]
     public async Task Handle_MultipleMessages_TurnNumbersAreSequential()
     {

@@ -121,9 +121,17 @@ internal static class ToolResultText
     /// on free text, and rewriting the raw text of a structured value risks producing a malformed result
     /// the model then mis-parses.
     /// </summary>
+    /// <remarks>
+    /// Every block of <paramref name="result"/>, nested blocks included, is sanitized within one
+    /// <see cref="SanitizationBudget"/>, so the result as a whole is judged within one allowance
+    /// however many blocks it arrives in.
+    /// </remarks>
     public static object? Sanitize(
-        object? result, ICompositeResponseSanitizer sanitizer, string toolName, bool? isFromMcp = null) =>
-        Transform(result, text => SanitizeText(text, sanitizer, toolName), isFromMcp);
+        object? result, ICompositeResponseSanitizer sanitizer, string toolName, bool? isFromMcp = null)
+    {
+        var budget = new SanitizationBudget();
+        return Transform(result, text => SanitizeText(text, sanitizer, toolName, budget), isFromMcp);
+    }
 
     /// <summary>
     /// String-typed overload of <see cref="Sanitize(object?, ICompositeResponseSanitizer, string, bool?)"/> for a
@@ -154,18 +162,22 @@ internal static class ToolResultText
     /// Sanitize before redact, mirroring <see cref="Tools.ReportedFailureText.PrepareForReporting"/>'s
     /// own ordering rationale: an injection payload is stripped before the (now shorter, already-inert)
     /// text is scanned for secret patterns, rather than redacting first and handing the sanitizer text
-    /// that may already contain <c>[REDACTED:...]</c> placeholders to no benefit.
+    /// that may already contain <c>[REDACTED:...]</c> placeholders to no benefit. Every block shares one
+    /// <see cref="SanitizationBudget"/>, as in <see cref="Sanitize(object?, ICompositeResponseSanitizer, string, bool?)"/>.
     /// </remarks>
     public static object? SanitizeAndRedact(
         object? result,
         ICompositeResponseSanitizer sanitizer,
         IContentRedactionFilter redactionFilter,
         string toolName,
-        bool? isFromMcp = null) =>
-        Transform(
+        bool? isFromMcp = null)
+    {
+        var budget = new SanitizationBudget();
+        return Transform(
             result,
-            text => redactionFilter.Redact(SanitizeText(text, sanitizer, toolName), RedactionCategories.All),
+            text => redactionFilter.Redact(SanitizeText(text, sanitizer, toolName, budget), RedactionCategories.All),
             isFromMcp);
+    }
 
     /// <summary>
     /// String-typed overload of <see cref="SanitizeAndRedact(object?, ICompositeResponseSanitizer, IContentRedactionFilter, string, bool?)"/>
@@ -1051,9 +1063,10 @@ internal static class ToolResultText
         _ => null
     };
 
-    private static string SanitizeText(string text, ICompositeResponseSanitizer sanitizer, string toolName)
+    private static string SanitizeText(
+        string text, ICompositeResponseSanitizer sanitizer, string toolName, SanitizationBudget budget)
     {
-        var scrubbed = sanitizer.Sanitize(text, toolName);
+        var scrubbed = sanitizer.Sanitize(text, toolName, budget);
         return scrubbed.WasSanitized ? SanitizedText(scrubbed) : text;
     }
 

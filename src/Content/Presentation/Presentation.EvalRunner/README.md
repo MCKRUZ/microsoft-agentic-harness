@@ -36,7 +36,7 @@ dotnet run --project src/Content/Presentation/Presentation.EvalRunner -- \
 | `--parallel N` | `1` | Concurrent cases. Tune to your provider's rate limits. |
 | `--tags tag1,tag2` | — | Run only cases whose tags intersect this set. Case-insensitive. |
 | `--fail-rate F` | `0.0` | Max acceptable failure fraction for overall `Pass`. |
-| `--deterministic` | off | Force `temperature=0` on every invocation. Used for trace replay. |
+| `--deterministic` | off | Force `temperature=0` on every invocation. Used for trace replay. No effect on Claude, whose API rejects the setting, so Claude runs are not deterministic. |
 
 Multi-emit example — one run, two artifacts, no double cost:
 ```bash

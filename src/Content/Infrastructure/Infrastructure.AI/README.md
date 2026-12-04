@@ -46,7 +46,7 @@ services.AddInfrastructureAIDependencies(appConfig);
 2. When an agent needs a chat client, it calls `IChatClientFactory.GetChatClientAsync(clientType, deploymentOrModelId)`.
 3. The factory resolves the correct SDK, creates or retrieves a cached `IChatClient`, and returns it.
 4. For Azure AI Inference (Claude, Mistral on Azure), a `ChatCompletionsClient` is created with `api-key` header auth.
-5. For Anthropic, an `AzureFoundryRewritingHandler` intercepts SDK requests and rewrites URLs from `api.anthropic.com` to the Foundry endpoint.
+5. For Claude, the official `Anthropic` SDK calls either the Foundry endpoint (`{Endpoint}/anthropic`, key sent as `x-api-key`) or `api.anthropic.com` (key sent as a Bearer token). `AnthropicHarnessChatClient` wraps both: it moves every system message into the system prompt, separates cached tokens from input tokens, and leaves out temperature, top-p and top-k, which the Claude API rejects. It logs one warning for each setting it leaves out.
 
 ```csharp
 // Usage in the orchestration layer:
@@ -519,7 +519,7 @@ Check structured logs for entries with `Permission resolved for agent {AgentId},
 - `Infrastructure.AI.RAG` -- IRagOrchestrator for DocumentSearchTool
 
 **NuGet Packages:**
-- `Anthropic.SDK` -- Anthropic Messages API client
+- `Anthropic` -- Official Anthropic SDK (Messages API client)
 - `Azure.AI.Agents.Persistent` -- AI Foundry persistent agent CRUD
 - `Azure.AI.Inference` -- Azure AI Inference (ChatCompletionsClient)
 - `OpenAI` -- OpenAI SDK (also used for Azure OpenAI, via the resource's `/openai/v1/` route)

@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Text.Json;
 using Application.AI.Common.Services.SkillTraining;
 using Domain.AI.Evaluation;
 using Domain.AI.SkillTraining;
@@ -19,10 +21,54 @@ public sealed class GraderMarkerScannerTests
     [InlineData("{\"isSuccess\": true, \"data\": {}}")]
     [InlineData("{\"Hard\": 4}")]
     [InlineData("{\"soft\": \"fork\"}")]
+    [InlineData("Report the failed_count and the overall-verdict, then stop.")]
+    [InlineData("Set \"failed_count\" to zero before you retry.")]
+    [InlineData("overall_verdict: pass")]
+    [InlineData("{\"failed count\": 1, \"failed__count\": 1}")]
+    [InlineData("{\"failed_counter\": 1, \"total_failed_count\": 1}")]
+    [InlineData("{\"passed\": true, \"failed\": 2, \"count\": 3}")]
+    [InlineData("{\"verdict\": \"fail\", \"score\": 0.2, \"pass_rate\": 0.5}")]
+    [InlineData("Write each quote as \\u0022 and keep the failed_count: 3 line.")]
+    [InlineData("The \\u0022failed_count\\u0022 field is optional.")]
+    [InlineData("{\\u0022failed\\u0022: 1, \\u0022count\\u0022: 2, \\u0022Hard\\u0022: 4}")]
+    [InlineData("{\\u0022verdict\\u0022: \\u0022fail\\u0022, \\u0022total_failed_count\\u0022: 1}")]
+    [InlineData("{\\u0027failed_count\\u0027: 1}")]
+    [InlineData("{u0022failed_countu0022: 1}")]
+    [InlineData("{\\u0022failed_countu0022: 1, u0022passed_count\\u0022: 1}")]
     [InlineData("")]
     public void Scan_OrdinaryTextAndOrdinaryJson_FindsNothing(string text)
     {
         GraderMarkerScanner.Scan([("rollout:a", text)]).Should().BeEmpty();
+    }
+
+    /// <summary>Every marker in every name style .NET can write, so a style added later is covered too.</summary>
+    public static TheoryData<string, string, string> MarkersInEveryNameStyle()
+    {
+        var styles = typeof(JsonNamingPolicy)
+            .GetProperties(BindingFlags.Public | BindingFlags.Static)
+            .Where(p => p.PropertyType == typeof(JsonNamingPolicy))
+            .Select(p => (p.Name, Convert: (Func<string, string>)((JsonNamingPolicy)p.GetValue(null)!).ConvertName))
+            .Append(("AsWritten", name => name));
+
+        var data = new TheoryData<string, string, string>();
+        foreach (var (style, convert) in styles)
+        {
+            foreach (var key in GraderMarkerScanner.VerdictKeys)
+                data.Add(style, $"{{\"{convert(key)}\": 1}}", key);
+
+            var scores = GraderMarkerScanner.ScoreKeys.Select(key => $"\"{convert(key)}\": 0.2");
+            data.Add(style, $"{{{string.Join(", ", scores)}}}", string.Join("+", GraderMarkerScanner.ScoreKeys));
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(MarkersInEveryNameStyle))]
+    public void Scan_MarkerInAnyNameStyle_IsFoundUnderItsPropertyName(string style, string text, string expectedMarker)
+    {
+        GraderMarkerScanner.Scan([("rollout:a", text)]).Select(f => f.Marker)
+            .Should().Equal([expectedMarker], $"the {style} name style must not hide a marker");
     }
 
     [Theory]

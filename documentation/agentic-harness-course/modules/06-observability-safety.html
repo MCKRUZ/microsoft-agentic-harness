@@ -25,7 +25,7 @@
     <div class="pattern-cards animate-in">
       <div class="pattern-card" style="border-top: 3px solid #2A7B9B">
         <div class="pattern-icon" style="background: #2A7B9B">&#128270;</div>
-        <h4 class="pattern-title">Traces (<span class="term" data-definition="Jaeger is an open-source tool for viewing distributed traces. It shows you a timeline of every operation in a request, like a flight recorder for your software.">Jaeger</span>)</h4>
+        <h4 class="pattern-title">Traces (<span class="term" data-definition="Tempo stores distributed traces and Grafana displays them. Together they show a timeline of every operation in a request, like a flight recorder for your software.">Tempo + Grafana</span>)</h4>
         <p class="pattern-desc">Follow one conversation from start to finish. Every turn, every tool call, every LLM request becomes a <span class="term" data-definition="A span is a single named operation within a trace &mdash; like one leg of a relay race. It records when the operation started, how long it took, and what happened. Spans nest inside each other to show parent-child relationships.">span</span> on a timeline &mdash; like a flight recorder for your agent.</p>
       </div>
       <div class="pattern-card" style="border-top: 3px solid #1F9E8F">
@@ -43,7 +43,7 @@
     <h3 class="animate-in">Custom LLM <span class="term" data-definition="A span processor is code that runs every time a new span (operation record) is created or finished. It can add extra information to the span before it gets exported to your monitoring dashboard.">Span Processor</span></h3>
 
     <p class="animate-in">
-      The harness adds a custom span processor that enriches every <span class="term" data-definition="A trace is the complete record of a single request flowing through a system, from start to finish. It contains multiple spans (individual operations) arranged in a timeline, showing exactly what happened and in what order.">trace</span> with agentic context &mdash; agent name, turn index, tool calls, and token counts. This means when you open Jaeger, you see the agent&rsquo;s perspective, not just raw HTTP calls.
+      The harness adds a custom span processor that enriches every <span class="term" data-definition="A trace is the complete record of a single request flowing through a system, from start to finish. It contains multiple spans (individual operations) arranged in a timeline, showing exactly what happened and in what order.">trace</span> with agentic context &mdash; agent name, turn index, tool calls, and token counts. This means when you open a trace in Grafana, you see the agent&rsquo;s perspective, not just raw HTTP calls.
     </p>
 
     <div class="translation-block animate-in">
@@ -496,7 +496,7 @@
           </button>
           <button class="quiz-option" data-value="option-1b" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
-            <span>Jaeger traces &mdash; find that conversation and inspect the span timeline</span>
+            <span>Tempo traces in Grafana &mdash; find that conversation and inspect the span timeline</span>
           </button>
           <button class="quiz-option" data-value="option-1c" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>

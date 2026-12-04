@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Domain.AI.Caching;
+using Infrastructure.AI.Clients;
 
 namespace Infrastructure.AI.Caching;
 
@@ -21,8 +22,9 @@ namespace Infrastructure.AI.Caching;
 /// <para>
 /// The transform is defensive by construction: any body it does not recognise (malformed JSON, no
 /// <c>messages</c> array, no system message, an unexpected content shape) is returned byte-for-byte
-/// unchanged, so it can sit on the live request path without risk of corrupting a request. It is
-/// also idempotent — a body that already carries a breakpoint is left as-is.
+/// unchanged, so it can sit on the live request path without risk of corrupting a request. Run it
+/// once per request: a second run cannot see the marker the first one removed, so it would also mark
+/// the last system text.
 /// </para>
 /// <para>
 /// Caching only takes effect when the cached prefix exceeds the provider's minimum size (~1024
@@ -35,10 +37,13 @@ namespace Infrastructure.AI.Caching;
 /// per-turn block after it (see <c>CallerTurnContextProvider</c>), marking "last" would mark the
 /// <em>changing</em> content, and the provider would never observe a byte-identical prefix — silent,
 /// permanent cache misses. A caller that needs the boundary placed deliberately terminates its
-/// stable content with <see cref="CacheBoundaryMarker"/>; when present, this transform splits that
-/// system message's text at the marker (marker text removed from the output) and marks only the
-/// piece before it, ignoring the "last message" scan entirely. Absent the marker — every existing
-/// caller — behavior is byte-for-byte what it was before this override existed.
+/// stable content with <see cref="CacheBoundaryMarker"/>. This transform splits the first system
+/// message whose plain text contains the marker, at its first marker, and marks only the piece
+/// before it, ignoring the "last message" scan entirely. If that piece is blank, nothing is marked.
+/// </para>
+/// <para>
+/// Every marker is then removed from every system message, including list content, so none reaches
+/// the model. User, assistant and tool messages are never changed.
 /// </para>
 /// </remarks>
 public static class PromptCacheInjector
@@ -46,6 +51,7 @@ public static class PromptCacheInjector
     private const string MessagesProperty = "messages";
     private const string RoleProperty = "role";
     private const string ContentProperty = "content";
+    private const string TextProperty = "text";
     private const string CacheControlProperty = "cache_control";
     private const string SystemRole = "system";
 
@@ -81,30 +87,54 @@ public static class PromptCacheInjector
         if (root is not JsonObject body || body[MessagesProperty] is not JsonArray messages)
             return requestJson;
 
-        var markedMessage = FindMarkedSystemMessage(messages);
-        if (markedMessage is not null)
-            return TrySplitAtMarker(markedMessage) ? body.ToJsonString() : requestJson;
+        var changed = FindMarkedSystemMessage(messages) is { } markedMessage
+            ? TrySplitAtMarker(markedMessage)
+            : FindLastSystemMessage(messages) is { } systemMessage && TryMark(systemMessage);
 
-        var systemMessage = FindLastSystemMessage(messages);
-        if (systemMessage is null)
-            return requestJson;
+        foreach (var message in messages.Where(IsSystemMessage))
+            changed |= RemoveMarkers((JsonObject)message!);
 
-        return TryMark(systemMessage) ? body.ToJsonString() : requestJson;
+        return changed ? body.ToJsonString() : requestJson;
+    }
+
+    private static bool IsSystemMessage(JsonNode? node) =>
+        node is JsonObject message && message[RoleProperty]?.GetValue<string>() == SystemRole;
+
+    /// <summary>Removes every marker from the message's text. Returns whether there were any.</summary>
+    private static bool RemoveMarkers(JsonObject message)
+    {
+        if (message[ContentProperty] is not JsonArray parts)
+            return RemoveMarkers(message, ContentProperty);
+
+        var changed = false;
+        foreach (var part in parts.OfType<JsonObject>())
+            changed |= RemoveMarkers(part, TextProperty);
+        return changed;
+    }
+
+    private static bool RemoveMarkers(JsonObject owner, string property)
+    {
+        if (owner[property] is not JsonValue value
+            || !value.TryGetValue<string>(out var text)
+            || !text.Contains(CacheBoundaryMarker, StringComparison.Ordinal))
+            return false;
+
+        owner[property] = CacheMarkerRemovingChatClient.RemoveMarker(text);
+        return true;
     }
 
     /// <summary>
     /// Finds the system message whose plain-string content contains <see cref="CacheBoundaryMarker"/>,
     /// or <see langword="null"/> when no system message carries one — including when a system
     /// message's content is already an array (the marker is only ever appended to the plain-string
-    /// static instruction, never to array-shaped content), which correctly falls through to the
-    /// existing "last message" behavior for that case.
+    /// static instruction, never to array-shaped content), which uses the "last message" rule.
     /// </summary>
     private static JsonObject? FindMarkedSystemMessage(JsonArray messages)
     {
         foreach (var node in messages)
         {
-            if (node is JsonObject message
-                && message[RoleProperty]?.GetValue<string>() == SystemRole
+            if (IsSystemMessage(node)
+                && node is JsonObject message
                 && message[ContentProperty] is JsonValue value
                 && value.TryGetValue<string>(out var text)
                 && text.Contains(CacheBoundaryMarker, StringComparison.Ordinal))
@@ -119,9 +149,10 @@ public static class PromptCacheInjector
     /// <summary>
     /// Splits a marked system message's string content at <see cref="CacheBoundaryMarker"/> into two
     /// text blocks — the stable prefix (marked cacheable) and whatever a caller appended after it
-    /// (left unmarked, so it is sent fresh every turn without ever being the cached content). Returns
-    /// <see langword="false"/> only if the content shape changed between detection and this call
-    /// (defensive; cannot happen via the single call site above).
+    /// (left unmarked, so it is sent fresh every turn without ever being the cached content). A blank
+    /// part is left out. Returns <see langword="false"/> without splitting when the stable prefix is
+    /// blank, or if the content shape changed between detection and this call (defensive; cannot
+    /// happen via the single call site above).
     /// </summary>
     private static bool TrySplitAtMarker(JsonObject markedMessage)
     {
@@ -133,24 +164,27 @@ public static class PromptCacheInjector
             return false;
 
         var stable = text[..markerIndex];
-        var rest = text[(markerIndex + CacheBoundaryMarker.Length)..];
+        if (string.IsNullOrWhiteSpace(stable))
+            return false;
+
+        var rest = CacheMarkerRemovingChatClient.RemoveMarker(text[markerIndex..]);
 
         var blocks = new JsonArray
         {
             new JsonObject
             {
                 ["type"] = "text",
-                ["text"] = stable,
+                [TextProperty] = stable,
                 [CacheControlProperty] = Ephemeral(),
             },
         };
 
-        if (rest.Length > 0)
+        if (!string.IsNullOrWhiteSpace(rest))
         {
             blocks.Add(new JsonObject
             {
                 ["type"] = "text",
-                ["text"] = rest,
+                [TextProperty] = rest,
             });
         }
 
@@ -163,11 +197,8 @@ public static class PromptCacheInjector
         JsonObject? found = null;
         foreach (var node in messages)
         {
-            if (node is JsonObject message
-                && message[RoleProperty]?.GetValue<string>() == SystemRole)
-            {
-                found = message;
-            }
+            if (IsSystemMessage(node))
+                found = (JsonObject)node!;
         }
 
         return found;
@@ -186,7 +217,7 @@ public static class PromptCacheInjector
                 new JsonObject
                 {
                     ["type"] = "text",
-                    ["text"] = text,
+                    [TextProperty] = text,
                     [CacheControlProperty] = Ephemeral()
                 }
             };

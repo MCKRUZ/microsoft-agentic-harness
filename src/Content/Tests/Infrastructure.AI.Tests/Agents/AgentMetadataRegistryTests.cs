@@ -59,9 +59,8 @@ public sealed class AgentMetadataRegistryTests
     /// Delegates to a real <see cref="UnsandboxedSkillFileReader"/> for everything except
     /// <see cref="EnumerateDirectories"/> on a specific armed path, which throws — simulating the
     /// transient enumeration failure issue #705 identified
-    /// (<see cref="NestedSkillScanner.Scan"/> reads through this interface, so it is the one seam
-    /// that lets this scenario be tested deterministically and portably, unlike the un-interfaced
-    /// <c>Directory.EnumerateDirectories</c> call in <c>AgentMetadataRegistry.DiscoverInDirectory</c>).
+    /// (<see cref="NestedSkillScanner.Scan"/> reads through this interface, so this lets the scenario
+    /// be tested deterministically and portably).
     /// </summary>
     private sealed class FailingEnumerateDirectoriesReader : ISkillFileReader
     {
@@ -91,9 +90,9 @@ public sealed class AgentMetadataRegistryTests
         // Closes the gap NestedSkillScanner's HadScanErrors flag exists for (issue #705): before this
         // fix, a transient failure enumerating an agent's own skills/ directory made the scan return an
         // empty list — indistinguishable from the agent genuinely owning no skills — and
-        // SyncAgentOwnedSkills would then wipe the owned-skill store for it. AgentFactory falls back to
+        // the refresh would then wipe the owned-skill store for it. AgentFactory falls back to
         // the GLOBAL skill registry for an unowned id, so this could silently swap in a different,
-        // shared skill under the same id (see AgentMetadataRegistry.SyncAgentOwnedSkills' remarks).
+        // shared skill under the same id (see AgentDiscovery.Read's remarks).
         var tempRoot = Path.Combine(Path.GetTempPath(), $"agents-skill-scan-error-{Guid.NewGuid():N}");
         var store = new AgentOwnedSkillStore();
         var reader = new FailingEnumerateDirectoriesReader();

@@ -42,15 +42,18 @@ internal static class NestedSkillScanner
     /// producing an agent silently missing its own skills. An ordinary permission denial on an
     /// in-bounds directory is a different type and is still tolerated.
     /// </exception>
+    /// <exception cref="SkillPathUnavailableException">
+    /// Something in the scan cannot be checked right now. Propagated so the caller can leave out the
+    /// whole agent or bundle. Without one of its own skills, an agent could use a global skill with
+    /// the same id instead.
+    /// </exception>
     /// <returns>
     /// The discovered skills, alongside whether an ordinary (non-sandbox-refusal) enumeration failure
     /// occurred. That second value exists so a caller that RECONCILES this result against a previous
     /// one (agent discovery, on a reload) can tell "this directory genuinely holds no skills" apart
-    /// from "we failed to see them this pass" — a distinction the skill list alone cannot make, and
-    /// the same distinction <c>AgentMetadataRegistry.Discover</c> already makes for agent-level
-    /// enumeration failures (issue #705: the two were not previously symmetric,
-    /// see <see cref="Infrastructure.AI.Agents.AgentMetadataRegistry"/>'s remarks on
-    /// <c>SyncAgentOwnedSkills</c>).
+    /// from "we failed to see them this pass" — a distinction the skill list alone cannot make
+    /// (issue #705). <see cref="Infrastructure.AI.Agents.AgentDiscovery"/> treats such an agent as
+    /// unavailable, and keeps its last good version.
     /// </returns>
     public static (IReadOnlyList<SkillDefinition> Skills, bool HadScanErrors) Scan(
         string skillsRoot, SkillMetadataParser parser, ISkillFileReader fileReader, ILogger logger)
@@ -63,7 +66,7 @@ internal static class NestedSkillScanner
         {
             skillDirs = fileReader.EnumerateDirectories(skillsRoot);
         }
-        catch (Exception ex) when (ex is not SkillPathRefusedException)
+        catch (Exception ex) when (ex is not (SkillPathRefusedException or SkillPathUnavailableException))
         {
             // A sandbox refusal is deliberately NOT caught. Returning an empty list for a refused
             // root reports "this directory holds no skills", which is indistinguishable from a
@@ -87,10 +90,10 @@ internal static class NestedSkillScanner
                 if (!string.IsNullOrEmpty(skill.Id))
                     skills.Add(skill);
             }
-            catch (Exception ex) when (ex is not SkillPathRefusedException)
+            catch (Exception ex) when (ex is not (SkillPathRefusedException or SkillPathUnavailableException))
             {
-                // Same rule as the enumeration above: a malformed manifest is skipped, a refused
-                // one is not. Deliberately NOT counted in HadScanErrors — this repo's documented
+                // Same rule as the enumeration above: a malformed manifest is skipped, a refused or
+                // unavailable one is not. Deliberately NOT counted in HadScanErrors — this repo's documented
                 // tolerance for one malformed SKILL.md among otherwise-healthy siblings is intact;
                 // that flag is specifically for "the scan itself may be incomplete," not "one entry
                 // in an otherwise-complete scan was bad."

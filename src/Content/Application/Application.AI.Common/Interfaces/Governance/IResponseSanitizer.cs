@@ -16,5 +16,9 @@ public interface IResponseSanitizer
     /// </summary>
     /// <param name="content">The tool output to scan.</param>
     /// <param name="toolName">Optional tool name for context-aware scanning.</param>
-    SanitizationResult Sanitize(string content, string? toolName = null);
+    /// <param name="budget">
+    /// The judging allowance of the response <paramref name="content"/> belongs to. Pass the same
+    /// instance for every piece of one response; <see langword="null"/> gives this call a fresh one.
+    /// </param>
+    SanitizationResult Sanitize(string content, string? toolName = null, SanitizationBudget? budget = null);
 }

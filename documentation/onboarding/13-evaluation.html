@@ -147,7 +147,7 @@ cases:
                             <tr><td><code>--parallel N</code></td><td><code>1</code></td><td>Concurrent cases. Tune to your provider's rate limits.</td></tr>
                             <tr><td><code>--tags a,b</code></td><td>—</td><td>Only run cases matching at least one tag (case-insensitive).</td></tr>
                             <tr><td><code>--fail-rate F</code></td><td><code>0.0</code></td><td>Max failed-case fraction for overall Pass.</td></tr>
-                            <tr><td><code>--deterministic</code></td><td>off</td><td>Force <code>temperature=0</code> on every invocation (trace replay).</td></tr>
+                            <tr><td><code>--deterministic</code></td><td>off</td><td>Force <code>temperature=0</code> on every invocation (trace replay). No effect on Claude, whose API rejects the setting, so Claude runs are not deterministic.</td></tr>
                         </tbody>
                     </table>
 
