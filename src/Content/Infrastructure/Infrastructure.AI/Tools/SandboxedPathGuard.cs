@@ -70,10 +70,9 @@ internal sealed class SandboxedPathGuard
     private readonly SandboxFileProbe _probe;
     private readonly SandboxPathCanonicalizer _canonicalizer;
     private readonly SandboxRootAvailability _availability;
-    private readonly HashSet<string> _allowedBasePaths;
-
-    // Each allowed base path, keyed by its canonical form: the configured path made absolute, links not resolved.
-    private readonly Dictionary<string, string> _configuredBasePaths;
+    // Each allowed base path in canonical form, in configured order, mapped to the configured path made absolute
+    // (links not resolved).
+    private readonly Dictionary<string, string> _allowedBasePaths;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SandboxedPathGuard"/> class.
@@ -117,8 +116,7 @@ internal sealed class SandboxedPathGuard
         // "/srv/state" and "/srv/State" are two different directories, and case-insensitive
         // hashing would collapse them into one entry. For the deny set that collapse is
         // fail-OPEN — the second protected directory silently stops being protected.
-        _allowedBasePaths = new HashSet<string>(PathScope.Comparer);
-        _configuredBasePaths = new Dictionary<string, string>(PathScope.Comparer);
+        _allowedBasePaths = new Dictionary<string, string>(PathScope.Comparer);
         _protectedPaths = new HashSet<string>(PathScope.Comparer);
 
         // Both sets are stored in canonical form (absolute, links resolved, trailing separator
@@ -162,8 +160,7 @@ internal sealed class SandboxedPathGuard
                 root.Setting);
         }
 
-        _allowedBasePaths.Add(root.Location);
-        _configuredBasePaths.TryAdd(
+        _allowedBasePaths.TryAdd(
             root.Location,
             ConfiguredPath.TryNormalize(root.Setting, out var configured) ? configured : root.Setting);
     }
@@ -206,7 +203,7 @@ internal sealed class SandboxedPathGuard
             throw new ArgumentException("Path contains invalid characters or traversal patterns.");
 
         // Nothing here may touch the file system before the resolver has checked the path's text.
-        var decision = Path.IsPathRooted(path) ? Decide(path) : DecideRelative(path);
+        var decision = Path.IsPathRooted(path) ? Decide(path) : DecideRelative(path).Decision;
         if (!decision.Verdict.IsAllowed)
             throw Refuse(decision);
 
@@ -303,30 +300,23 @@ internal sealed class SandboxedPathGuard
             || !SecureInputValidatorHelper.ValidateFilePath(relativePath) || _allowedBasePaths.Count == 0)
             return null;
 
-        DecideRelative(relativePath, out var chosen);
-        return _configuredBasePaths[chosen];
+        return _allowedBasePaths[DecideRelative(relativePath).BasePath];
     }
 
-    private Decision DecideRelative(string path) => DecideRelative(path, out _);
-
-    private Decision DecideRelative(string path, out string chosenBasePath)
+    private (Decision Decision, string BasePath) DecideRelative(string path)
     {
         (Decision Decision, string BasePath)? first = null;
-        foreach (var basePath in _allowedBasePaths)
+        foreach (var basePath in _allowedBasePaths.Keys)
         {
             var decision = Decide(Path.Join(PathSyntax.RestoreRoot(basePath), path));
             if (decision.Verdict.IsAllowed && Exists(PathSyntax.RestoreRoot(decision.Verdict.CanonicalPath)))
-            {
-                chosenBasePath = basePath;
-                return decision;
-            }
+                return (decision, basePath);
 
             // Nothing matched yet, so a new file would go under the first configured root.
             first ??= (decision, basePath);
         }
 
-        (var chosen, chosenBasePath) = first ?? throw new UnauthorizedAccessException("No allowed base paths configured.");
-        return chosen;
+        return first ?? throw new UnauthorizedAccessException("No allowed base paths configured.");
     }
 
     private bool Exists(string checkedPath)
@@ -460,7 +450,7 @@ internal sealed class SandboxedPathGuard
         _protectedPaths.Any(denied => PathScope.IsSameOrUnderNormalized(canonical, denied));
 
     private bool IsInsideBase(string canonical) =>
-        _allowedBasePaths.Any(basePath => PathScope.IsSameOrUnderNormalized(canonical, basePath));
+        _allowedBasePaths.Keys.Any(basePath => PathScope.IsSameOrUnderNormalized(canonical, basePath));
 
     /// <summary>
     /// Whether a refused path belongs to the sandbox but cannot be checked right now. Callers use this

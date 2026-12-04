@@ -47,10 +47,7 @@ internal sealed class FileSystemCall
     /// Whether the call was a search that ran, whether or not it found anything. A search whose request was not kept
     /// does not count: where it searched is unknown.
     /// </summary>
-    public bool IsSuccessfulSearch => Succeeded && HasRequest && Operation == "search";
-
-    // Whether the request itself was kept, not only its operation.
-    private bool HasRequest { get; init; }
+    public bool IsSuccessfulSearch { get; private init; }
 
     /// <summary>Whether this call successfully returned the expected file, by reading it or as a search hit.</summary>
     public bool FoundSource { get; private init; }
@@ -92,7 +89,7 @@ internal sealed class FileSystemCall
         var request = arguments is { } given && operation is not null ? ReadRequest(given, resolve) : new Request();
         var text = DecodeResult(call.Result, call.ResultWasCut);
         var succeeded = text is not null && !text.StartsWith(ErrorPrefix, StringComparison.Ordinal);
-        var resolved = request.ToolPath is null ? null : resolve(request.ToolPath);
+        var resolved = request.ResolvedToolPath;
 
         // Windows reports a refused write with the same words, and a write is already flagged as one.
         var denied = !succeeded && operation != "write"
@@ -102,7 +99,7 @@ internal sealed class FileSystemCall
         {
             Operation = operation,
             Succeeded = succeeded,
-            HasRequest = arguments is not null,
+            IsSuccessfulSearch = succeeded && arguments is not null && operation == "search",
             FoundSource = succeeded && expectedFile is not null && Found(operation, resolved, text!, expectedFile),
             IsUnreadable = !request.IsReadable,
             IsOutsideRoot = denied || request.ResolvedPaths.Any(p => !IsInside(root, p))
@@ -128,7 +125,7 @@ internal sealed class FileSystemCall
     /// <returns>A function from a path as the agent gave it to the normalized path, or null when it is not usable.</returns>
     public static Func<string, string?> ResolverFor(IFileSystemBaseFolderLocator baseFolders, string root) =>
         path => TryRead(
-            () => Resolve(Path.IsPathRooted(path) ? root : baseFolders.FindBaseFolder(path) ?? root, path),
+            () => Resolve(baseFolders.FindBaseFolder(path) ?? root, path),
             fallback: null);
 
     /// <summary>Resolves a path against <paramref name="baseFolder"/> unless it is rooted.</summary>
@@ -174,16 +171,24 @@ internal sealed class FileSystemCall
         // The tool ignores the last two, but a path given there is still an attempt to reach it.
         var candidates = new[] { toolPath, looseText, topLevel }.Where(value => value is not null).ToList();
 
+        // Resolving can check the disk, so the tool's own path is resolved once and reused.
+        // A path that cannot be resolved stays in the list as null, which counts as outside.
+        var resolvedToolPath = toolPath is string folder ? resolve(folder) : null;
+        var hasToolPath = !string.IsNullOrWhiteSpace(toolPath as string);
+        var searched = hasToolPath ? resolvedToolPath : null;
+        var others = new[] { looseText, topLevel }.OfType<string>().Where(path => !string.IsNullOrWhiteSpace(path));
+        string?[] given = hasToolPath ? [resolvedToolPath, .. others.Select(resolve)] : [.. others.Select(resolve)];
+
         // A pattern starts from the folder being searched. The tool refuses one with a separator, but it still counts.
         var pattern = Scalar(Value(parameters, "pattern")) as string ?? string.Empty;
-        var searched = toolPath is string folder && !string.IsNullOrWhiteSpace(folder) ? resolve(folder) : null;
-        var patternPath = searched is null ? resolve(pattern) : Resolve(searched, pattern);
+        string?[] patternPath = string.IsNullOrWhiteSpace(pattern)
+            ? []
+            : [searched is null ? resolve(pattern) : Resolve(searched, pattern)];
 
-        var given = candidates.OfType<string>().Where(path => !string.IsNullOrWhiteSpace(path)).Select(resolve);
         return new Request
         {
-            ToolPath = toolPath as string,
-            ResolvedPaths = string.IsNullOrWhiteSpace(pattern) ? [.. given] : [.. given, patternPath],
+            ResolvedToolPath = resolvedToolPath,
+            ResolvedPaths = [.. given, .. patternPath],
             // Loose text has no agreed format, so checking it as a path can find an attempt but never rule one out.
             IsReadable = HasReadableNames(call) && parameters is not null && IsExpectedKind(json) && looseText is null
                 && candidates.All(value => value is string text && !IsWrapped(text) && !IsRefused(text))
@@ -276,7 +281,8 @@ internal sealed class FileSystemCall
     /// <summary>What the call asked for. The defaults are for a request that cannot be read.</summary>
     private sealed class Request
     {
-        public string? ToolPath { get; init; }
+        /// <summary>The path the tool used, resolved, or null when there is none or it is not usable.</summary>
+        public string? ResolvedToolPath { get; init; }
 
         /// <summary>Every path the call named, resolved as the tool resolves it. Null for one that is not usable.</summary>
         public IReadOnlyList<string?> ResolvedPaths { get; init; } = [];
