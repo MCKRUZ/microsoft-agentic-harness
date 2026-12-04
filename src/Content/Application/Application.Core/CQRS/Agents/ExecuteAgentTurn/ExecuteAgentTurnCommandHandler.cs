@@ -116,7 +116,8 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 		await AgentTurnAdmission.AdmitCurrentAsync(cancellationToken);
 
 		// Claimed before the agent runs, and on every path, so no turn nested inside this one can claim it instead.
-		// Null unless a scorer is waiting. Only a completed single-agent turn fills it.
+		// Null unless a scorer is waiting. Only a completed single-agent turn records into it; a turn that fails after
+		// the agent started leaves what the agent was watched doing.
 		var evidenceCapture = ToolCallEvidenceCapture.ClaimCurrent();
 
 		// Hoisted above the try so a failure caught below still reports which skill(s) this turn was
@@ -214,7 +215,10 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 
 			// Begin rather than assign-and-null: nulling on teardown would disarm whatever an
 			// enclosing flow had armed, leaving the outer call ungoverned for the rest of its life.
+			// Watched for the whole run, so a turn that fails partway still shows what it did. Null still matters: it keeps
+			// this turn's agent from reporting into a capture an enclosing turn is watching with.
 			using (ToolAdmissionAccessor.Begin(_admissionPipeline))
+			using (ToolCallEvidenceCapture.Watch(evidenceCapture, agent, messages))
 			{
 				try
 				{
@@ -262,7 +266,6 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 			var responseText = ExtractResponseText(response);
 			var toolsInvoked = usage.ToolNames;
 			var toolCalls = BuildTreatedToolCallRecords(toolExchanges);
-			evidenceCapture?.Record(toolExchanges, toolContents);
 
 			if (toolsInvoked.Count > 0)
 			{
@@ -327,7 +330,7 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 
 			var governance = _admissionPipeline.GetTrace();
 
-			return new AgentTurnResult
+			var completed = new AgentTurnResult
 			{
 				Success = true,
 				Response = responseText,
@@ -338,6 +341,10 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 				SkillIds = skillIds,
 				SkillActivity = TurnSkillActivityBuilder.BuildCompleted(toolExchanges, governance)
 			}.WithUsage(usage);
+
+			// Last, once nothing in the turn can fail: a turn recorded here counts as completed.
+			evidenceCapture?.Record(toolExchanges, toolContents);
+			return completed;
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 		{

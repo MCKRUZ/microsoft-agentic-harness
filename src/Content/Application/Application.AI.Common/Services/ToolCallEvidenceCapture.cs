@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Application.AI.Common.Evaluation.Models;
 using Application.AI.Common.Helpers;
 using Microsoft.Extensions.AI;
@@ -12,8 +13,8 @@ namespace Application.AI.Common.Services;
 /// <para>
 /// The turn's result goes to live streams, stored conversations and background steps, so unredacted text must not be on
 /// it. Instead, the scorer wraps the call in <see cref="RunAsync{TResult}"/>. The turn handler calls
-/// <see cref="ClaimCurrent"/>, then <see cref="Record"/>. When nobody is scoring, there is nothing to claim and no copy
-/// is made.
+/// <see cref="ClaimCurrent"/>, then <see cref="Watch"/> while its agent runs, then <see cref="Record"/> once the turn
+/// has completed. When nobody is scoring, there is nothing to claim and no copy is made.
 /// </para>
 /// <para>
 /// <b>Only one turn can claim it, once.</b> The handler claims it before running the agent, so a nested turn or a later
@@ -26,11 +27,17 @@ namespace Application.AI.Common.Services;
 /// work, such as a delegated agent, marks it through <see cref="MarkUnseenWork"/>.
 /// </para>
 /// <para>
+/// <b>A turn that does not complete gives a <see cref="FailedTurnToolCallEvidence"/> instead.</b> It holds what the
+/// watched agent's model calls carried up to the moment the scorer stopped waiting, so it is made even when the turn
+/// is still running at its deadline. A turn that recorded its calls and then failed gives them as a failed turn's. A
+/// turn that was never watched gives neither.
+/// </para>
+/// <para>
 /// When the scorer's call ends, the capture closes and lets go of its copy. Work that is still running, such as a turn
 /// that timed out, can no longer claim it or add to it.
 /// </para>
 /// </remarks>
-public sealed class ToolCallEvidenceCapture
+public sealed partial class ToolCallEvidenceCapture
 {
     private static readonly AsyncLocal<ToolCallEvidenceCapture?> s_current = new();
 
@@ -50,34 +57,44 @@ public sealed class ToolCallEvidenceCapture
         get
         {
             lock (_gate)
-                return _evidence is not null;
+                return _evidence is not null || _observation is not null;
         }
     }
 
     /// <summary>Runs <paramref name="dispatch"/> and returns its result with the tool calls its turn recorded.</summary>
     /// <param name="dispatch">Sends exactly one agent turn.</param>
+    /// <param name="failedTurn">
+    /// Receives the calls of a turn that did not complete, whether <paramref name="dispatch"/> returned or threw. It is
+    /// never put on the exception, because exceptions are logged and reported. Null when the turn completed, was never
+    /// watched, or no turn claimed the capture.
+    /// </param>
     /// <returns>
-    /// The result, and the evidence. The evidence is null when no turn claimed the capture or the turn recorded nothing,
-    /// for example because it was refused, failed, or ran as a multi-agent turn.
+    /// The result, and the evidence of a completed turn. The evidence is null when no turn claimed the capture, the turn
+    /// did not complete, or it ran as a multi-agent turn.
     /// </returns>
     public static async Task<(TResult Result, ToolCallEvidence? Evidence)> RunAsync<TResult>(
-        Func<Task<TResult>> dispatch)
+        Func<Task<TResult>> dispatch, StrongBox<FailedTurnToolCallEvidence?>? failedTurn = null)
     {
         ArgumentNullException.ThrowIfNull(dispatch);
 
         MarkUnseenWork();
         var capture = new ToolCallEvidenceCapture();
+        var completed = false;
         try
         {
             TResult result;
             using (AmbientScope.Begin(s_current, capture))
                 result = await dispatch().ConfigureAwait(false);
 
-            return (result, capture.Close());
+            completed = true;
+            var (evidence, failed) = capture.Close(dispatchThrew: false);
+            Deliver(failedTurn, failed);
+            return (result, evidence);
         }
         finally
         {
-            capture.Close();
+            if (!completed)
+                Deliver(failedTurn, capture.Close(dispatchThrew: true).Failed);
         }
     }
 
@@ -88,7 +105,10 @@ public sealed class ToolCallEvidenceCapture
     public static ToolCallEvidenceCapture? ClaimCurrent() =>
         s_current.Value is { } capture && capture.TryClaim() ? capture : null;
 
-    /// <summary>Keeps a copy of the claiming turn's tool calls. Does nothing once the capture has closed.</summary>
+    /// <summary>
+    /// Keeps a copy of the claiming turn's tool calls, as the calls of a completed turn. Call it only once nothing in the
+    /// turn can fail. Does nothing once the capture has closed.
+    /// </summary>
     /// <param name="exchanges">The turn's extracted calls, before any treatment for saved records.</param>
     /// <param name="contents">The original content those calls were extracted from, to check that none is missing.</param>
     public void Record(IReadOnlyList<ToolExchange> exchanges, IEnumerable<AIContent> contents)
@@ -108,6 +128,12 @@ public sealed class ToolCallEvidenceCapture
     /// or after <see cref="Record"/>, and does nothing when nobody is scoring.
     /// </summary>
     public static void MarkUnseenWork() => s_current.Value?.MarkIncomplete();
+
+    private static void Deliver(StrongBox<FailedTurnToolCallEvidence?>? failedTurn, FailedTurnToolCallEvidence? failed)
+    {
+        if (failedTurn is not null)
+            failedTurn.Value = failed;
+    }
 
     // Kept apart from the evidence because the work can start before there is any.
     private void MarkIncomplete()
@@ -131,14 +157,28 @@ public sealed class ToolCallEvidenceCapture
         }
     }
 
-    private ToolCallEvidence? Close()
+    private (ToolCallEvidence? Completed, FailedTurnToolCallEvidence? Failed) Close(bool dispatchThrew)
     {
         lock (_gate)
         {
-            var evidence = _gaps == ToolCallEvidenceGaps.None ? _evidence : _evidence?.WithGaps(_gaps);
+            if (_closed)
+                return (null, null);
+
+            var completed = _evidence;
+            var seen = _observation;
             _evidence = null;
+            _observation = null;
             _closed = true;
-            return evidence;
+
+            if (completed is not null && !dispatchThrew)
+                return (Marked(completed), null);
+
+            // A turn that recorded its calls and then failed reports exactly those calls.
+            var calls = completed ?? seen?.ToEvidence();
+            return (null, calls is null ? null : FailedTurnToolCallEvidence.From(Marked(calls)));
         }
     }
+
+    private ToolCallEvidence Marked(ToolCallEvidence evidence) =>
+        _gaps == ToolCallEvidenceGaps.None ? evidence : evidence.WithGaps(_gaps);
 }
