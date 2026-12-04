@@ -500,9 +500,8 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         // The pre-cut places no marker of its own: its survivor can end well under the ceiling (it may
         // step back before an opener, and sanitizing shrinks text), so its Dropped flag goes to the
         // final Bound instead, which embeds the marker once, after sanitizing, even when its own cut has
-        // nothing to drop. #521's spill below still fires only when the final cut drops text — narrower
-        // than TryApplyTextOutputPolicyAsync's coverage, stated here rather than left implicit, matching
-        // this repo's "no silent caps" rule.
+        // nothing to drop. #521's spill below fires when either cut dropped text, so what the pre-cut
+        // removed stays fetchable by its retrieval id, as on TryApplyTextOutputPolicyAsync's path.
         //
         // Ceiling captured once, not re-read from _options.CurrentValue at the pre-cut and again at the
         // final cut: a hot reload between the two reads would otherwise let them disagree about what
