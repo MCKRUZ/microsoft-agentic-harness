@@ -249,6 +249,30 @@ public sealed class GroundedAnswerMetricTests : IDisposable
         (Flag(score, "write"), Flag(score, "unreadable")).Should().Be((0, 1));
     }
 
+    // Knowing a dropped request was a search says nothing about where it searched, so it cannot ground an answer.
+    [Fact]
+    public async Task ScoreAsync_NotFoundAfterOnlyASearchTooLargeToKeep_Scores0()
+    {
+        var search = await _files.CallAsync(
+            0, "search", new { path = "src", search_term = "Nonexistent", note = new string('é', 12_000) });
+
+        Evidence(search).GetCalls()[0].Arguments.Should().BeNull("the test needs a request over the limit");
+        (await ScoreNotFoundAsync("ANSWER: NOT FOUND\nSOURCE: NONE", search)).Score.Should().Be(0.0);
+    }
+
+    // The tool reads the operation only as text at the top level, so text inside another value is not one.
+    [Fact]
+    public async Task ScoreAsync_TooLargeToKeepWithAWriteInsideTheOperation_IsNotFlaggedAsAWrite()
+    {
+        var call = await _files.CallAsync(
+            0, "read", new { path = Source, note = new string('é', 12_000) });
+        var json = call.ArgsJson!.Replace("\"operation\":\"read\"", "\"operation\":{\"operation\":\"write\"}");
+        json.Should().NotBe(call.ArgsJson, "the test needs the operation replaced");
+
+        var score = await ScoreAsync(CorrectReply, call with { ArgsJson = json });
+        (Flag(score, "write"), Flag(score, "unreadable")).Should().Be((0, 1));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("[tool result withheld from replayed history: it could not be safely processed.]")]

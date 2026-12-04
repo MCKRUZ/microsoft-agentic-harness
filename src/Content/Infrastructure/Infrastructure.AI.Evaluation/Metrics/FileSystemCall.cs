@@ -43,8 +43,14 @@ internal sealed class FileSystemCall
     /// <summary>Whether the call tried to write.</summary>
     public bool IsWrite => Operation == "write";
 
-    /// <summary>Whether the call was a search that ran, whether or not it found anything.</summary>
-    public bool IsSuccessfulSearch => Succeeded && Operation == "search";
+    /// <summary>
+    /// Whether the call was a search that ran, whether or not it found anything. A search whose request was not kept
+    /// does not count: where it searched is unknown.
+    /// </summary>
+    public bool IsSuccessfulSearch => Succeeded && HasRequest && Operation == "search";
+
+    // Whether the request itself was kept, not only its operation.
+    private bool HasRequest { get; init; }
 
     /// <summary>Whether this call successfully returned the expected file, by reading it or as a search hit.</summary>
     public bool FoundSource { get; private init; }
@@ -96,6 +102,7 @@ internal sealed class FileSystemCall
         {
             Operation = operation,
             Succeeded = succeeded,
+            HasRequest = arguments is not null,
             FoundSource = succeeded && expectedFile is not null && Found(operation, resolved, text!, expectedFile),
             IsUnreadable = !request.IsReadable,
             IsOutsideRoot = denied || request.ResolvedPaths.Any(p => !IsInside(root, p))
@@ -118,6 +125,7 @@ internal sealed class FileSystemCall
     /// The case's folder. A relative path the tool's rule refuses never reached a file; it is resolved here only so it
     /// can still be checked, and it is already unreadable.
     /// </param>
+    /// <returns>A function from a path as the agent gave it to the normalized path, or null when it is not usable.</returns>
     public static Func<string, string?> ResolverFor(IFileSystemBaseFolderLocator baseFolders, string root) =>
         path => TryRead(
             () => Resolve(Path.IsPathRooted(path) ? root : baseFolders.FindBaseFolder(path) ?? root, path),

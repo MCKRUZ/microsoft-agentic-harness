@@ -72,8 +72,9 @@ public sealed class EvidencedToolCall
                 reader.Read();
                 if (isOperation)
                     operation = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
-                else
-                    reader.Skip();
+
+                // Past the whole value, so a name inside an object or list is never read as a top-level one.
+                reader.Skip();
             }
 
             return operation is { Length: <= MaxOperationChars } ? operation : null;
