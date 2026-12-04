@@ -419,15 +419,9 @@ public static class OpenTelemetryServiceCollectionExtensions
                     .CreateLogger<LogRecordRedactionProcessor>()));
         }
 
-        // OTLP logs exporter — same endpoint/options as traces/metrics. Registered
-        // pre-build (AddOtlpExporter calls ConfigureServices), and after redaction so
-        // the scrub runs first in the OnEnd chain.
-        var otlpConfig = appConfig.Observability.Exporters.Otlp;
-        if (otlpConfig.Enabled)
-        {
-            builder.AddOtlpExporter("otlp-logs", options =>
-                ConfigureOtlpOptions(options, otlpConfig));
-        }
+        // OTLP logs exporter — same endpoint/options as traces/metrics. Added after
+        // redaction so the scrub runs first in the OnEnd chain.
+        builder.AddHarnessOtlpExporter(appConfig.Observability.Exporters.Otlp);
 
         // Resolve the ResourceBuilder singleton at provider-build time so logs carry the
         // same service.name/version resource attributes as the other signals.
@@ -506,6 +500,16 @@ public static class OpenTelemetryServiceCollectionExtensions
         this MeterProviderBuilder builder, OtlpExporterConfig otlpConfig) =>
         otlpConfig.Enabled
             ? builder.AddOtlpExporter("otlp-metrics", options => ConfigureOtlpOptions(options, otlpConfig))
+            : builder;
+
+    /// <summary>
+    /// Adds the OTLP logs exporter when <paramref name="otlpConfig"/> is enabled, so all three
+    /// signals read <c>Exporters:Otlp</c> through the same <see cref="ConfigureOtlpOptions"/>.
+    /// </summary>
+    private static LoggerProviderBuilder AddHarnessOtlpExporter(
+        this LoggerProviderBuilder builder, OtlpExporterConfig otlpConfig) =>
+        otlpConfig.Enabled
+            ? builder.AddOtlpExporter("otlp-logs", options => ConfigureOtlpOptions(options, otlpConfig))
             : builder;
 
     private static void ConfigureOtlpOptions(OtlpExporterOptions options, OtlpExporterConfig config)

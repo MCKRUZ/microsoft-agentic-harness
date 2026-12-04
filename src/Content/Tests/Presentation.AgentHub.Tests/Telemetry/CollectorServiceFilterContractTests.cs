@@ -31,8 +31,10 @@ namespace Presentation.AgentHub.Tests.Telemetry;
 /// <strong>How the condition is evaluated.</strong> The collector evaluates an OTTL <c>IsMatch</c> with
 /// Go's RE2 engine. This test lifts the pattern out of the OTTL string literal (undoing OTTL's
 /// <c>\\</c> escaping; YAML single quotes leave backslashes untouched) and evaluates it with .NET's
-/// engine, which agrees with RE2 on the anchors, classes and alternation the filter uses. A pattern that
-/// relied on lookarounds or backreferences would need a real collector run instead.
+/// engine, which agrees with RE2 on the literals, groups and alternation the filter uses. The engines
+/// differ in one corner that cannot arise here: .NET's <c>$</c> also matches before a trailing newline,
+/// and no host name ends in one. A pattern that relied on lookarounds or backreferences would need a
+/// real collector run instead.
 /// </para>
 /// </remarks>
 [Trait("Category", "Contract")]
@@ -45,10 +47,14 @@ public sealed class CollectorServiceFilterContractTests
         """^not IsMatch\(resource\.attributes\["service\.name"\], "(?<pattern>(?:[^"\\]|\\.)*)"\)$""",
         RegexOptions.CultureInvariant);
 
+    // Parsed and scanned once per run, not once per theory row.
+    private static readonly Lazy<Dictionary<string, string>> AppOnlyPatterns = new(ReadAppOnlyPatterns);
+    private static readonly Lazy<IReadOnlyList<string>> HarnessHosts = new(DiscoverHarnessServiceNames);
+
     public static TheoryData<string> HarnessServiceNames()
     {
         var data = new TheoryData<string>();
-        foreach (var name in DiscoverHarnessServiceNames())
+        foreach (var name in HarnessHosts.Value)
             data.Add(name);
         return data;
     }
@@ -61,19 +67,21 @@ public sealed class CollectorServiceFilterContractTests
         "SomeOtherVendor.Presentation.AgentHub",
         "Presentation.AgentHub.Sidecar",
         "MyPresentation.ConsoleUI",
+        // Another app built from the same template shares the prefix; the filter must list hosts, not match it.
+        "Presentation.NotAHarnessHost",
     };
 
     [Fact]
-    public void Discovery_FindsTheConsoleAndAgentHub()
+    public void DiscoverHarnessServiceNames_RepositoryScan_IncludesConsoleAndAgentHub()
     {
         // Guards the discovery itself: an empty or broken scan would make the theory below vacuous.
-        DiscoverHarnessServiceNames().Should().Contain(["Presentation.ConsoleUI", "Presentation.AgentHub"]);
+        HarnessHosts.Value.Should().Contain(["Presentation.ConsoleUI", "Presentation.AgentHub"]);
     }
 
     [Fact]
-    public void AppOnlyFilter_UsesOneServiceNamePatternForEverySignal()
+    public void AppOnlyFilter_AllThreeSignals_UseTheSamePattern()
     {
-        var patterns = ReadAppOnlyPatterns();
+        var patterns = AppOnlyPatterns.Value;
 
         patterns.Keys.Should().BeEquivalentTo(["traces", "metrics", "logs"]);
         patterns.Values.Distinct().Should().ContainSingle(
@@ -82,7 +90,7 @@ public sealed class CollectorServiceFilterContractTests
 
     [Theory]
     [MemberData(nameof(HarnessServiceNames))]
-    public void AppOnlyFilter_KeepsEveryHarnessHost(string serviceName)
+    public void AppOnlyFilter_HarnessHostServiceName_IsKept(string serviceName)
     {
         IsKept(serviceName).Should().BeTrue(
             $"'{serviceName}' emits harness telemetry and must reach Tempo and Prometheus");
@@ -90,17 +98,14 @@ public sealed class CollectorServiceFilterContractTests
 
     [Theory]
     [MemberData(nameof(ForeignServiceNames))]
-    public void AppOnlyFilter_DropsOtherApplications(string serviceName)
+    public void AppOnlyFilter_ForeignServiceName_IsDropped(string serviceName)
     {
         IsKept(serviceName).Should().BeFalse(
             $"'{serviceName}' is not a harness host; the filter exists to keep other apps out of the dashboards");
     }
 
-    private static bool IsKept(string serviceName)
-    {
-        var pattern = ReadAppOnlyPatterns()["traces"];
-        return Regex.IsMatch(serviceName, pattern, RegexOptions.CultureInvariant);
-    }
+    private static bool IsKept(string serviceName) =>
+        Regex.IsMatch(serviceName, AppOnlyPatterns.Value["traces"], RegexOptions.CultureInvariant);
 
     /// <summary>Returns signal name → the regex its drop condition keeps (OTTL escaping removed).</summary>
     private static Dictionary<string, string> ReadAppOnlyPatterns()
@@ -134,8 +139,7 @@ public sealed class CollectorServiceFilterContractTests
     {
         var presentationRoot = RepoRoot.Combine("src", "Content", "Presentation");
         var composedHosts = Directory.EnumerateDirectories(presentationRoot, "Presentation.*")
-            .Where(dir => File.Exists(Path.Combine(dir, "Program.cs"))
-                && File.ReadAllText(Path.Combine(dir, "Program.cs")).Contains(".GetServices(", StringComparison.Ordinal))
+            .Where(CallsSharedCompositionRoot)
             .Select(EntryAssemblyName);
 
         return composedHosts
@@ -143,6 +147,14 @@ public sealed class CollectorServiceFilterContractTests
             .Distinct(StringComparer.Ordinal)
             .OrderBy(name => name, StringComparer.Ordinal)
             .ToList();
+    }
+
+    private static bool CallsSharedCompositionRoot(string projectDir)
+    {
+        var programCs = Path.Combine(projectDir, "Program.cs");
+        return File.Exists(programCs)
+            && SourceScan.StripCommentsAndStrings(File.ReadAllText(programCs))
+                .Contains(".GetServices(", StringComparison.Ordinal);
     }
 
     private static string EntryAssemblyName(string projectDir)

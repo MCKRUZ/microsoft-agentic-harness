@@ -68,23 +68,21 @@ processors:
   # Prevents other apps (Claude Code, dev tools, etc.) on the same machine
   # from polluting the dashboard metrics and traces.
   # OTTL conditions define what to DROP — we drop everything NOT from a harness host.
-  # A host's service.name is its entry-assembly name, so this keeps every
-  # Presentation.* host (AgentHub, ConsoleUI, EvalRunner, ExecutionApi, FoundryHost)
-  # plus the MCP server, and nothing else. Anchored so a name that merely contains
-  # one of these (e.g. "MyPresentation.ConsoleUI") is still dropped.
-  # Keep the three patterns identical; CollectorServiceFilterContractTests checks
-  # them against every host in the repo and against foreign names.
+  # service.name is the host's entry-assembly name. Hosts are listed by name, not
+  # by a "Presentation." prefix, because other apps from the same template share it.
+  # Add a new host to all three lines; CollectorServiceFilterContractTests fails
+  # until you do.
   filter/app_only:
     error_mode: ignore
     metrics:
       metric:
-        - 'not IsMatch(resource.attributes["service.name"], "^(Presentation\\.[A-Za-z0-9]+|Infrastructure\\.AI\\.MCPServer)$")'
+        - 'not IsMatch(resource.attributes["service.name"], "^(Presentation\\.(AgentHub|ConsoleUI|EvalRunner|ExecutionApi|FoundryHost)|Infrastructure\\.AI\\.MCPServer)$")'
     traces:
       span:
-        - 'not IsMatch(resource.attributes["service.name"], "^(Presentation\\.[A-Za-z0-9]+|Infrastructure\\.AI\\.MCPServer)$")'
+        - 'not IsMatch(resource.attributes["service.name"], "^(Presentation\\.(AgentHub|ConsoleUI|EvalRunner|ExecutionApi|FoundryHost)|Infrastructure\\.AI\\.MCPServer)$")'
     logs:
       log_record:
-        - 'not IsMatch(resource.attributes["service.name"], "^(Presentation\\.[A-Za-z0-9]+|Infrastructure\\.AI\\.MCPServer)$")'
+        - 'not IsMatch(resource.attributes["service.name"], "^(Presentation\\.(AgentHub|ConsoleUI|EvalRunner|ExecutionApi|FoundryHost)|Infrastructure\\.AI\\.MCPServer)$")'
 
   # Filter out framework-emitted gen_ai.client.* metrics — our agent.tokens.*
   # metrics are a superset and these cause "collected before with the same name
