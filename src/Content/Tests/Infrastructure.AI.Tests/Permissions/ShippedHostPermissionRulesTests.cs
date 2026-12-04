@@ -10,6 +10,7 @@ using Infrastructure.AI.Permissions;
 using Infrastructure.AI.Tools;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -19,10 +20,11 @@ using Xunit;
 namespace Infrastructure.AI.Tests.Permissions;
 
 /// <summary>
-/// Resolves file-system calls against each host's COMMITTED <c>appsettings.json</c>, so the claim "the shipped
-/// hosts let a Supervised agent read files without asking" is checked against the real files. Those hosts
-/// once expressed it as a <c>file_system_read</c> tier override, which named no tool and could not grant in
-/// any case; this keeps the replacement from drifting back into a setting that silently does nothing.
+/// Starts the permission settings of each host's COMMITTED <c>appsettings.json</c> and resolves file-system
+/// calls against them. The shipped hosts grant nothing beyond their tier defaults: they once carried tier
+/// <c>ToolOverrides</c> set to <c>Allow</c> (<c>query_knowledge_graph</c>, and <c>file_system_read</c>, which named
+/// no tool at all), which never took effect because a tier override can only tighten. This keeps a setting that
+/// silently does nothing out of the shipped files, and keeps the template from granting reads by default.
 /// </summary>
 public sealed class ShippedHostPermissionRulesTests
 {
@@ -36,23 +38,37 @@ public sealed class ShippedHostPermissionRulesTests
 
     [Theory]
     [MemberData(nameof(Hosts))]
-    public async Task CommittedAppSettings_StartAndLetASupervisedAgentReadButNotWriteFiles(string host)
+    public async Task CommittedAppSettings_StartWithoutAPermissionWarning(string host)
     {
-        var config = Load(host);
-        config.AI.Permissions.Rules.Should().NotBeEmpty("this check is vacuous without a configured rule");
-        var monitor = Mock.Of<IOptionsMonitor<AppConfig>>(m => m.CurrentValue == config);
+        var monitor = Mock.Of<IOptionsMonitor<AppConfig>>(m => m.CurrentValue == Load(host));
+        var logger = new Mock<ILogger<PermissionRulesConfigValidator>>();
 
-        await new PermissionRulesConfigValidator(ToolServices(), monitor, NullLogger<PermissionRulesConfigValidator>.Instance)
+        await new PermissionRulesConfigValidator(ToolServices(), monitor, logger.Object)
             .Invoking(v => v.StartAsync(CancellationToken.None)).Should().NotThrowAsync();
 
-        var resolver = Resolver(monitor);
+        logger.Verify(
+            l => l.Log(
+                LogLevel.Warning,
+                It.IsAny<EventId>(),
+                It.IsAny<It.IsAnyType>(),
+                It.IsAny<Exception?>(),
+                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Never);
+    }
+
+    [Theory]
+    [MemberData(nameof(Hosts))]
+    public async Task CommittedAppSettings_GrantASupervisedAgentNoFileAccessWithoutAsking(string host)
+    {
+        var resolver = Resolver(Mock.Of<IOptionsMonitor<AppConfig>>(m => m.CurrentValue == Load(host)));
+
         var read = await resolver.ResolvePermissionAsync(
             "any-agent", "file_system", ToolCallOperation.Of("read", new Dictionary<string, object?> { ["path"] = "src" }));
         var write = await resolver.ResolvePermissionAsync(
             "any-agent", "file_system", ToolCallOperation.Of("write", new Dictionary<string, object?> { ["path"] = "src" }));
 
-        read.Behavior.Should().Be(PermissionBehaviorType.Allow);
-        write.Behavior.Should().NotBe(PermissionBehaviorType.Allow, "the rule grants reads only; writes keep the tier default");
+        read.Behavior.Should().Be(PermissionBehaviorType.Ask);
+        write.Behavior.Should().Be(PermissionBehaviorType.Ask);
     }
 
     private static AppConfig Load(string host)

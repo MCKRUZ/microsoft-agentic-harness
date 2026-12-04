@@ -130,6 +130,22 @@ public sealed class ThreePhasePermissionResolverOperationTests
     }
 
     [Fact]
+    public async Task Baselines_ACatchAllOperationRanksLikeAWholeToolRule_SoTheDenyStillWins()
+    {
+        // A "*" operation names no particular operation. Ranking it above a whole-tool Deny would let
+        // { file_system, ["*"], Allow } quietly cancel { file_system, Deny }.
+        var resolver = Resolver(
+            Rule("*", null, PermissionBehaviorType.Ask),
+            Rule("file_system", null, PermissionBehaviorType.Deny, baseline: true),
+            Rule("file_system", "*", PermissionBehaviorType.Allow, baseline: true));
+
+        var decision = await resolver.ResolvePermissionAsync(
+            "agent", "file_system", ToolCallOperation.Of("write", NoParameters));
+
+        decision.Behavior.Should().Be(PermissionBehaviorType.Deny);
+    }
+
+    [Fact]
     public async Task OperationBaselineAllow_BeatsTheTierCatchAllAsk()
     {
         var resolver = Resolver(

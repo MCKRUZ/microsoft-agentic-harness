@@ -105,6 +105,9 @@ public sealed class PermissionRulesConfigValidator : IHostedService
         if (rule.Operations.Any(string.IsNullOrWhiteSpace))
             errors.Add($"{where}: Operations contains a blank name. Leave Operations empty to mean every operation.");
 
+        if (rule.Operations.Any(op => !string.IsNullOrWhiteSpace(op) && op.Trim().All(c => c == '*')))
+            errors.Add($"{where}: Operations contains '*'. Leave Operations empty to mean every operation.");
+
         if (!string.IsNullOrWhiteSpace(rule.Tool) && !rule.Tool.Contains('*'))
             CheckNamedTool(rule, where, tools, errors);
     }

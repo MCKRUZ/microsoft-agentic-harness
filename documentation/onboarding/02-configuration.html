@@ -892,8 +892,10 @@
                                     <code>*</code>), <code>Operations</code> (empty = all) and
                                     <code>Behavior</code>. Beats the tier default for the calls it names, in
                                     both directions; safety gates, plugin <code>DeniedTools</code> and a bundle's
-                                    capability envelope still apply. The shipped hosts allow every agent the
-                                    <code>file_system</code> <code>read</code> operation. The host refuses to
+                                    capability envelope still apply. A rule is weighed against a plugin's
+                                    <code>AutonomyLevel</code> by how specific it is: an exact tool name beats a
+                                    wildcard, then a rule naming an operation beats one that does not. The
+                                    shipped hosts set no rules. The host refuses to
                                     start on an unknown behavior or an operation the named tool lacks. See
                                     <a href="11-extending.html">Extending</a> for a read-only agent.
                                 </td>

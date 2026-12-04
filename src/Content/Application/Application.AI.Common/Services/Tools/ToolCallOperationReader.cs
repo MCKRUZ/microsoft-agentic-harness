@@ -24,7 +24,10 @@ namespace Application.AI.Common.Services.Tools;
 /// case-insensitive dictionary). When two arguments name the same parameter, picking either could check
 /// one path while the tool reads the other, so the parameters are reported as unreadable (null) and the
 /// resolver asks instead of allowing. The same holds for a <c>parametersJson</c> in a shape this class
-/// cannot parse, and for an operation that is neither absent, null nor a string.
+/// cannot parse, and for an operation that is neither absent, null nor a string. It also holds for the
+/// <c>operation</c> and <c>parametersJson</c> keys themselves: an argument dictionary that compares keys
+/// with case (an MCP call's does) can carry <c>Operation</c> instead of, or beside, <c>operation</c>, and
+/// governance cannot know which spelling the receiving tool honours.
 /// </para>
 /// </remarks>
 public static class ToolCallOperationReader
@@ -40,8 +43,16 @@ public static class ToolCallOperationReader
         ArgumentNullException.ThrowIfNull(arguments);
 
         var parameters = ReadParameters(arguments);
+        var spellings = CountSpellings(arguments, AIToolConverter.OperationArgumentName);
         if (!arguments.TryGetValue(AIToolConverter.OperationArgumentName, out var raw))
-            return ToolCallOperation.Of(null, parameters);
+        {
+            return spellings == 0
+                ? ToolCallOperation.Of(null, parameters)
+                : ToolCallOperation.WithUnreadableName(parameters);
+        }
+
+        if (spellings > 1)
+            return ToolCallOperation.WithUnreadableName(parameters);
 
         return ToolParameters.NormalizeScalar(raw) switch
         {
@@ -65,7 +76,12 @@ public static class ToolCallOperationReader
         ArgumentNullException.ThrowIfNull(arguments);
 
         var merged = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-        if (arguments.TryGetValue(AIToolConverter.ParametersJsonArgumentName, out var rawJson))
+        var hasParametersJson = arguments.TryGetValue(AIToolConverter.ParametersJsonArgumentName, out var rawJson);
+        var spellings = CountSpellings(arguments, AIToolConverter.ParametersJsonArgumentName);
+        if (spellings > (hasParametersJson ? 1 : 0))
+            return null;
+
+        if (hasParametersJson)
         {
             if (!TryReadParametersJson(rawJson, out var parametersJson))
                 return null;
@@ -139,6 +155,9 @@ public static class ToolCallOperationReader
                 return false;
         }
     }
+
+    private static int CountSpellings(IReadOnlyDictionary<string, object?> arguments, string name) =>
+        arguments.Keys.Count(key => string.Equals(key, name, StringComparison.OrdinalIgnoreCase));
 
     private static bool IsWireArgument(string key) =>
         string.Equals(key, AIToolConverter.OperationArgumentName, StringComparison.OrdinalIgnoreCase)

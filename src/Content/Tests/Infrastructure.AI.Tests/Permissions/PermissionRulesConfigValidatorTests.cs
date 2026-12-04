@@ -87,6 +87,18 @@ public sealed class PermissionRulesConfigValidatorTests
         await start.Should().ThrowAsync<InvalidOperationException>().WithMessage("*has no operation 'wirte'*");
     }
 
+    [Theory]
+    [InlineData("*")]
+    [InlineData(" ** ")]
+    public async Task StartAsync_CatchAllOperation_RefusesToStart(string operation)
+    {
+        var rule = new PermissionRuleConfig { Tool = "file_system", Operations = [operation], Behavior = "Allow" };
+
+        var start = () => Build(WithRules(rule)).StartAsync(CancellationToken.None);
+
+        await start.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Operations contains '*'*");
+    }
+
     [Fact]
     public async Task StartAsync_OperationInADifferentCase_Starts()
     {

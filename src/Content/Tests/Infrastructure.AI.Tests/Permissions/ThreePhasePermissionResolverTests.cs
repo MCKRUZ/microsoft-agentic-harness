@@ -101,6 +101,56 @@ public sealed class ThreePhasePermissionResolverTests
         decision.Reason.Should().Contain(".git/");
     }
 
+    public static TheoryData<bool, bool> RefusalsAgainstGateVerdicts => new()
+    {
+        // (unreadable parameters instead of a fired gate, refusal comes from an authoritative baseline)
+        { false, false },
+        { false, true },
+        { true, false },
+        { true, true }
+    };
+
+    [Theory]
+    [MemberData(nameof(RefusalsAgainstGateVerdicts))]
+    public async Task ResolvePermissionAsync_RefusedCallThatAlsoTripsASafetyGate_IsStillDenied(
+        bool parametersUnreadable, bool refusalIsBaseline)
+    {
+        // A safety gate asks a human; it must never soften a refusal into that ask. Otherwise a denied
+        // write aimed at a protected path, or sent with colliding parameter names, reaches an approver.
+        var deny = new ToolPermissionRule(
+            "file_system", "write", PermissionBehaviorType.Deny, PermissionRuleSource.ProjectSettings, 0,
+            IsAuthoritativeBaseline: refusalIsBaseline);
+        var resolver = CreateResolver(deny);
+        _safetyGateRegistry.Setup(r => r.CheckSafetyGate("file_system", It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+            .Returns(new SafetyGate(".git/", "Protected git directory"));
+        var call = parametersUnreadable
+            ? ToolCallOperation.Of("write", null)
+            : ToolCallOperation.Of("write", new Dictionary<string, object?> { ["path"] = ".git/config" });
+        call.AreParametersUnreadable.Should().Be(parametersUnreadable, "premise: the case under test is the one built");
+
+        var decision = await resolver.ResolvePermissionAsync("agent-1", "file_system", call);
+
+        decision.Behavior.Should().Be(PermissionBehaviorType.Deny);
+    }
+
+    [Fact]
+    public async Task ResolvePermissionAsync_AllowedCallThatTripsASafetyGate_IsAskedEvenOverABaselineGrant()
+    {
+        // The other direction: holding the gate's verdict back for refusals must not let a grant through.
+        var grant = new ToolPermissionRule(
+            "file_system", "read", PermissionBehaviorType.Allow, PermissionRuleSource.ProjectSettings, 0,
+            IsAuthoritativeBaseline: true);
+        var resolver = CreateResolver(grant);
+        _safetyGateRegistry.Setup(r => r.CheckSafetyGate("file_system", It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+            .Returns(new SafetyGate(".ssh/", "Protected SSH directory"));
+
+        var decision = await resolver.ResolvePermissionAsync(
+            "agent-1", "file_system", ToolCallOperation.Of("read", new Dictionary<string, object?> { ["path"] = ".ssh/id_rsa" }));
+
+        decision.Behavior.Should().Be(PermissionBehaviorType.Ask);
+        decision.Reason.Should().Contain("Safety gate");
+    }
+
     [Fact]
     public async Task AskRule_ReturnedWhenNoDenyMatches()
     {

@@ -16,7 +16,7 @@ namespace Infrastructure.AI.Permissions;
 /// <para>Resolution phases:</para>
 /// <list type="number">
 ///   <item><description><strong>Phase 0 (Rate Limit)</strong>: Check denial tracker for auto-deny before any rule evaluation.</description></item>
-///   <item><description><strong>Phase 1 (Deny/Safety)</strong>: Check safety gates first, then find the first matching Deny rule.</description></item>
+///   <item><description><strong>Phase 1 (Deny/Safety)</strong>: Check safety gates, then find the first matching Deny rule. A gate asks a human, so it outranks every grant, but it never softens a refusal: a matching Deny rule, or a winning baseline Deny, still denies.</description></item>
 ///   <item><description><strong>Phase 1.5 (Authoritative baseline)</strong>: Arbitrate the rules flagged <see cref="ToolPermissionRule.IsAuthoritativeBaseline"/> by specificity, then restrictiveness, capped by any grant boundary among them.</description></item>
 ///   <item><description><strong>Phase 2 (Ask)</strong>: Find the first matching Ask rule. If bypass-immune, return Ask regardless.</description></item>
 ///   <item><description><strong>Phase 3 (Allow)</strong>: Find the first matching Allow rule. If no match, default to Ask.</description></item>
@@ -25,7 +25,7 @@ namespace Infrastructure.AI.Permissions;
 /// <para>
 /// <strong>Operation-scoped rules match the call's <see cref="ToolCallOperation"/>.</strong> A rule naming an
 /// operation pattern applies only to a call that carries an operation matching it; a call with no
-/// operation (a capability gate, an MCP tool) matches no such rule. A call whose operation governance
+/// operation (a capability gate, a single-purpose tool, most MCP tools) matches no such rule. A call whose operation governance
 /// could not read matches every restrictive operation-scoped rule and no Allow, because the tool's own
 /// binding may still read a real operation from it. The same distinction governs parameters: a call whose
 /// parameters could not be read is asked about, as if a safety gate had fired, since they may name a
@@ -87,40 +87,29 @@ public sealed class ThreePhasePermissionResolver : IToolPermissionService
         ToolCallOperation? call = null,
         CancellationToken cancellationToken = default)
     {
-        var operation = call?.Name;
+        var decision = await DecideAsync(agentId, toolName, call, cancellationToken);
+        LogDecision(agentId, toolName, decision);
+        return decision;
+    }
 
+    private async ValueTask<PermissionDecision> DecideAsync(
+        string agentId,
+        string toolName,
+        ToolCallOperation? call,
+        CancellationToken cancellationToken)
+    {
         // Phase 0: Rate-limit check — auto-deny tools that have been denied too many times
-        if (_denialTracker.IsRateLimited(agentId, toolName, operation))
+        if (_denialTracker.IsRateLimited(agentId, toolName, call?.Name))
         {
             var threshold = _options.CurrentValue.AI.Permissions.DenialRateLimitThreshold;
-            var rateLimitDecision = PermissionDecision.Deny(
+            return PermissionDecision.Deny(
                 $"Tool '{toolName}' has been denied {threshold} times. Auto-denied by rate limiter.");
-
-            LogDecision(agentId, toolName, rateLimitDecision);
-            return rateLimitDecision;
         }
 
-        // Phase 1a: Safety gates (bypass-immune, checked before any rules)
-        if (call is { AreParametersUnreadable: true })
-        {
-            var unreadableDecision = PermissionDecision.Ask(
-                "Safety gate triggered: the call's parameters could not be read, so a protected path cannot be ruled out.");
+        // Phase 1a: Safety gates (bypass-immune). A gate asks a human, which beats every grant but must
+        // not soften a refusal: its verdict is held until the Deny rules and baselines have been checked.
+        var safetyGateDecision = CheckSafetyGates(toolName, call);
 
-            LogDecision(agentId, toolName, unreadableDecision);
-            return unreadableDecision;
-        }
-
-        var triggeredGate = _safetyGateRegistry.CheckSafetyGate(toolName, call?.Parameters);
-        if (triggeredGate is not null)
-        {
-            var gateDecision = PermissionDecision.Ask(
-                $"Safety gate triggered: {triggeredGate.Description} (path pattern: '{triggeredGate.PathPattern}')");
-
-            LogDecision(agentId, toolName, gateDecision);
-            return gateDecision;
-        }
-
-        // Collect and sort all rules from all providers
         var allRules = await CollectRulesAsync(agentId, cancellationToken);
         var sortedRules = allRules.OrderBy(r => r.Priority).ToList();
 
@@ -128,62 +117,77 @@ public sealed class ThreePhasePermissionResolver : IToolPermissionService
         var denyRule = FindFirstMatchingRule(sortedRules, toolName, call, PermissionBehaviorType.Deny);
         if (denyRule is not null)
         {
-            var denyDecision = PermissionDecision.Deny(
+            return PermissionDecision.Deny(
                 $"Denied by rule from {denyRule.Source} (pattern: '{denyRule.ToolPattern}').",
                 denyRule);
-
-            LogDecision(agentId, toolName, denyDecision);
-            return denyDecision;
         }
 
         // Phase 1.5: Authoritative baseline (a plugin's AutonomyLevel scoped to its own tools, or an
-        // operator's AI:Permissions:Rules entry). Runs after Deny so a bypass-immune DeniedTools rule or a
-        // safety gate still wins, but before Ask/Allow phase ordering so an operator-set baseline takes
-        // precedence over the generic tier/default rules in BOTH directions (Allow can loosen, Ask or Deny
-        // can tighten). Tier rules never set this flag.
+        // operator's AI:Permissions:Rules entry). Runs after Deny so a bypass-immune DeniedTools rule still
+        // wins, but before Ask/Allow phase ordering so an operator-set baseline takes precedence over the
+        // generic tier/default rules in BOTH directions (Allow can loosen, Ask or Deny can tighten). A
+        // baseline Deny also beats a safety gate; any other baseline yields to one. Tier rules never set
+        // this flag.
         var baselineRule = FindFirstAuthoritativeBaseline(sortedRules, toolName, call);
-        if (baselineRule is not null)
-        {
-            var baselineDecision = new PermissionDecision(
-                baselineRule.Behavior,
-                $"Authoritative baseline from {baselineRule.Source} (pattern: '{baselineRule.ToolPattern}').",
-                baselineRule,
-                baselineRule.Source);
+        if (baselineRule is { Behavior: PermissionBehaviorType.Deny })
+            return BaselineDecision(baselineRule);
 
-            LogDecision(agentId, toolName, baselineDecision);
-            return baselineDecision;
+        if (safetyGateDecision is not null)
+            return safetyGateDecision;
+
+        if (baselineRule is not null)
+            return BaselineDecision(baselineRule);
+
+        return DecideByPhaseOrder(sortedRules, toolName, call);
+    }
+
+    private PermissionDecision? CheckSafetyGates(string toolName, ToolCallOperation? call)
+    {
+        if (call is { AreParametersUnreadable: true })
+        {
+            return PermissionDecision.Ask(
+                "Safety gate triggered: the call's parameters could not be read, so a protected path cannot be ruled out.");
         }
 
+        var triggeredGate = _safetyGateRegistry.CheckSafetyGate(toolName, call?.Parameters);
+        return triggeredGate is null
+            ? null
+            : PermissionDecision.Ask(
+                $"Safety gate triggered: {triggeredGate.Description} (path pattern: '{triggeredGate.PathPattern}')");
+    }
+
+    private static PermissionDecision BaselineDecision(ToolPermissionRule baselineRule) =>
+        new(
+            baselineRule.Behavior,
+            $"Authoritative baseline from {baselineRule.Source} (pattern: '{baselineRule.ToolPattern}').",
+            baselineRule,
+            baselineRule.Source);
+
+    private PermissionDecision DecideByPhaseOrder(
+        IReadOnlyList<ToolPermissionRule> sortedRules,
+        string toolName,
+        ToolCallOperation? call)
+    {
         // Phase 2: Ask rules
         var askRule = FindFirstMatchingRule(sortedRules, toolName, call, PermissionBehaviorType.Ask);
         if (askRule is not null)
         {
-            var askDecision = PermissionDecision.Ask(
+            return PermissionDecision.Ask(
                 $"Confirmation required by rule from {askRule.Source} (pattern: '{askRule.ToolPattern}').",
                 askRule);
-
-            LogDecision(agentId, toolName, askDecision);
-            return askDecision;
         }
 
         // Phase 3: Allow rules
         var allowRule = FindFirstMatchingRule(sortedRules, toolName, call, PermissionBehaviorType.Allow);
         if (allowRule is not null)
         {
-            var allowDecision = PermissionDecision.Allow(
+            return PermissionDecision.Allow(
                 $"Allowed by rule from {allowRule.Source} (pattern: '{allowRule.ToolPattern}').",
                 allowRule);
-
-            LogDecision(agentId, toolName, allowDecision);
-            return allowDecision;
         }
 
         // No matching rule: default to Ask
-        var defaultDecision = PermissionDecision.Ask(
-            $"No matching permission rule for tool '{toolName}'. Defaulting to Ask.");
-
-        LogDecision(agentId, toolName, defaultDecision);
-        return defaultDecision;
+        return PermissionDecision.Ask($"No matching permission rule for tool '{toolName}'. Defaulting to Ask.");
     }
 
     /// <inheritdoc />
@@ -471,7 +475,9 @@ public sealed class ThreePhasePermissionResolver : IToolPermissionService
     }
 
     private int OperationSpecificity(ToolPermissionRule rule) =>
-        rule.OperationPattern is null ? -1 : _patternMatcher.Specificity(rule.OperationPattern);
+        rule.OperationPattern is null || rule.OperationPattern.All(c => c == '*')
+            ? -1
+            : _patternMatcher.Specificity(rule.OperationPattern);
 
     private static int RestrictivenessRank(PermissionBehaviorType behavior) => behavior switch
     {

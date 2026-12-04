@@ -137,6 +137,55 @@ public sealed class ToolCallOperationReaderTests
     }
 
     [Fact]
+    public void Read_OperationOnlyUnderAnotherCase_InACaseSensitiveDictionary_IsUnreadableNotAbsent()
+    {
+        // An MCP call's arguments compare keys with case. "Operation" alone may still be the operation the
+        // receiving tool runs, so reading it as "no operation" would skip every operation-scoped Deny.
+        var call = ToolCallOperationReader.Read(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["Operation"] = "write", ["path"] = "src/app.cs"
+        });
+
+        call.IsNameUnreadable.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Read_OperationUnderTwoSpellings_InACaseSensitiveDictionary_IsUnreadable()
+    {
+        var call = ToolCallOperationReader.Read(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["operation"] = "read", ["OPERATION"] = "write"
+        });
+
+        call.IsNameUnreadable.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Read_ParametersJsonOnlyUnderAnotherCase_InACaseSensitiveDictionary_IsUnreadable()
+    {
+        // The tool may bind "ParametersJson" as its parameters; dropping it would hide the path inside it.
+        var call = ToolCallOperationReader.Read(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["operation"] = "read", ["ParametersJson"] = "{\"path\":\".ssh/id_rsa\"}"
+        });
+
+        call.AreParametersUnreadable.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Read_OperationUnderAnotherCase_InACaseInsensitiveDictionary_IsReadAsTheOperation()
+    {
+        // The other direction: a plan step's dictionary ignores case, so "Operation" is the operation.
+        var call = ToolCallOperationReader.Read(new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Operation"] = "write", ["ParametersJson"] = "{\"path\":\"src/app.cs\"}"
+        });
+
+        call.Name.Should().Be("write");
+        call.Parameters!["path"].Should().Be("src/app.cs");
+    }
+
+    [Fact]
     public void Read_BlankOrNullParametersJson_IsNoParameters()
     {
         var call = ToolCallOperationReader.Read(new Dictionary<string, object?>

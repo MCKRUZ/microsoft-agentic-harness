@@ -82,6 +82,48 @@ public sealed class InMemoryDenialTrackerTests
     }
 
     [Fact]
+    public void IsRateLimited_SameOperationInDifferentCase_CountedTogether()
+    {
+        // Rules match operations ignoring case, and the tool lower-cases the operation itself, so
+        // "write", "Write" and "WRITE" are one operation. Counting them apart would let a model dodge the
+        // limiter just by changing case. "K" (Kelvin sign) lower-cases to a plain "k", as the
+        // resolver's operation matching treats it.
+        _tracker.RecordDenial(AgentId, ToolName, "write");
+        _tracker.RecordDenial(AgentId, ToolName, "Write");
+        _tracker.RecordDenial(AgentId, ToolName, "WRITE");
+        _tracker.RecordDenial(AgentId, ToolName, "kill");
+        _tracker.RecordDenial(AgentId, ToolName, "KILL");
+        _tracker.RecordDenial(AgentId, ToolName, "KILL");
+
+        _tracker.IsRateLimited(AgentId, ToolName, "wRiTe").Should().BeTrue();
+        _tracker.IsRateLimited(AgentId, ToolName, "kill").Should().BeTrue();
+    }
+
+    [Fact]
+    public void RecordDenial_InventedOperationsPastTheCap_CountAgainstTheWholeTool()
+    {
+        // Operation names come from the model. Minting a new one per attempt must neither grow memory
+        // without bound nor give each attempt a fresh counter.
+        for (var i = 0; i < InMemoryDenialTracker.MaxOperationKeysPerTool; i++)
+            _tracker.RecordDenial(AgentId, ToolName, $"op{i}");
+
+        for (var i = 0; i < DefaultThreshold; i++)
+            _tracker.RecordDenial(AgentId, ToolName, $"invented-{i}:x");
+
+        _tracker.IsRateLimited(AgentId, ToolName, "yet-another").Should().BeTrue();
+        _tracker.GetDenials(AgentId).Should().HaveCount(InMemoryDenialTracker.MaxOperationKeysPerTool + 1);
+    }
+
+    [Fact]
+    public void IsRateLimited_ToolLevelDenials_LimitEveryOperation()
+    {
+        for (var i = 0; i < DefaultThreshold; i++)
+            _tracker.RecordDenial(AgentId, ToolName);
+
+        _tracker.IsRateLimited(AgentId, ToolName, "read").Should().BeTrue();
+    }
+
+    [Fact]
     public void GetDenials_ReturnsAllRecords()
     {
         _tracker.RecordDenial(AgentId, "bash");

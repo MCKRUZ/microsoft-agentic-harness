@@ -225,10 +225,11 @@
                                     Safety gates are checked <em>first</em> and are bypass-immune: if the call's
                                     parameters name a protected path (<code>.git/</code>, <code>.ssh/</code>,
                                     <code>.env</code> and the rest of <code>SafetyGatePaths</code>), the verdict is
-                                    <strong>Ask</strong> whatever the rules say. Parameters governance cannot read are
-                                    treated the same way, because they may name a protected path once the tool binds
-                                    them. Then ordinary Deny rules, lowest-<code>Priority</code> first. A match here
-                                    ends evaluation.
+                                    <strong>Ask</strong> however permissive the rules are. Parameters governance cannot
+                                    read are treated the same way, because they may name a protected path once the tool
+                                    binds them. A gate never softens a refusal: a matching Deny rule here, or a winning
+                                    baseline Deny in phase 1.5, still denies. Then ordinary Deny rules,
+                                    lowest-<code>Priority</code> first; a match ends evaluation.
                                 </td>
                             </tr>
                             <tr>
@@ -240,7 +241,10 @@
                                     first-match. The most specific rule wins: an exact tool name beats a wildcard, then
                                     a rule naming an operation beats one that covers the whole tool, then the more
                                     restrictive behavior, then the lower <code>Priority</code>. A matching baseline is
-                                    final, in either direction: it can grant (Allow) or refuse (Deny).
+                                    final, in either direction: it can grant (Allow) or refuse (Deny), except that a
+                                    safety gate still asks before a granted call runs. Because specificity comes
+                                    first, an operator Deny on a wildcard such as <code>mcp_*</code> loses to a plugin
+                                    baseline that names one of its tools exactly; name the tool exactly to refuse it.
                                 </td>
                             </tr>
                             <tr>
@@ -295,6 +299,14 @@
                         restrictive operation-scoped rule and no Allow, because the tool's own binding may still turn it
                         into <code>write</code>. And operation names are compared ignoring case, matching the tool,
                         which lower-cases the operation itself, so <code>WRITE</code> is refused like <code>write</code>.
+                    </p>
+                    <p>
+                        For an MCP tool, governance reads the operation only from an argument named
+                        <code>operation</code>. Most MCP tools take none, so an operation-scoped rule matches nothing
+                        on them; write whole-tool rules for MCP tools unless the server really uses that argument.
+                        Denials feed the rate limiter per tool and operation, with the operation lower-cased and a
+                        cap on how many distinct operations one agent is counted under, so changing case or
+                        inventing operation names cannot dodge the limit.
                     </p>
 
                     <h2 id="rule-sources">Where the rules come from</h2>

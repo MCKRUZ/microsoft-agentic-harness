@@ -118,6 +118,9 @@ internal sealed class GovernorRecord
     /// <summary>The turn number the scoped context carried when the governor was asked.</summary>
     public int? TurnNumberWhenAuthorizing { get; set; }
 
+    /// <summary>The call, as governance read it, that the governor was asked to authorize.</summary>
+    public Domain.AI.Permissions.ToolCallOperation? OperationWhenAuthorizing { get; set; }
+
     /// <summary>Makes authorization slow, so the deadline's reach over it is observable.</summary>
     public TimeSpan Delay { get; set; }
 
@@ -145,6 +148,7 @@ internal sealed class RecordingGovernor(IAgentExecutionContext executionContext,
         record.ConversationIdWhenAuthorizing = executionContext.ConversationId;
         record.CallOnceScopeIdWhenAuthorizing = executionContext.CallOnceScopeId;
         record.TurnNumberWhenAuthorizing = executionContext.TurnNumber;
+        record.OperationWhenAuthorizing = operation;
 
         if (record.Delay > TimeSpan.Zero)
             await Task.Delay(record.Delay, cancellationToken);

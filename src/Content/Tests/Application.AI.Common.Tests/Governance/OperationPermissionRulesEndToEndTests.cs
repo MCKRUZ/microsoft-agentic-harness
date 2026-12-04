@@ -149,6 +149,49 @@ public sealed class OperationPermissionRulesEndToEndTests
         fixture.LastDecision.Reason.Should().Contain("Safety gate");
     }
 
+    [Theory]
+    [MemberData(nameof(Tiers))]
+    public async Task Write_WithAParameterNameCollision_IsRefusedNotAsked(string tier)
+    {
+        // Unreadable parameters trip the safety gate, which asks a human. A refused operation must stay
+        // refused: softening it to an ask would hand a denied write to an approver.
+        var fixture = Build(tier);
+        var args = new AIFunctionArguments
+        {
+            ["operation"] = JsonSerializer.SerializeToElement("write"),
+            ["parametersJson"] = JsonSerializer.SerializeToElement(new { path = "src/app.cs", content = "x" }),
+            ["PATH"] = JsonSerializer.SerializeToElement("src/other.cs")
+        };
+
+        await fixture.InvokeAsAgentAsync(ReviewBot, args);
+
+        fixture.LastDecision.Outcome.Should().Be(ToolDecisionOutcome.Denied);
+    }
+
+    [Theory]
+    [MemberData(nameof(Tiers))]
+    public async Task Write_ToAProtectedPath_IsRefusedNotAsked(string tier)
+    {
+        var fixture = Build(tier);
+
+        await fixture.InvokeAsAgentAsync(ReviewBot, "write", new { path = ".git/config", content = "x" });
+
+        fixture.LastDecision.Outcome.Should().Be(ToolDecisionOutcome.Denied);
+    }
+
+    [Fact]
+    public async Task RepeatedRefusedWrites_InVaryingCase_TripTheRateLimiter()
+    {
+        var fixture = Build("Autonomous");
+
+        foreach (var operation in new[] { "write", "Write", "WRITE" })
+            await fixture.InvokeAsAgentAsync(ReviewBot, operation, new { path = "src/app.cs", content = "x" });
+
+        await fixture.InvokeAsAgentAsync(ReviewBot, "wRiTe", new { path = "src/app.cs", content = "x" });
+
+        fixture.LastDecision.Reason.Should().Contain("rate limiter");
+    }
+
     [Fact]
     public async Task RepeatedRefusedWrites_TripTheRateLimiterForFurtherWrites()
     {
