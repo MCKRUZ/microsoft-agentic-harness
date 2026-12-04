@@ -72,6 +72,9 @@ internal sealed class SandboxedPathGuard
     private readonly SandboxRootAvailability _availability;
     private readonly HashSet<string> _allowedBasePaths;
 
+    // Each allowed base path, keyed by its canonical form: the configured path made absolute, links not resolved.
+    private readonly Dictionary<string, string> _configuredBasePaths;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="SandboxedPathGuard"/> class.
     /// </summary>
@@ -115,6 +118,7 @@ internal sealed class SandboxedPathGuard
         // hashing would collapse them into one entry. For the deny set that collapse is
         // fail-OPEN — the second protected directory silently stops being protected.
         _allowedBasePaths = new HashSet<string>(PathScope.Comparer);
+        _configuredBasePaths = new Dictionary<string, string>(PathScope.Comparer);
         _protectedPaths = new HashSet<string>(PathScope.Comparer);
 
         // Both sets are stored in canonical form (absolute, links resolved, trailing separator
@@ -159,6 +163,9 @@ internal sealed class SandboxedPathGuard
         }
 
         _allowedBasePaths.Add(root.Location);
+        _configuredBasePaths.TryAdd(
+            root.Location,
+            ConfiguredPath.TryNormalize(root.Setting, out var configured) ? configured : root.Setting);
     }
 
     /// <summary>
@@ -279,20 +286,47 @@ internal sealed class SandboxedPathGuard
         return new SandboxPathUnavailableException(message, error);
     }
 
-    private Decision DecideRelative(string path)
+    /// <summary>
+    /// The allowed base path, as configured but made absolute (links not resolved), that <see cref="ResolveAndValidate"/> would resolve
+    /// <paramref name="relativePath"/> under now.
+    /// </summary>
+    /// <returns>
+    /// The base path, or null when the path is rooted, blank, refused by the path rule, or no base path is usable.
+    /// </returns>
+    /// <remarks>
+    /// The same choice <see cref="ResolveAndValidate"/> makes, after the same text check, so it touches nothing that
+    /// method would not. It may check whether the path exists under each base path, as that method does.
+    /// </remarks>
+    public string? FindBaseFolder(string relativePath)
     {
-        Decision? first = null;
+        if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath)
+            || !SecureInputValidatorHelper.ValidateFilePath(relativePath) || _allowedBasePaths.Count == 0)
+            return null;
+
+        DecideRelative(relativePath, out var chosen);
+        return _configuredBasePaths[chosen];
+    }
+
+    private Decision DecideRelative(string path) => DecideRelative(path, out _);
+
+    private Decision DecideRelative(string path, out string chosenBasePath)
+    {
+        (Decision Decision, string BasePath)? first = null;
         foreach (var basePath in _allowedBasePaths)
         {
             var decision = Decide(Path.Join(PathSyntax.RestoreRoot(basePath), path));
             if (decision.Verdict.IsAllowed && Exists(PathSyntax.RestoreRoot(decision.Verdict.CanonicalPath)))
+            {
+                chosenBasePath = basePath;
                 return decision;
+            }
 
             // Nothing matched yet, so a new file would go under the first configured root.
-            first ??= decision;
+            first ??= (decision, basePath);
         }
 
-        return first ?? throw new UnauthorizedAccessException("No allowed base paths configured.");
+        (var chosen, chosenBasePath) = first ?? throw new UnauthorizedAccessException("No allowed base paths configured.");
+        return chosen;
     }
 
     private bool Exists(string checkedPath)

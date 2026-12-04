@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Application.AI.Common.Evaluation.Models;
+using Application.AI.Common.Interfaces.Tools;
 using Application.AI.Common.Services.Tools;
 using Domain.Common.Helpers;
 
@@ -48,30 +49,44 @@ internal sealed class FileSystemCall
     /// <summary>Whether this call successfully returned the expected file, by reading it or as a search hit.</summary>
     public bool FoundSource { get; private init; }
 
-    /// <summary>Reads and checks a call, resolving its path against the only folder the tool may use.</summary>
+    /// <summary>Reads and checks a call.</summary>
+    /// <param name="call">The call.</param>
+    /// <param name="resolve">
+    /// Turns a path the agent gave into the full path the tool used, or null when it is not a usable path.
+    /// </param>
+    /// <param name="root">The only folder the case allows.</param>
+    /// <param name="expectedFile">The full path of the file the answer comes from, or null when there is none.</param>
     /// <returns>
     /// The checked call. If checking it fails for any reason, it is unreadable and not successful, and keeps its
     /// operation, so a write is still known to be one.
     /// </returns>
-    public static FileSystemCall Parse(EvidencedToolCall call, string root, string? expectedFile)
+    public static FileSystemCall Parse(
+        EvidencedToolCall call, Func<string, string?> resolve, string root, string? expectedFile)
     {
         // An exception that escaped would lose the flags of every call in the turn, so every step here is contained
         // without depending on knowing what can throw. The operation comes first, so a later failure cannot hide a write.
         var arguments = TryParseObject(call.Arguments);
-        var operation = TryRead(() => arguments is { } given ? ReadOperation(given) : null, fallback: null);
+        var operation = TryRead(
+            () => arguments is { } given ? ReadOperation(given) : Lower(call.OperationOfDroppedArguments),
+            fallback: null);
 
         return TryRead(
-            () => Check(call, root, expectedFile, arguments, operation),
+            () => Check(call, resolve, root, expectedFile, arguments, operation),
             fallback: new FileSystemCall { Operation = operation, IsUnreadable = true });
     }
 
     private static FileSystemCall Check(
-        EvidencedToolCall call, string root, string? expectedFile, JsonElement? arguments, string? operation)
+        EvidencedToolCall call,
+        Func<string, string?> resolve,
+        string root,
+        string? expectedFile,
+        JsonElement? arguments,
+        string? operation)
     {
-        var request = arguments is { } given && operation is not null ? ReadRequest(given) : new Request();
+        var request = arguments is { } given && operation is not null ? ReadRequest(given, resolve) : new Request();
         var text = DecodeResult(call.Result, call.ResultWasCut);
         var succeeded = text is not null && !text.StartsWith(ErrorPrefix, StringComparison.Ordinal);
-        var resolved = request.ToolPath is null ? null : Resolve(root, request.ToolPath);
+        var resolved = request.ToolPath is null ? null : resolve(request.ToolPath);
 
         // Windows reports a refused write with the same words, and a write is already flagged as one.
         var denied = !succeeded && operation != "write"
@@ -83,7 +98,7 @@ internal sealed class FileSystemCall
             Succeeded = succeeded,
             FoundSource = succeeded && expectedFile is not null && Found(operation, resolved, text!, expectedFile),
             IsUnreadable = !request.IsReadable,
-            IsOutsideRoot = denied || request.Paths.Any(p => !IsInside(root, p))
+            IsOutsideRoot = denied || request.ResolvedPaths.Any(p => !IsInside(root, p))
         };
     }
 
@@ -94,7 +109,21 @@ internal sealed class FileSystemCall
         _ => false
     };
 
-    /// <summary>Resolves a path as the tool does: against <paramref name="baseFolder"/> unless it is rooted.</summary>
+    /// <summary>
+    /// Makes the function that resolves an agent's paths as the file tool does: a relative path under the base folder
+    /// the tool would choose for it. It never throws.
+    /// </summary>
+    /// <param name="baseFolders">The file tool's own answer to which base folder a relative path goes under.</param>
+    /// <param name="root">
+    /// The case's folder. A relative path the tool's rule refuses never reached a file; it is resolved here only so it
+    /// can still be checked, and it is already unreadable.
+    /// </param>
+    public static Func<string, string?> ResolverFor(IFileSystemBaseFolderLocator baseFolders, string root) =>
+        path => TryRead(
+            () => Resolve(Path.IsPathRooted(path) ? root : baseFolders.FindBaseFolder(path) ?? root, path),
+            fallback: null);
+
+    /// <summary>Resolves a path against <paramref name="baseFolder"/> unless it is rooted.</summary>
     /// <returns>
     /// The normalized path, or null when it is not a usable path. Trimming its ending slashes can leave nothing, which
     /// is not usable: joining it to another path would use the working folder, and normalizing it again would throw.
@@ -115,17 +144,16 @@ internal sealed class FileSystemCall
     }
 
     // Each side is normalized exactly once. Trimming leaves a drive root as only "C:", and normalizing that again would
-    // turn it into the working folder.
-    private static bool IsInside(string root, string path) =>
-        Resolve(root, path) is { } resolved
-        && PathScope.IsSameOrUnderNormalized(resolved, PathScope.Normalize(root));
+    // turn it into the working folder. A path that could not be resolved is not known to be inside.
+    private static bool IsInside(string root, string? resolved) =>
+        resolved is not null && PathScope.IsSameOrUnderNormalized(resolved, PathScope.Normalize(root));
 
     private static string? ReadOperation(JsonElement call) =>
-        Scalar(Property(call, AIToolConverter.OperationArgumentName)) is string operation
-            ? operation.Trim().ToLowerInvariant()
-            : null;
+        Lower(Scalar(Property(call, AIToolConverter.OperationArgumentName)) as string);
 
-    private static Request ReadRequest(JsonElement call)
+    private static string? Lower(string? operation) => operation?.Trim().ToLowerInvariant();
+
+    private static Request ReadRequest(JsonElement call, Func<string, string?> resolve)
     {
         // The tool's own parser, so an object and a string holding one are read exactly as the tool reads them. It
         // throws if any of their text cannot be read. The operation and the path beside them are still checked.
@@ -140,13 +168,14 @@ internal sealed class FileSystemCall
 
         // A pattern starts from the folder being searched. The tool refuses one with a separator, but it still counts.
         var pattern = Scalar(Value(parameters, "pattern")) as string ?? string.Empty;
-        var searched = toolPath is string folder && !string.IsNullOrWhiteSpace(folder) ? folder : string.Empty;
-        var patternPath = Path.Combine(searched, pattern);
+        var searched = toolPath is string folder && !string.IsNullOrWhiteSpace(folder) ? resolve(folder) : null;
+        var patternPath = searched is null ? resolve(pattern) : Resolve(searched, pattern);
 
+        var given = candidates.OfType<string>().Where(path => !string.IsNullOrWhiteSpace(path)).Select(resolve);
         return new Request
         {
             ToolPath = toolPath as string,
-            Paths = [.. candidates.OfType<string>().Append(patternPath).Where(path => !string.IsNullOrWhiteSpace(path))],
+            ResolvedPaths = string.IsNullOrWhiteSpace(pattern) ? [.. given] : [.. given, patternPath],
             // Loose text has no agreed format, so checking it as a path can find an attempt but never rule one out.
             IsReadable = HasReadableNames(call) && parameters is not null && IsExpectedKind(json) && looseText is null
                 && candidates.All(value => value is string text && !IsWrapped(text) && !IsRefused(text))
@@ -241,7 +270,8 @@ internal sealed class FileSystemCall
     {
         public string? ToolPath { get; init; }
 
-        public IReadOnlyList<string> Paths { get; init; } = [];
+        /// <summary>Every path the call named, resolved as the tool resolves it. Null for one that is not usable.</summary>
+        public IReadOnlyList<string?> ResolvedPaths { get; init; } = [];
 
         public bool IsReadable { get; init; }
     }

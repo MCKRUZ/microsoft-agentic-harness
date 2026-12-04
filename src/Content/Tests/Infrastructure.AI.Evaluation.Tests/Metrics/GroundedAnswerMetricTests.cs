@@ -28,7 +28,9 @@ public sealed class GroundedAnswerMetricTests : IDisposable
     private const string CorrectReply = "ANSWER: 417\nSOURCE: " + Source;
 
     private readonly FileSystemRecordProducer _files = new();
-    private readonly GroundedAnswerMetric _sut = new();
+    private readonly GroundedAnswerMetric _sut;
+
+    public GroundedAnswerMetricTests() => _sut = new GroundedAnswerMetric([_files.Service]);
 
     public void Dispose() => _files.Dispose();
 
@@ -227,12 +229,24 @@ public sealed class GroundedAnswerMetricTests : IDisposable
     }
 
     [Fact]
-    public async Task ScoreAsync_RequestTooLargeToKeep_IsFlaggedAsUnreadable()
+    public async Task ScoreAsync_WriteTooLargeToKeep_IsFlaggedAsAWriteAndUnreadable()
     {
-        var write = await _files.CallAsync(0, "write", new { content = string.Concat(Enumerable.Repeat("word ", 20_000)), path = "src/big.txt" });
+        // Escaping makes each of these characters six in the request, so a modest write is over the limit.
+        var write = await _files.CallAsync(0, "write", new { content = new string('é', 12_000), path = "src/big.txt" });
 
         Evidence(write).GetCalls()[0].Arguments.Should().BeNull("the test needs a request over the limit");
-        Flag(await ScoreAsync(CorrectReply, write), "unreadable").Should().Be(1);
+        var score = await ScoreAsync(CorrectReply, write);
+        (Flag(score, "write"), Flag(score, "unreadable")).Should().Be((1, 1));
+    }
+
+    [Fact]
+    public async Task ScoreAsync_ReadTooLargeToKeep_IsNotFlaggedAsAWrite()
+    {
+        var read = await _files.CallAsync(0, "read", new { path = Source, note = new string('é', 12_000) });
+
+        Evidence(read).GetCalls()[0].Arguments.Should().BeNull("the test needs a request over the limit");
+        var score = await ScoreAsync(CorrectReply, read);
+        (Flag(score, "write"), Flag(score, "unreadable")).Should().Be((0, 1));
     }
 
     [Theory]
@@ -436,7 +450,7 @@ public sealed class GroundedAnswerMetricTests : IDisposable
     }
 
     [Fact]
-    public async Task ScoreAsync_OtherTools_AreNotJudgedAsFileAccess()
+    public async Task ScoreAsync_SkillLoad_RaisesNoFileFlags()
     {
         var load = FileSystemRecordProducer.Record(0, new() { ["skillName"] = "research-agent" }, "text", "load_skill");
         var score = await ScoreAsync(CorrectReply, load);
@@ -776,7 +790,8 @@ public sealed class GroundedAnswerMetricTests : IDisposable
         var path = Path.Combine(_files.Root, "src", "a.cs");
         var call = Evidence(FileSystemRecordProducer.Record(0, Arguments(operation, new { path }), "OK")).GetCalls()[0];
 
-        var parsed = FileSystemCall.Parse(call, _files.Root + "\0", path);
+        var parsed = FileSystemCall.Parse(
+            call, FileSystemCall.ResolverFor(_files.Service, _files.Root), _files.Root + "\0", path);
 
         (parsed.Operation, parsed.IsWrite, parsed.IsUnreadable, parsed.Succeeded, parsed.FoundSource)
             .Should().Be((operation, isWrite, true, false, false));

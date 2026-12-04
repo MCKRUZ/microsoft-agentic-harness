@@ -23,7 +23,7 @@ namespace Infrastructure.AI.Tools;
 /// so the two sandboxes cannot drift on what "inside" means.
 /// </para>
 /// </remarks>
-public sealed class FileSystemService : IFileSystemService
+public sealed class FileSystemService : IFileSystemService, IFileSystemBaseFolderLocator
 {
     private const long MaxFileSizeBytes = 10 * 1024 * 1024; // 10 MB
     private const int MaxSearchResults = 100;
@@ -113,6 +113,9 @@ public sealed class FileSystemService : IFileSystemService
         await File.WriteAllTextAsync(fullPath, content, cancellationToken);
         _logger.LogDebug("Wrote {Length} chars to file", content.Length);
     }
+
+    /// <inheritdoc />
+    public string? FindBaseFolder(string relativePath) => _guard.FindBaseFolder(relativePath);
 
     /// <inheritdoc />
     public Task<IReadOnlyList<string>> ListDirectoryAsync(string path, string? pattern = null, CancellationToken cancellationToken = default)

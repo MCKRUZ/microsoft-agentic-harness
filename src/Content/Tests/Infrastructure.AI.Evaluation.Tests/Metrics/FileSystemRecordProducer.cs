@@ -39,7 +39,11 @@ internal sealed class FileSystemRecordProducer : IDisposable
     private readonly AIFunction _function;
 
     /// <summary>Creates a sandbox holding one module and a tool confined to it.</summary>
-    public FileSystemRecordProducer()
+    /// <param name="moreBaseFolders">
+    /// Folders beside <see cref="Root"/>, by name, that the tool may also use. They come after it, as a host adds its
+    /// logs folder after the configured ones.
+    /// </param>
+    public FileSystemRecordProducer(params string[] moreBaseFolders)
     {
         Parent = Directory.CreateTempSubdirectory("grounded-answer-").FullName;
         Root = Path.Combine(Parent, "root");
@@ -49,9 +53,14 @@ internal sealed class FileSystemRecordProducer : IDisposable
         File.WriteAllText(Path.Combine(Root, "src", "Orders", "Other.cs"), "public class Other { }\n");
         File.WriteAllText(Path.Combine(Parent, "outside.txt"), "secret");
 
-        var tool = new FileSystemTool(new FileSystemService(NullLogger<FileSystemService>.Instance, [Root]));
-        _function = (AIFunction)new AIToolConverter(NullLogger<AIToolConverter>.Instance).Convert(tool)!;
+        var bases = moreBaseFolders.Select(name => Directory.CreateDirectory(Path.Combine(Parent, name)).FullName);
+        Service = new FileSystemService(NullLogger<FileSystemService>.Instance, [Root, .. bases]);
+        _function = (AIFunction)new AIToolConverter(NullLogger<AIToolConverter>.Instance).Convert(
+            new FileSystemTool(Service))!;
     }
+
+    /// <summary>The file service the tool uses, for a metric that must resolve paths as the tool does.</summary>
+    public FileSystemService Service { get; }
 
     /// <summary>The real treatment for saved records, with the real filters.</summary>
     public ToolCallReplayTreatment Treatment { get; } = CreateTreatment();
