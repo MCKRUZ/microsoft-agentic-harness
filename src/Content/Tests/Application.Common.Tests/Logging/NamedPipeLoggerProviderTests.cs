@@ -15,7 +15,7 @@ namespace Application.Common.Tests.Logging;
 /// </summary>
 public sealed class NamedPipeLoggerProviderTests
 {
-    private static IOptionsMonitor<LoggingConfig> CreateConfig(string pipeName = "test-pipe")
+    internal static IOptionsMonitor<LoggingConfig> CreateConfig(string pipeName = "test-pipe")
     {
         var mock = new Mock<IOptionsMonitor<LoggingConfig>>();
         mock.Setup(m => m.CurrentValue).Returns(new LoggingConfig { PipeName = pipeName });

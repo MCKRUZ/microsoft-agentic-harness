@@ -1,10 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using Application.Common.Logging;
-using Domain.Common.Config;
 using FluentAssertions;
-using Microsoft.Extensions.Options;
-using Moq;
 using Xunit;
 
 namespace Application.Common.Tests.Logging;
@@ -26,23 +23,24 @@ public sealed class NamedPipeLoggerProviderCpuTests
     public void Constructor_PipeNameAlreadyServed_WaitsInsteadOfSpinning()
     {
         // Measures only the threads that appear when the second provider starts, so leftover work from other tests
-        // in the process cannot move the number. A spinning worker uses about a full second of CPU per second.
+        // in the process cannot move the number. A spinning worker uses about a full second of CPU per second, so about
+        // 500 ms over the window.
         var pipeName = $"busy-{Guid.NewGuid():N}";
-        using var first = new NamedPipeLoggerProvider(CreateConfig(pipeName));
+        using var first = new NamedPipeLoggerProvider(NamedPipeLoggerProviderTests.CreateConfig(pipeName));
         Thread.Sleep(200);
         var threadsBefore = CpuByThread().Keys.ToHashSet();
-        using var second = new NamedPipeLoggerProvider(CreateConfig(pipeName));
-        Thread.Sleep(200);
+        using var second = new NamedPipeLoggerProvider(NamedPipeLoggerProviderTests.CreateConfig(pipeName));
+        Thread.Sleep(100);
 
         var start = CpuByThread().Where(t => !threadsBefore.Contains(t.Key)).ToDictionary();
-        Thread.Sleep(1000);
+        Thread.Sleep(500);
         var end = CpuByThread();
         var busiest = start.Keys
             .Select(id => end.TryGetValue(id, out var cpu) ? cpu - start[id] : TimeSpan.Zero)
             .DefaultIfEmpty(TimeSpan.Zero)
             .Max();
 
-        busiest.Should().BeLessThan(TimeSpan.FromMilliseconds(300),
+        busiest.Should().BeLessThan(TimeSpan.FromMilliseconds(150),
             "a provider that cannot claim its pipe should wait, not spin a core");
     }
 
@@ -62,12 +60,5 @@ public sealed class NamedPipeLoggerProviderCpuTests
         }
 
         return cpu;
-    }
-
-    private static IOptionsMonitor<LoggingConfig> CreateConfig(string pipeName)
-    {
-        var mock = new Mock<IOptionsMonitor<LoggingConfig>>();
-        mock.Setup(m => m.CurrentValue).Returns(new LoggingConfig { PipeName = pipeName });
-        return mock.Object;
     }
 }

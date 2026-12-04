@@ -29,8 +29,7 @@ public sealed class NamedPipeLoggerProvider : ILoggerProvider
     private readonly BlockingCollection<string> _messageQueue = new(500);
     private readonly IOptionsMonitor<LoggingConfig> _config;
     private readonly IExternalScopeProvider? _scopeProvider;
-    private readonly CancellationTokenSource _cts = new();
-    private readonly Thread _backgroundThread;
+    private readonly LogDrainThread _drain = new();
 
     /// <summary>
     /// Initializes a new instance of the <see cref="NamedPipeLoggerProvider"/> class.
@@ -42,13 +41,7 @@ public sealed class NamedPipeLoggerProvider : ILoggerProvider
     {
         _config = config;
         _scopeProvider = scopeProvider;
-        var token = _cts.Token;
-        _backgroundThread = new Thread(() => ProcessMessageQueue(token))
-        {
-            IsBackground = true,
-            Name = "NamedPipeLogger"
-        };
-        _backgroundThread.Start();
+        _drain.Start("NamedPipeLogger", ProcessMessageQueue);
     }
 
     /// <inheritdoc />
@@ -140,14 +133,10 @@ public sealed class NamedPipeLoggerProvider : ILoggerProvider
             {
                 break;
             }
-            catch (IOException)
-            {
-                // Pipe busy (another server holds the name) or client disconnect during connect/setup; loop back.
-                backOff = true;
-            }
             catch (Exception)
             {
-                // Swallow to keep the thread alive; cannot log from the logger without recursion.
+                // Usually the pipe is busy (another server holds the name) or a client dropped during connect. Swallow
+                // anything to keep the thread alive: it cannot log from the logger without recursion.
                 backOff = true;
             }
             finally
@@ -172,21 +161,17 @@ public sealed class NamedPipeLoggerProvider : ILoggerProvider
 
     /// <inheritdoc />
     /// <remarks>
-    /// The token source and the queue are disposed only if the worker exits within the bounded join. A worker blocked
-    /// in a write to a client that stopped reading can outlive it; freeing them under that worker would make its next
-    /// touch throw on a dedicated thread and kill the process. It is a background thread and exits on its own once its
-    /// write fails and it sees cancellation, so the two are left to it and the GC.
+    /// The queue is disposed only if the worker exits within the bounded join. A worker blocked in a write to a client
+    /// that stopped reading can outlive it, and freeing the queue under it would kill the process; see
+    /// <see cref="LogDrainThread"/>.
     /// </remarks>
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
 
-        try { _cts.Cancel(); } catch (ObjectDisposedException) { }
-        if (!_backgroundThread.Join(TimeSpan.FromSeconds(2)))
-            return;
-
-        _cts.Dispose();
-        _messageQueue.Dispose();
+        _drain.Stop();
+        if (!_drain.ThreadOutlivedStop)
+            _messageQueue.Dispose();
     }
 }
