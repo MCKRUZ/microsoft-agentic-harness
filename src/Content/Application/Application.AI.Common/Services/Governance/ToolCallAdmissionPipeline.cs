@@ -529,7 +529,9 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         var effectiveCeiling = ReserveAggregateCeiling(ceiling);
         var (bounded, dropped) = ToolResultText.Bound(
             treated, effectiveCeiling, OutputTruncationMarker, isFromMcp, alwaysEmbedMarker: preCutDropped);
-        if (!dropped)
+        // A pre-cut drop is a drop even when the final cut fits: the pre-cut can step back before an
+        // unclosed opener and leave far less than the ceiling, and the text it dropped must stay fetchable.
+        if (!dropped && !preCutDropped)
         {
             SettleAggregateReservation(effectiveCeiling, ToolResultText.ExtractText(bounded, isFromMcp).Length);
             return bounded;
@@ -639,13 +641,13 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         //
         // This method reports a drop through the returned WasTruncated: droppedByPreCut is combined
         // with the final cut's own flag below, and every truncated path places a marker after
-        // sanitizing (by its own cut, or with alwaysEmbedMarker).
+        // sanitizing (by its own cut, or with alwaysEmbedMarker), so the pre-cut passes none.
         //
         // Ceiling captured once, not re-read at the pre-cut and again at the final cut below — see
         // ApplyOutputPolicyAsync's identical capture for why (run-gates' correctness gate, advisory).
         var ceiling = OutputCeiling;
         var (preCut, droppedByPreCut) = ToolResultText.PreCutForScan(
-            content, ceiling, ScrubOverlapMargin, _sanitizer, OutputTruncationMarker, toolName: toolName);
+            content, ceiling, ScrubOverlapMargin, _sanitizer, toolName: toolName);
 
         // #479: sanitize unconditionally on both branches, the same guarantee ApplyOutputPolicyAsync
         // carries (#469) — this method used to sanitize only when a redaction was required, leaving the

@@ -573,10 +573,11 @@ public sealed class EscalationToolApprovalRouter : IToolApprovalRouter
         var shortened = 0;
         foreach (var (key, text) in full.Take(MaxArgumentCount))
         {
-            if (text.Length > MaxArgumentValueLength)
+            var (clamped, wasShortened) = Clamp(text, toolName);
+            if (wasShortened)
                 shortened++;
 
-            rendered[EscalationCallDigest.DisplayKey(key)] = _sanitizer.Sanitize(Clamp(text, toolName), toolName).SanitizedContent;
+            rendered[EscalationCallDigest.DisplayKey(key)] = _sanitizer.Sanitize(clamped, toolName).SanitizedContent;
         }
 
         var omitted = full.Count - Math.Min(full.Count, MaxArgumentCount);
@@ -613,10 +614,17 @@ public sealed class EscalationToolApprovalRouter : IToolApprovalRouter
     /// Shortens one argument to <see cref="MaxArgumentValueLength"/> characters plus a marker, before it
     /// is scrubbed. The cut goes through <see cref="ScanCut"/>, so it never splits a surrogate pair and
     /// steps back before an opener whose closer it removed: a key the cut lands inside is not shown in
-    /// part to the approver.
+    /// part to the approver. Any value longer than the limit is cut and marked, as before the step-back
+    /// existed; the marker is added after the cut rather than counted inside it.
     /// </summary>
-    private string Clamp(string text, string toolName) =>
-        ScanCut.Cap(text, MaxArgumentValueLength + ArgumentTruncationMarker.Length, ArgumentTruncationMarker, _sanitizer, toolName).Text;
+    private (string Text, bool Shortened) Clamp(string text, string toolName)
+    {
+        if (text.Length <= MaxArgumentValueLength)
+            return (text, false);
+
+        var kept = ScanCut.Cap(text, MaxArgumentValueLength, string.Empty, _sanitizer, toolName).Text;
+        return (kept + ArgumentTruncationMarker, true);
+    }
 
     private const string ArgumentTruncationMarker = "… (truncated)";
 

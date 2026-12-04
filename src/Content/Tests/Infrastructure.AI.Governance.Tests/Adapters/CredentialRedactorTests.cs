@@ -289,6 +289,14 @@ public sealed class CredentialRedactorTests
     }
 
     [Fact]
+    public void FindUnclosedOpener_EndTextSharingTheHeadersDashes_ReportsTheHeader()
+    {
+        // The header ends in the dashes an END marker would start with, so the key rule never pairs them:
+        // it still waits for an END marker of its own.
+        Assert.Equal(0, Unclosed("-----BEGIN " + "PRIVATE KEY-----END PRIVATE KEY-----\n" + KeyBody));
+    }
+
+    [Fact]
     public void Sanitize_PasswordHoldingACommentCloser_IsRedactedWhole()
     {
         // A secret's value is every non-space character after the label, "-->" included.

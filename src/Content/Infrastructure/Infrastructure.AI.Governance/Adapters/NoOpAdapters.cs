@@ -42,4 +42,7 @@ internal sealed class NoOpResponseSanitizer : ICompositeResponseSanitizer
 {
     public SanitizationResult Sanitize(string content, string? toolName = null, SanitizationBudget? budget = null) =>
         SanitizationResult.Clean(content ?? string.Empty);
+
+    /// <summary>No sanitizer runs, so no rule pairs markers and no cut can split one.</summary>
+    public int? FindUnclosedOpener(string content, string? toolName = null) => null;
 }

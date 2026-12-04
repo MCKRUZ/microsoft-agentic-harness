@@ -43,14 +43,18 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
 
     /// <inheritdoc />
     /// <remarks>
-    /// Judged as <see cref="PrivateKeyPattern"/> pairs markers: it matches from a BEGIN header to the
-    /// next END marker of any key type, so a header is left unclosed only when no END marker follows it.
-    /// The first header after the last END marker is reported.
+    /// Judged by <see cref="PrivateKeyPattern"/> itself, not by where the last END marker sits: that rule
+    /// matches from a BEGIN header to the next END marker of any key type, and the two can share
+    /// characters. The first header after the rule's last match is reported: from there, the rule's next
+    /// match needs only an END marker, which is what the cut removed.
     /// </remarks>
     public int? FindUnclosedOpener(string content)
     {
-        var lastEnd = LastPrivateKeyEndPattern().Match(content);
-        var header = PrivateKeyHeaderPattern().Match(content, lastEnd.Success ? lastEnd.Index + lastEnd.Length : 0);
+        var lastMatchEnd = 0;
+        foreach (var match in PrivateKeyPattern().EnumerateMatches(content))
+            lastMatchEnd = match.Index + match.Length;
+
+        var header = PrivateKeyHeaderPattern().Match(content, lastMatchEnd);
         return header.Success ? header.Index : null;
     }
 
@@ -168,17 +172,14 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
     /// <summary>A private key's BEGIN header, shared by <see cref="PrivateKeyPattern"/> and <see cref="FindUnclosedOpener"/>.</summary>
     private const string PrivateKeyHeader = "-----BEGIN " + PrivateKeyTypes + "PRIVATE KEY-----";
 
-    /// <summary>A private key's END marker, shared by <see cref="PrivateKeyPattern"/> and <see cref="FindUnclosedOpener"/>.</summary>
+    /// <summary>A private key's END marker, as <see cref="PrivateKeyPattern"/> pairs it with a header.</summary>
     private const string PrivateKeyEnd = "-----END " + PrivateKeyTypes + "PRIVATE KEY-----";
 
     private const string PrivateKeyTypes = "(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?";
 
-    // A fixed string with one optional group: linear time under the default engine in either direction.
+    // A fixed string with one optional group: linear time under the default engine.
     [GeneratedRegex(PrivateKeyHeader, RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex PrivateKeyHeaderPattern();
-
-    [GeneratedRegex(PrivateKeyEnd, RegexOptions.RightToLeft, matchTimeoutMilliseconds: 2000)]
-    private static partial Regex LastPrivateKeyEndPattern();
 
     [GeneratedRegex(@"Basic [A-Za-z0-9+/]{10,}={0,2}", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex BasicAuthPattern();
