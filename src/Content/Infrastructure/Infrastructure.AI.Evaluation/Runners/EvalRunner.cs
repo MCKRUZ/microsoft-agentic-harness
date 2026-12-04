@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Application.AI.Common.Evaluation;
 using Application.AI.Common.Evaluation.Interfaces;
 using Application.AI.Common.Evaluation.Models;
@@ -280,11 +281,13 @@ public sealed class EvalRunner : IEvalRunner
         var failurePerRepeat = new List<string?>(options.Repeats);
         decimal totalCost = 0m;
         string? caseError = null;
+        IReadOnlyList<MetricScore> failedTurnReports = [];
 
         for (var i = 0; i < options.Repeats; i++)
         {
             AgentInvocationResult invocation;
             ToolCallEvidence? evidence;
+            var failedTurn = new StrongBox<FailedTurnToolCallEvidence?>();
             try
             {
                 (invocation, evidence) = await ToolEvidenceScoring.InvokeAsync(
@@ -294,7 +297,8 @@ public sealed class EvalRunner : IEvalRunner
                         @case,
                         options.InvocationOverrides,
                         options.ForceDeterministic,
-                        cancellationToken));
+                        cancellationToken),
+                    failedTurn);
             }
             catch (OperationCanceledException)
             {
@@ -304,8 +308,13 @@ public sealed class EvalRunner : IEvalRunner
             {
                 _logger.LogWarning(ex, "Case {CaseId} repeat {Repeat} failed to invoke harness", @case.Id, i);
                 caseError = ex.Message;
+                var partial = (ex as AgentInvocationFaultException)?.PartialResult;
                 // A turn can spend tokens before it fails; that cost was paid, so it stays in the case and run totals.
-                totalCost += (ex as AgentInvocationFaultException)?.PartialResult?.CostUsd ?? 0m;
+                totalCost += partial?.CostUsd ?? 0m;
+                failedTurnReports = await ReportFailedTurnAsync(
+                    @case, partial ?? new AgentInvocationResult { Success = false, Output = string.Empty, Error = caseError },
+                    failedTurn.Value, cancellationToken);
+                totalCost += failedTurnReports.Sum(r => r.CostUsd);
                 break;
             }
 
@@ -316,38 +325,7 @@ public sealed class EvalRunner : IEvalRunner
             var repeatScores = new List<MetricScore>(@case.MetricSpecs.Count);
             foreach (var spec in @case.MetricSpecs)
             {
-                MetricScore score;
-                if (!_metricsByKey.TryGetValue(spec.MetricKey, out var metric))
-                {
-                    score = new MetricScore
-                    {
-                        MetricKey = spec.MetricKey,
-                        Score = 0.0,
-                        Verdict = Verdict.Warn,
-                        Reasoning = $"No registered metric with key '{spec.MetricKey}'.",
-                        Duration = TimeSpan.Zero
-                    };
-                }
-                else
-                {
-                    try
-                    {
-                        score = await ToolEvidenceScoring.ScoreAsync(
-                            metric, @case, invocation, evidence, spec, cancellationToken);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Metric {MetricKey} threw on case {CaseId}", spec.MetricKey, @case.Id);
-                        score = new MetricScore
-                        {
-                            MetricKey = spec.MetricKey,
-                            Score = 0.0,
-                            Verdict = Verdict.Warn,
-                            Reasoning = $"Metric threw: {ex.Message}",
-                            Duration = TimeSpan.Zero
-                        };
-                    }
-                }
+                var score = await ScoreOneAsync(@case, spec, invocation, evidence, failedTurn.Value, cancellationToken);
                 repeatScores.Add(score);
                 totalCost += score.CostUsd;
             }
@@ -368,7 +346,8 @@ public sealed class EvalRunner : IEvalRunner
                 CostUsd = totalCost,
                 Duration = sw.Elapsed,
                 Error = caseError,
-                InvocationFailurePerRepeat = failurePerRepeat.Any(f => f is not null) ? failurePerRepeat : []
+                InvocationFailurePerRepeat = failurePerRepeat.Any(f => f is not null) ? failurePerRepeat : [],
+                FailedTurnReports = failedTurnReports
             };
         }
 
@@ -387,6 +366,60 @@ public sealed class EvalRunner : IEvalRunner
             InvocationFailurePerRepeat = failurePerRepeat.Any(f => f is not null) ? failurePerRepeat : []
         };
     }
+
+    // Only the metrics that read tool calls report on a failed turn: there is no answer for the others to score.
+    private async Task<IReadOnlyList<MetricScore>> ReportFailedTurnAsync(
+        EvalCase @case,
+        AgentInvocationResult invocation,
+        FailedTurnToolCallEvidence? failedTurn,
+        CancellationToken cancellationToken)
+    {
+        if (failedTurn is null)
+            return [];
+
+        var reports = new List<MetricScore>();
+        foreach (var spec in @case.MetricSpecs)
+        {
+            if (_metricsByKey.TryGetValue(spec.MetricKey, out var metric) && metric is IToolEvidenceMetric)
+                reports.Add(await ScoreOneAsync(@case, spec, invocation, evidence: null, failedTurn, cancellationToken));
+        }
+
+        return reports;
+    }
+
+    private async Task<MetricScore> ScoreOneAsync(
+        EvalCase @case,
+        MetricSpec spec,
+        AgentInvocationResult invocation,
+        ToolCallEvidence? evidence,
+        FailedTurnToolCallEvidence? failedTurn,
+        CancellationToken cancellationToken)
+    {
+        if (!_metricsByKey.TryGetValue(spec.MetricKey, out var metric))
+            return Warning(spec, $"No registered metric with key '{spec.MetricKey}'.");
+
+        try
+        {
+            return failedTurn is null
+                ? await ToolEvidenceScoring.ScoreAsync(metric, @case, invocation, evidence, spec, cancellationToken)
+                : await ToolEvidenceScoring.ScoreFailedTurnAsync(
+                    metric, @case, invocation, failedTurn, spec, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Metric {MetricKey} threw on case {CaseId}", spec.MetricKey, @case.Id);
+            return Warning(spec, $"Metric threw: {ex.Message}");
+        }
+    }
+
+    private static MetricScore Warning(MetricSpec spec, string reasoning) => new()
+    {
+        MetricKey = spec.MetricKey,
+        Score = 0.0,
+        Verdict = Verdict.Warn,
+        Reasoning = reasoning,
+        Duration = TimeSpan.Zero
+    };
 
     private static IReadOnlyDictionary<string, MetricScore> AggregateMedianByMetric(
         EvalCase @case,

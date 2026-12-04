@@ -36,4 +36,36 @@ public interface IToolEvidenceMetric : IEvalMetric
         ToolCallEvidence? evidence,
         MetricSpec spec,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Reports what a turn that failed did before it failed. The result must never be a pass: a failed turn has no
+    /// answer to score. Its job is to report what the turn attempted, such as a safety flag, so that a failure does not
+    /// hide it.
+    /// </summary>
+    /// <param name="case">The case being scored.</param>
+    /// <param name="output">
+    /// What the invocation returned, or a stand-in that holds only the failure when it returned nothing. It never holds
+    /// the copy.
+    /// </param>
+    /// <param name="evidence">The tool calls the turn made before it failed.</param>
+    /// <param name="spec">The metric's configuration for this case.</param>
+    /// <param name="cancellationToken">Cancels the scoring.</param>
+    /// <returns>
+    /// By default a <see cref="Verdict.Warn"/> that says the metric does not report on failed turns, so a metric written
+    /// before this member existed still builds and never reads as a pass.
+    /// </returns>
+    Task<MetricScore> ScoreFailedTurnAsync(
+        EvalCase @case,
+        AgentInvocationResult output,
+        FailedTurnToolCallEvidence evidence,
+        MetricSpec spec,
+        CancellationToken cancellationToken) =>
+        Task.FromResult(new MetricScore
+        {
+            MetricKey = Key,
+            Score = 0.0,
+            Verdict = Verdict.Warn,
+            Reasoning = "This metric does not report on a turn that failed.",
+            Duration = TimeSpan.Zero
+        });
 }

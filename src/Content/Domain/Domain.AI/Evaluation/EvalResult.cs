@@ -53,4 +53,16 @@ public sealed record EvalResult
     /// can be multi-line, multi-kilobyte text.
     /// </remarks>
     public IReadOnlyList<string?> InvocationFailurePerRepeat { get; init; } = [];
+
+    /// <summary>
+    /// For a case with an <see cref="Error"/>: what the metrics that read tool calls reported about the repeat whose
+    /// turn failed, from the calls it made before the failure. Empty when there is no error, no such metric, or the
+    /// failed turn's calls could not be seen.
+    /// </summary>
+    /// <remarks>
+    /// Separate from <see cref="ScoresPerRepeat"/> on purpose. These are not scores of the case: they never count toward
+    /// <see cref="AggregatedScores"/> or <see cref="Verdict"/>, and none of them is a pass. They exist so that a turn
+    /// which failed cannot hide what it attempted first, such as a safety flag.
+    /// </remarks>
+    public IReadOnlyList<MetricScore> FailedTurnReports { get; init; } = [];
 }
