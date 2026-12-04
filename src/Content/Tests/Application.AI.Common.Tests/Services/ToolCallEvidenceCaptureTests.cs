@@ -230,6 +230,6 @@ public sealed class ToolCallEvidenceCaptureTests
 
     /// <summary>Records one ordinary call whose original content matches it, so only a mark can make it incomplete.</summary>
     private static void RecordCall(ToolCallEvidenceCapture capture, string toolName) => capture.Record(
-        [new ToolExchange("call", toolName, "{}", "result", HasResult: true, RoundOrdinal: 0)],
+        [new ToolExchange("call", toolName, "{}", "result", HasResult: true, RoundOrdinal: 0, Threw: false)],
         [new FunctionCallContent("call", toolName), new FunctionResultContent("call", "result")]);
 }

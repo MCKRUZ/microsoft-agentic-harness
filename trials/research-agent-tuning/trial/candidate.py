@@ -41,7 +41,7 @@ class Bodies:
 def snapshot_bytes(path: str) -> bytes:
     """A file exactly as it was in the pinned commit, whatever this checkout's line endings are."""
     command = ["git", "-C", str(settings.REPO_ROOT), "cat-file", "blob", f"{settings.SNAPSHOT}:{path}"]
-    return subprocess.run(command, capture_output=True, check=True).stdout
+    return subprocess.run(command, capture_output=True, check=True, creationflags=app.NO_WINDOW).stdout
 
 
 def _split(name: str) -> tuple[bytes, str]:

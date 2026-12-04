@@ -11,6 +11,8 @@ import uuid
 from ctypes import wintypes
 from pathlib import Path
 
+from . import app
+
 _BYPASS = ("SeBackupPrivilege", "SeRestorePrivilege", "SeTakeOwnershipPrivilege")
 _REMOVED = 0x4
 _ADJUST_AND_QUERY = 0x28
@@ -52,7 +54,7 @@ def set_write_lock(folder: Path, locked: bool) -> None:
     account = "\\".join((os.environ["USERDOMAIN"], os.environ["USERNAME"]))
     # Separate rights, because denying the combined write right (W) also stops files being read.
     rule = ["/deny", f"{account}:(OI)(CI)(WD,AD,WEA,WA,DE,DC)"] if locked else ["/remove:d", account]
-    subprocess.run(["icacls", str(folder), *rule], capture_output=True, check=True)
+    subprocess.run(["icacls", str(folder), *rule], capture_output=True, check=True, creationflags=app.NO_WINDOW)
 
 
 def require_write_lock(folder: Path) -> None:

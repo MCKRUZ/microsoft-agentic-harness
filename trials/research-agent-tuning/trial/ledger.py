@@ -6,6 +6,7 @@ allowance stays counted, because nobody knows what it spent.
 
 import json
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -71,6 +72,23 @@ class Ledger:
         if len(mine) != 1 or cost < 0:
             raise ValueError("Each reservation is settled exactly once, with a cost of zero or more.")
         self._add(reservation, mine[0]["account"], mine[0]["work"], cost)
+
+    def rewrite_allowance(self, work: str) -> float:
+        """The most a rewrite may spend: what is left of its own cap, within what the coding agent has left.
+
+        ``work`` is ``one-shot`` or ``tuning-run-N``. Its spending is recorded under ``<work>/...``, so a tuning run's
+        cap covers all of its rounds. Raises ``Stop`` when less than a cent is left.
+        """
+        if work == "one-shot":
+            cap = settings.ONE_SHOT_LIMIT
+        elif re.fullmatch(r"tuning-run-\d+", work):
+            cap = settings.TUNING_RUN_LIMIT
+        else:
+            raise ValueError(f"{work} is not a rewrite.")
+        left = min(cap - self.spent("tuner", f"{work}/"), self.left("tuner"))
+        if left < 0.01:
+            raise Stop(f"{work} has used its ${cap:.2f} cap, or the coding agent's limit.")
+        return left
 
     def require_stage3(self) -> None:
         """Raises ``Stop`` unless there is enough left for the whole final test."""

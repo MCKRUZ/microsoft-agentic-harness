@@ -9,7 +9,7 @@ import tarfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
-from . import settings
+from . import app, settings
 
 SKETCH_SIZE = 128
 MIN_HOSTS = 5
@@ -55,7 +55,7 @@ def read_snapshot(commit: str = settings.SNAPSHOT) -> dict[str, str]:
     """Reads production C# files from the commit in one process, without touching the working tree."""
     archive = subprocess.run(
         ["git", "-C", str(settings.REPO_ROOT), "archive", "--format=tar", commit, "src/Content"],
-        capture_output=True, check=True,
+        capture_output=True, check=True, creationflags=app.NO_WINDOW,
     ).stdout
     files = {}
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:

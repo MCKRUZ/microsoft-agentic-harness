@@ -216,7 +216,7 @@ public sealed class ToolEvidenceDeliveryTests
             if (Records)
             {
                 capture?.Record(
-                    [new ToolExchange("id", "file_system", $"\"{Secret}\"", Secret, HasResult: true, RoundOrdinal: 0)], []);
+                    [new ToolExchange("id", "file_system", $"\"{Secret}\"", Secret, HasResult: true, RoundOrdinal: 0, Threw: false)], []);
             }
 
             var result = new AgentInvocationResult { Success = true, Output = "x" };

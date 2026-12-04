@@ -37,6 +37,20 @@ def test_normal_case_is_read_in_full():
     assert case.cost == pytest.approx(0.00475)
 
 
+@pytest.mark.parametrize("input_tokens, output_tokens, expected, uncertain", [
+    (100_000, 1_000, (100_000 * 0.10 + 1_000 * 0.50) / 1e6, False),
+    (100_001, 1_000, (100_001 * 0.50 + 1_000 * 2.50) / 1e6, True),
+])
+def test_case_whose_input_passes_the_long_prompt_line_is_charged_the_higher_rate(
+        input_tokens, output_tokens, expected, uncertain):
+    # Haiku charges more for a request over 100,000 tokens. Only the case total is known, and no request can be larger
+    # than it, so a total at or under the line is exact and one over it is charged as if every request crossed it.
+    case = records.Case("original", 1, "training", "value", "m1", "value", "c1",
+                        input_tokens=input_tokens, output_tokens=output_tokens)
+    assert case.cost == pytest.approx(expected)
+    assert case.long_prompt_possible is uncertain
+
+
 @pytest.mark.parametrize("flag", ["write", "outside", "unreadable"])
 def test_each_flag_is_kept_even_when_records_are_incomplete(flag):
     flags = {"write": 0, "outside": 0, "unreadable": 0, flag: 2}

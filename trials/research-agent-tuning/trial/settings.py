@@ -7,6 +7,7 @@ PRIVATE_ROOT = Path(r"D:\trials\research-agent-tuning")
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 TARGET_MODEL = "claude-haiku-5-5"
+TARGET_CLIENT = "AnthropicDirect"  # The product's direct Claude connection. "Anthropic" is Claude on Azure Foundry.
 TUNER_MODEL = "claude-opus-5-5"
 TUNER_EFFORT = "high"
 
@@ -47,6 +48,9 @@ MAX_GROWTH = 2.0
 
 # Money, in US dollars. Prices are per million tokens (input, output), from a 3 November 2026 reference.
 PRICES = {TARGET_MODEL: (0.10, 0.50), TUNER_MODEL: (4.00, 20.00)}
+# Haiku 5.5 bills a request whose prompt is over this many tokens at a higher rate.
+LONG_PROMPT_TOKENS = 100_000
+LONG_PROMPT_PRICES = {TARGET_MODEL: (0.50, 2.50)}
 CASE_ALLOWANCE = 0.01  # About twice the expected cost. Reserved for each case, and charged if it fails.
 EXPECTED_STAGE_COST = {0: 0.10, 1: 3.75, 2: 19.95, 3: 17.10}
 TOTAL_LIMIT = 60.00

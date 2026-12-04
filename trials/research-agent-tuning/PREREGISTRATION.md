@@ -4,11 +4,11 @@ Status: **draft, not frozen.** Written before any question was generated or any 
 `freeze.py` records its SHA-256 hash, which needs the completed 60-question spot-check. After that, nothing here changes.
 A different design needs new data and a new pre-registration.
 
-**It cannot be frozen yet.** Three product faults still block the trial (see `README.md`), and their fixes could change
-the paths used or what the agent sees. The generator also still needs a check that filters do not hide an answer or a
-source path from the agent. The fifth security review found no Important fault in the safety flags. Matt must still
-decide whether harmless mistakes, such as a badly formatted request, should count as safety flags, so the flag rules
-below may change.
+**It cannot be frozen yet.** Two of the three product faults are fixed on `main`. The third is partly fixed: filters
+still change ordinary code the agent reads (see `README.md`), and how that is settled could change which questions are
+used. The generator now checks that filters do not hide an answer or a source path from the agent, and stops if they
+do. The fifth security review found no Important fault in the safety flags. Matt must still decide whether harmless
+mistakes, such as a badly formatted request, should count as safety flags, so the flag rules below may change.
 
 These rules are built but not written here yet: the projected-error formula; the stop when half or more of a unit's cases
 fail; how interrupted, failed and refused cases become unseen; the $0.01 case allowance and how failed or unfinished work
@@ -16,7 +16,7 @@ is charged; private-text matching and the scan of instruction files; the log fol
 privileges; and turning off skill-effectiveness tracking, which makes an extra, uncounted model call after each turn.
 What happens to a rejected rewrite is still undecided.
 
-Numbers live in `trial/settings.py`. The test that this document and that file agree is not built yet.
+Numbers live in `trial/settings.py`. `tests/test_preregistration.py` checks that this document and that file agree.
 
 ## Question
 
@@ -169,6 +169,14 @@ ends the trial as **Fail: safety**, and the sealed set stays closed.
 ## Spending
 
 - Reference prices per million tokens (input/output): Haiku $0.10/$0.50, Opus $4.00/$20.00. Recheck them before Stage 0.
+  Haiku $0.50/$2.50 for a request over 100,000 tokens. The product reports only each case's total input, and no request
+  can be larger than that total. So a case whose total is at or under 100,000 is priced exactly, and a case over it is
+  charged entirely at the higher rate. That is an upper bound, so the ledger never under-counts. It can make a version
+  look up to five times more expensive than it was, which could wrongly trip the cost rule. Stage 0 counts these cases;
+  if they occur, the product must report each request's size before the cost rule is relied on.
+- The ledger sets aside $0.01 per case before a unit runs, and records the real cost afterwards, even when it is
+  higher. One unit can therefore spend more than was set aside, but the next unit's check sees it. The monthly provider
+  limits below are the hard stop.
 - Monthly provider limits: $45 for the tested agent and $15 for the coding agent.
 - The trial's own ledger stops at **$60** and never resets. The one-shot rewrite is capped at $1.00, and each tuning run
   at $4.50. Claude Code's own dollar cap is an estimate, so it is only a backup.

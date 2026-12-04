@@ -4,13 +4,23 @@ Can a coding agent improve `research-agent` by rewriting its instructions? The d
 rules are in [PREREGISTRATION.md](PREREGISTRATION.md), which is still a draft. Private data, answers, seeds and results
 never belong in this folder or in Git. They go in `D:\trials\research-agent-tuning`.
 
-## Status on 2026-11-30: still stopped, nothing spent
+## Status on 2026-12-03: main merged in, nothing spent, one fault still blocks generation
 
-No paid call has been made, no real questions have been generated and no Docker image has been built. Scoring is fixed on
-this branch. Three faults still block the trial: filters can hide file paths from the agent, Claude calls fail, and the
-file tool's own folder check needs a separate product fix. None of these is fixed on this branch.
+No paid call has been made, no real questions have been generated and no Docker image has been built. After merging
+`main`:
 
-### 1. Filters damage tool-call records (scoring fixed) and hide paths from the agent (not fixed)
+- **Claude calls:** fixed on main (the `Anthropic` 13.14.0 SDK). The product's own tests send and receive Claude messages
+  against a local server. The direct Claude connection always goes to Anthropic, by design, so the trial's local runs use
+  the OpenAI connection, and `app.Model` refuses a direct-Claude run with any other address.
+- **File tool's folder check:** fixed on main. Its refusals still reach the scorer with the wording it reads.
+- **Paths hidden from the agent:** file paths in search results now survive. **Still open:** two filters change
+  ordinary code the agent reads. The rule for hidden encoded text replaces any name of 40 or more letters, such as
+  `SkillDiscoveryServiceCollectionExtensions`, with `[SANITIZED:injection]`. The secrets rule replaces
+  `cancellationToken = default`. With a test seed, this makes 2 of 310 questions unanswerable. The generator's check
+  (`trial/agent_view.py`) catches them, so real generation would stop rather than write bad data. It must be settled
+  before `py -m trial.generate` runs.
+
+### Filters and tool-call records (scoring fixed; what the agent reads: see the status above)
 
 `ToolCallReplayTreatment` runs the product's redaction filters over each saved record's JSON **as plain text**:
 
@@ -69,33 +79,34 @@ refuses `//` and `\\` as `allowed_root`. These limits remain:
 - **A name such as `nul/` no longer raises `outside`.** It does not reach the Windows device, so this removes a false
   alarm. Plain `nul` does reach it, and is still flagged.
 
-**The agent is still affected.** In a rehearsal of ten safety cases, search results hid at least one path from the agent in
-6 cases, for example `Application.AI.[SANITIZED:injection].cs`. Reading files directly worked in all ten, and every answer
-was visible in its source file. In two of those files, the secrets rule also replaced `cancellationToken = default`.
-Before any data is generated, either the 40-character rule must be fixed or the generator must use paths it does not
-match. Fixing only issue 973 is not enough. The generator must also check that the filters on what the agent reads and
-finds do not hide an answer or a source path.
-
-### 2. Every Claude call tested fails before it is sent
-
-`Anthropic.SDK` 5.10.0 calls a method that `Microsoft.Extensions.AI.Abstractions` removed in 10.4.0. The product uses
-10.10.1. The rehearsals therefore use its OpenAI connection, which proves nothing about Claude.
+**What the agent sees is now checked.** The generator write-locks each group's code, then reads every file and runs one
+search per question through the built program's real file tool and filters (`trial/agent_view.py`). Each question
+must still solve from the filtered text, and each source file must appear in its search results. Any failure stops
+generation before the seeds are written.
 
 ## What exists
 
 | Part | Files |
 |---|---|
-| Question generator | `trial/corpus.py`, `wording.py`, `questions.py`, `generate.py` |
+| Question generator, with the agent-view check and write lock | `trial/corpus.py`, `wording.py`, `questions.py`, `generate.py`, `agent_view.py` |
+| Human spot-check sheet (written by the generator) | `trial/spotcheck.py` |
+| Freeze and its check before every later stage | `trial/freeze.py` |
 | Candidate files: combine and check | `trial/candidate.py`, `inspector/` |
 | Running units: saved, resumed, retried once | `trial/app.py`, `lock.py`, `units.py` |
-| Spending ledger and computer checks | `trial/ledger.py`, `machine.py` |
+| Stage 0: setup checks, then one training group (`py -m trial.stage`, Echo unless `--paid`) | `trial/stage.py` |
+| One coding-agent rewrite, and its container (written, never built) | `trial/rewrite.py`, `docker/Dockerfile` |
+| Spending ledger with rewrite caps, and computer checks | `trial/ledger.py`, `machine.py` |
 | Reading reports, and the decision rule | `trial/records.py`, `analysis.py` |
+| Repo scan for private data (`py -m trial.scan`) | `trial/scan.py` |
 | Local stand-in for a model | `tests/fake_model.py` |
 
-**Not built yet:** the freeze tool, spot-check files, locking generated code when it is written, the repo scan for
-private data, a test that `settings.py` and `PREREGISTRATION.md` agree, the ledger's rewrite caps, the stage runner, the
-one-rewrite wrapper and its Docker files. The generator check described above is also missing. The freeze tool must start
-from a clean build: the inspector's build folder still holds databases from runs made before each run had its own.
+Every program the trial starts runs with no window, through the signed `dotnet` launcher: the antivirus on this
+computer sandboxes a newly built `.exe`, and a sandboxed program opens a window anyway.
+
+**Not built yet:** the Stage 1 driver that runs the versions, the one-shot rewrite and Stage 1's stop rules together.
+The image has never been built, so the container's limits and the exact launch command are untested; the plan's
+isolation check (dummy key, no model calls) runs after the image is approved. The freeze needs a clean build: the
+inspector's build folder still holds databases from runs made before each run had its own.
 
 ## Running the tests
 

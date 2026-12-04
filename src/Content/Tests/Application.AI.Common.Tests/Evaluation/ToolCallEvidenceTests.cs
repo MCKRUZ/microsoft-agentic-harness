@@ -31,7 +31,7 @@ public sealed class ToolCallEvidenceTests
 
     [Fact]
     public void From_CallThatNeverFinished_HasNoResult() =>
-        From(new ToolExchange("id", "t", "{}", null, HasResult: false, RoundOrdinal: 0))
+        From(new ToolExchange("id", "t", "{}", null, HasResult: false, RoundOrdinal: 0, Threw: false))
             .GetCalls().Single().Result.Should().BeNull();
 
     [Fact]
@@ -159,7 +159,7 @@ public sealed class ToolCallEvidenceTests
         || type.GetGenericArguments().Any(Mentions);
 
     private static ToolExchange Exchange(string? arguments, string? result, string callId = "call") =>
-        new(callId, "file_system", arguments, result, HasResult: true, RoundOrdinal: 0);
+        new(callId, "file_system", arguments, result, HasResult: true, RoundOrdinal: 0, Threw: false);
 
     private static ToolCallEvidence From(params ToolExchange[] exchanges) =>
         ToolCallEvidence.From(exchanges, exchanges.Select(exchange => Call(exchange.CallId)));

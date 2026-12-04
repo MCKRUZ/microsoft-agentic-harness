@@ -177,3 +177,40 @@ def test_comfyui_is_found_by_its_port(monkeypatch):
         monkeypatch.setattr(machine, "COMFYUI_PORT", server.getsockname()[1])
         assert machine.comfyui_running()
     assert not machine.comfyui_running()
+
+
+# ---- Rewrite caps --------------------------------------------------------------------------------------------
+
+
+def test_one_shot_rewrite_gets_its_own_cap(ledger):
+    assert ledger.rewrite_allowance("one-shot") == pytest.approx(settings.ONE_SHOT_LIMIT)
+    spend(ledger, "tuner", 0.60, "one-shot/rewrite")
+    assert ledger.rewrite_allowance("one-shot") == pytest.approx(settings.ONE_SHOT_LIMIT - 0.60)
+
+
+def test_each_tuning_run_has_its_own_cap_across_its_rounds(ledger):
+    spend(ledger, "tuner", 3.00, "tuning-run-1/round-1")
+    spend(ledger, "tuner", 1.00, "tuning-run-1/round-2")
+    assert ledger.rewrite_allowance("tuning-run-1") == pytest.approx(settings.TUNING_RUN_LIMIT - 4.00)
+    assert ledger.rewrite_allowance("tuning-run-2") == pytest.approx(settings.TUNING_RUN_LIMIT)
+
+
+def test_rewrite_cap_never_exceeds_what_the_coding_agent_has_left(ledger):
+    spend(ledger, "tuner", settings.TUNER_LIMIT - 0.30, "tuning-run-1/round-1")
+    assert ledger.rewrite_allowance("tuning-run-2") == pytest.approx(0.30)
+
+
+def test_spent_rewrite_cap_stops_the_rewrite(ledger):
+    spend(ledger, "tuner", settings.ONE_SHOT_LIMIT, "one-shot/rewrite")
+    with pytest.raises(Stop, match="one-shot"):
+        ledger.rewrite_allowance("one-shot")
+
+
+def test_unknown_rewrite_name_is_refused(ledger):
+    with pytest.raises(ValueError):
+        ledger.rewrite_allowance("stage-1/unit")
+
+
+def test_a_tuning_run_is_not_charged_for_a_run_whose_name_starts_the_same(ledger):
+    spend(ledger, "tuner", 2.00, "tuning-run-10/round-1")
+    assert ledger.rewrite_allowance("tuning-run-1") == pytest.approx(settings.TUNING_RUN_LIMIT)

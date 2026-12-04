@@ -108,13 +108,14 @@ class Runner:
         environment = app.environment(candidate, code, attempt / "process", self.model)
         (attempt / "work").mkdir()
         report = attempt / "report.json"
-        command = [str(self.program / app.EVAL_PROGRAM), str(data), "--out", f"json:{report}",
+        command = [*app.launch(self.program, app.EVAL_PROGRAM), str(data), "--out", f"json:{report}",
                    "--repeats", "1", "--parallel", str(settings.PARALLEL)]
 
         reservation = self.ledger.reserve("target", unit.name, len(expected) * settings.CASE_ALLOWANCE)
         with (attempt / "output.txt").open("xb") as output:
             done = subprocess.run(command, env=environment, cwd=attempt / "work", stdin=subprocess.DEVNULL,
-                                  stdout=output, stderr=subprocess.STDOUT, timeout=settings.UNIT_TIMEOUT_SECONDS)
+                                  stdout=output, stderr=subprocess.STDOUT, timeout=settings.UNIT_TIMEOUT_SECONDS,
+                                  creationflags=app.NO_WINDOW)
         if done.returncode not in (0, 1) or not report.exists():
             raise Stop(f"The eval program stopped with code {done.returncode}. Look in {attempt}.")
 

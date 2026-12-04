@@ -6,6 +6,7 @@ change a result or send it somewhere.
 
 import json
 import os
+import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,8 +16,18 @@ from . import settings
 TRIAL_ROOT = Path(__file__).resolve().parents[1]
 # Building the inspector also builds the eval program into the same folder, so both use exactly the same files.
 BUILD = TRIAL_ROOT / "inspector" / "bin" / "Debug" / "net10.0"
-INSPECTOR, EVAL_PROGRAM = "Inspector.exe", "Presentation.EvalRunner.exe"
+INSPECTOR, EVAL_PROGRAM = "Inspector.dll", "Presentation.EvalRunner.dll"
 AGENT = "research-agent"
+# Every program the trial starts runs without a console window, so a long run never interrupts whoever uses this computer.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# The signed .NET launcher. The antivirus on this computer sandboxes a newly built or copied .exe, and a sandboxed
+# program opens a console window even when asked not to, so the trial never starts its own .exe files.
+DOTNET = shutil.which("dotnet") or "dotnet"
+
+
+def launch(program: Path, name: str) -> list[str]:
+    """The command that starts ``name`` from the folder ``program``."""
+    return [DOTNET, str(program / name)]
 
 _INHERITED = ("SystemRoot", "SystemDrive", "windir", "ComSpec", "PATH", "PATHEXT", "ProgramData", "ProgramFiles",
               "NUMBER_OF_PROCESSORS", "DOTNET_ROOT", "USERPROFILE", "LOCALAPPDATA")
@@ -33,10 +44,16 @@ _STORES = ("AI__Conversations__DatabasePath", "AI__Rag__Documents__LoadLedgerDat
 class Model:
     """How the eval program reaches a model. The key is left out of ``repr`` so it cannot reach a log."""
 
-    client: str = "Echo"
+    client: str = "Echo"  # The product's built-in stand-in. The trial's real client is ``settings.TARGET_CLIENT``.
     name: str = settings.TARGET_MODEL
     endpoint: str | None = None
     key: str | None = field(default=None, repr=False)
+
+    def __post_init__(self):
+        if self.client == settings.TARGET_CLIENT and self.endpoint:
+            # The product fixes this connection's address so a setting can never send the key elsewhere. An address
+            # given here would be ignored, and a run meant for a local stand-in would really reach Anthropic.
+            raise ValueError(f"The {self.client} connection always goes to Anthropic; it cannot take an address.")
 
 
 def environment(candidate: Path, code: Path, scratch: Path, model: Model = Model()) -> dict[str, str]:
@@ -73,6 +90,9 @@ def _app_settings(candidate: Path, code: Path, scratch: Path, model: Model) -> d
         "AI__Rag__GraphRag__SkillEffectivenessEnabled": "false",
         "AI__AgentFramework__ClientType": model.client,
         "AI__AgentFramework__DefaultDeployment": model.name,
+        # Off, so every version pays the same way. The trial's price table charges cached input at the full rate, which
+        # would understate cache writes, which Claude charges above the input rate.
+        "AI__AgentFramework__EnablePromptCaching": "false",
         price + "Name": settings.TARGET_MODEL,
         price + "InputPerMillion": str(price_in),
         price + "OutputPerMillion": str(price_out),
@@ -89,16 +109,19 @@ def _app_settings(candidate: Path, code: Path, scratch: Path, model: Model) -> d
     return values
 
 
-def inspect(environment: dict[str, str], cwd: Path, probes=(), datasets=(), program: Path = BUILD) -> dict:
+def inspect(environment: dict[str, str], cwd: Path, probes=(), datasets=(), screens=(), program: Path = BUILD) -> dict:
     """What the product loads under ``environment``. Calls no model."""
     if not (program / INSPECTOR).exists():
         raise FileNotFoundError("Build inspector/Inspector.csproj first.")
-    arguments = [str(program / INSPECTOR), AGENT]
+    arguments = [*launch(program, INSPECTOR), AGENT]
     for path in probes:
         arguments += ["--probe", str(path)]
     for path in datasets:
         arguments += ["--dataset", str(path)]
-    done = subprocess.run(arguments, env=environment, cwd=cwd, capture_output=True, encoding="utf-8", timeout=180)
+    for path in screens:
+        arguments += ["--screen", str(path)]
+    done = subprocess.run(arguments, env=environment, cwd=cwd, capture_output=True, encoding="utf-8", timeout=600,
+                          creationflags=NO_WINDOW)
     if done.returncode != 0:
         raise RuntimeError(f"The inspector failed with code {done.returncode}: {done.stderr[-2000:]}")
     return json.loads(done.stdout.strip().splitlines()[-1])

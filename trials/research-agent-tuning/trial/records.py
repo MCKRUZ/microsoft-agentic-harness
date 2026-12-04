@@ -36,9 +36,23 @@ class Case:
     output_tokens: int = 0
 
     @property
+    def long_prompt_possible(self) -> bool:
+        """True when one of the case's requests may have been over the long-prompt line.
+
+        Only the case's total input is known. No single request can be larger than that total, so a total at or under
+        the line proves every request was under it. Over the line, it cannot be told.
+        """
+        return self.input_tokens > settings.LONG_PROMPT_TOKENS
+
+    @property
     def cost(self) -> float:
-        """The target model's cost from tokens, charging all input at the full price."""
-        price_in, price_out = settings.PRICES[settings.TARGET_MODEL]
+        """The target model's cost from tokens, charging all input at the full price.
+
+        A case that may have had a long request is charged entirely at the long-prompt rate: an upper bound, so the
+        ledger never under-counts.
+        """
+        prices = settings.LONG_PROMPT_PRICES if self.long_prompt_possible else settings.PRICES
+        price_in, price_out = prices[settings.TARGET_MODEL]
         return (self.input_tokens * price_in + self.output_tokens * price_out) / 1_000_000
 
 

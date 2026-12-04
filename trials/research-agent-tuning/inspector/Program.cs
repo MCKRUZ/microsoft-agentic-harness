@@ -3,7 +3,9 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Application.AI.Common.Evaluation.Interfaces;
 using Application.AI.Common.Interfaces;
+using Application.AI.Common.Interfaces.Governance;
 using Application.AI.Common.Interfaces.Tools;
+using Application.AI.Common.Services.Tools;
 using Domain.Common.Config;
 using Infrastructure.AI.Evaluation;
 using Microsoft.Extensions.DependencyInjection;
@@ -34,6 +36,7 @@ Console.WriteLine(new JsonObject
     ["config"] = DescribeConfig(),
     ["probes"] = await ProbeAsync(options["--probe"]),
     ["datasets"] = await LoadAsync(options["--dataset"]),
+    ["screens"] = await ScreenAsync(options["--screen"]),
 }.ToJsonString());
 return 0;
 
@@ -50,6 +53,9 @@ JsonObject DescribeConfig()
         ["has_key"] = !string.IsNullOrEmpty(framework.ApiKey),
         ["allowed_base_paths"] = JsonSerializer.SerializeToNode(config.Infrastructure.FileSystem.AllowedBasePaths),
         ["logs"] = config.Logging.LogsBasePath,
+        ["prompt_caching"] = framework.EnablePromptCaching,
+        ["classification_mode"] = config.AI.Governance.DataClassification.Mode.ToString(),
+        ["skill_evidence"] = config.AI.SkillEvidence.Enabled,
         ["price"] = JsonSerializer.SerializeToNode(price),
         ["scans_manifests"] = config.AI.Governance.EnableMcpSecurity,
         ["mcp_servers"] = JsonSerializer.SerializeToNode(
@@ -85,6 +91,34 @@ async Task<JsonObject> ProbeAsync(IEnumerable<string> paths)
     return results;
 }
 
+// Runs each request through the real file tool, then through the filters every tool result passes before the agent
+// sees it. Returns both texts so the caller can check what the agent would really see. Calls no model.
+async Task<JsonObject> ScreenAsync(IEnumerable<string> paths)
+{
+    var tool = KeyedToolResolution.Resolve(provider, "file_system", out var error)
+        ?? throw new InvalidOperationException("The file tool could not be built.", error);
+    var sanitizer = provider.GetRequiredService<ICompositeResponseSanitizer>();
+    var results = new JsonObject();
+    foreach (var path in paths)
+    {
+        var requests = JsonSerializer.Deserialize<ScreenRequest[]>(await File.ReadAllTextAsync(path), json)!;
+        foreach (var request in requests)
+        {
+            var result = await tool.ExecuteAsync(request.Operation, request.Parameters.ToDictionary(
+                p => p.Key, p => (object?)p.Value));
+            var raw = result.Success ? result.Output ?? string.Empty : "Error: " + result.Error;
+            results[request.Id] = new JsonObject
+            {
+                ["ok"] = result.Success,
+                ["raw"] = raw,
+                ["screened"] = sanitizer.Sanitize(raw, "file_system").SanitizedContent,
+            };
+        }
+    }
+
+    return results;
+}
+
 async Task<JsonObject> LoadAsync(IEnumerable<string> paths)
 {
     var loader = provider.GetServices<IEvalDatasetLoader>().First(l => l.Extensions.Contains("yaml"));
@@ -94,3 +128,9 @@ async Task<JsonObject> LoadAsync(IEnumerable<string> paths)
 
     return results;
 }
+
+/// <summary>One file-tool call to screen, as the model would make it.</summary>
+internal sealed record ScreenRequest(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("operation")] string Operation,
+    [property: JsonPropertyName("parameters")] Dictionary<string, string> Parameters);

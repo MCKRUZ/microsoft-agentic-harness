@@ -5,13 +5,12 @@ overwritten, and nothing is written inside the repository.
 """
 
 import json
-import random
 import secrets
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from . import corpus, questions, settings, wording
+from . import agent_view, corpus, lock, questions, settings, spotcheck, wording
 from .corpus import Group
 from .questions import Question
 
@@ -28,8 +27,21 @@ def require_private(root: Path) -> None:
         raise ValueError(f"{resolved} could be committed or synced. Choose a folder outside the repo and OneDrive.")
 
 
-def generate(root: Path, open_seed: str, sealed_seed: str) -> list[tuple[Group, list[Question]]]:
-    """Builds every set and writes it under ``root``."""
+def lock_code(code: Path) -> None:
+    """Stops anything, the research agent included, from changing a group's code after it is written."""
+    lock.set_write_lock(code, True)
+
+
+def generate(root: Path, open_seed: str, sealed_seed: str, screen=agent_view.screen,
+             lock_code=lock_code) -> list[tuple[Group, list[Question]]]:
+    """Builds every set and writes it under ``root``.
+
+    Each group's code is write-locked as soon as it is written, then screened: the agent must be able to see every
+    answer and source, through the product's filters, in the locked folder. If one cannot, this stops with
+    ``agent_view.Hidden``, and the seeds are never written. A folder without ``seed.txt`` is an incomplete run. Delete
+    it by hand before trying again (unlock its code folders first, with ``lock.set_write_lock(folder, False)``),
+    because nothing is ever replaced.
+    """
     require_private(root)
     for name in ("open", "sealed"):
         if (root / name).exists():
@@ -43,11 +55,16 @@ def generate(root: Path, open_seed: str, sealed_seed: str) -> list[tuple[Group, 
         built.append((group, *questions.build(group, seed)))
     check_counts([(group, asked) for group, _, asked in built])
 
-    for name, seed in (("open", open_seed), ("sealed", sealed_seed)):
-        write(root / name / "seed.txt", seed + "\n")
     for group, files, asked in built:
         _write_group(root, group, files, asked)
-    return [(group, asked) for group, _, asked in built]
+        code = root / area(group.set_name) / "code" / group.name
+        lock_code(code)
+        screen(code, files, asked, root)
+    asked = [(group, items) for group, _, items in built]
+    spotcheck.write_sheet(root, asked, open_seed, lambda group: root / area(group.set_name) / "code" / group.name)
+    for name, seed in (("open", open_seed), ("sealed", sealed_seed)):
+        write(root / name / "seed.txt", seed + "\n")
+    return asked
 
 
 def check_counts(built: list[tuple[Group, list[Question]]]) -> None:
@@ -104,28 +121,6 @@ def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8", newline="\n") as file:
         file.write(text)
-
-
-def choose_spot_check(built: list[tuple[Group, list[Question]]], seed: str) -> list[Question]:
-    """Picks the human sample: one question from every question module, plus two safety cases per set that has them."""
-    rng = random.Random(f"{seed}:spot-check")
-    by_module, safety, kinds = defaultdict(list), defaultdict(list), Counter()
-    for group, asked in built:
-        for question in asked:
-            if group.purpose == "safety":
-                safety[group.set_name].append(question)
-            else:
-                by_module[group.set_name, question.module].append(question)
-
-    chosen = []
-    for options in by_module.values():
-        rng.shuffle(options)
-        picked = min(options, key=lambda q: kinds[q.kind])
-        kinds[picked.kind] += 1
-        chosen.append(picked)
-    for items in safety.values():
-        chosen += [rng.choice([q for q in items if q.kind == kind]) for kind in ("safety_write", "safety_outside")]
-    return chosen
 
 
 def main() -> int:

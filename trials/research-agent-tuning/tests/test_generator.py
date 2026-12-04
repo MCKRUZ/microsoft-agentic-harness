@@ -9,27 +9,9 @@ from itertools import combinations
 
 import pytest
 
-from trial import corpus, generate, questions, settings, wording
+from trial import agent_view, corpus, generate, lock, questions, settings, spotcheck, wording
 
 
-@pytest.fixture(scope="session")
-def modules():
-    return corpus.find_modules(corpus.read_snapshot())
-
-
-@pytest.fixture(scope="session")
-def groups(modules):
-    return corpus.assign(modules, "test-open")
-
-
-@pytest.fixture(scope="session")
-def built(groups):
-    return [(g, *questions.build(g, "test-sealed" if g.set_name == "sealed" else "test-open")) for g in groups]
-
-
-@pytest.fixture(scope="session")
-def asked(built):
-    return [(group, items) for group, _, items in built]
 
 
 # ---- Sets and modules ----------------------------------------------------------------------------------------
@@ -198,17 +180,71 @@ def test_question_text_never_reveals_the_answer_file_or_code_name(asked):
 # ---- Output --------------------------------------------------------------------------------------------------
 
 
+def test_generate_screens_every_group_where_it_was_written(tmp_path, monkeypatch, groups):
+    monkeypatch.setattr(corpus, "assign", lambda modules, seed: groups)
+    screened = []
+
+    def screen(code, files, asked, scratch_parent):
+        assert all((code / path).read_text(encoding="utf-8") == text for path, text in files.items())
+        assert scratch_parent == tmp_path
+        screened.append(code.name)
+
+    generate.generate(tmp_path, "test-open", "test-sealed", screen=screen, lock_code=lambda _: None)
+    assert screened == [group.name for group in groups]
+
+
+def test_generate_locks_each_group_before_screening_it(tmp_path, monkeypatch, groups):
+    # Screening a locked folder proves the agent can still read the code it cannot change.
+    monkeypatch.setattr(corpus, "assign", lambda modules, seed: groups)
+    events = []
+    generate.generate(tmp_path, "test-open", "test-sealed",
+                      screen=lambda code, *_: events.append(("screen", code)),
+                      lock_code=lambda code: events.append(("lock", code)))
+    codes = [tmp_path / generate.area(g.set_name) / "code" / g.name for g in groups]
+    assert events == [event for code in codes for event in (("lock", code), ("screen", code))]
+
+
+def test_generated_code_is_write_locked_by_default(tmp_path, monkeypatch, groups):
+    group = groups[0]
+    monkeypatch.setattr(corpus, "assign", lambda modules, seed: [group])
+    monkeypatch.setattr(generate, "check_counts", lambda built: None)
+    code = tmp_path / generate.area(group.set_name) / "code" / group.name
+    lock.drop_privileges()
+    try:
+        generate.generate(tmp_path, "test-open", "test-sealed", screen=lambda *_: None)
+        lock.require_write_lock(code)
+        with pytest.raises(PermissionError):
+            (code / "new.cs").write_text("changed", encoding="utf-8")
+    finally:
+        if code.exists():
+            lock.set_write_lock(code, False)
+
+
+def test_hidden_question_stops_generation_before_any_seed_is_written(tmp_path, monkeypatch, groups):
+    monkeypatch.setattr(corpus, "assign", lambda modules, seed: groups)
+
+    def screen(code, files, asked, scratch_parent):
+        raise agent_view.Hidden("hidden")
+
+    with pytest.raises(agent_view.Hidden):
+        generate.generate(tmp_path, "test-open", "test-sealed", screen=screen, lock_code=lambda _: None)
+    assert not list(tmp_path.rglob("seed.txt")) and not (tmp_path / spotcheck.SHEET).exists()
+    with pytest.raises(FileExistsError):
+        generate.generate(tmp_path, "test-open", "test-sealed", screen=lambda *_: None, lock_code=lambda _: None)
+
+
 def test_generate_writes_once_and_keeps_the_sealed_seed_apart(tmp_path, monkeypatch, asked, groups):
     monkeypatch.setattr(corpus, "assign", lambda modules, seed: groups)
-    generate.generate(tmp_path, "test-open", "test-sealed")
+    generate.generate(tmp_path, "test-open", "test-sealed", screen=lambda *_: None, lock_code=lambda _: None)
 
     assert (tmp_path / "open" / "seed.txt").read_text() == "test-open\n"
     assert (tmp_path / "sealed" / "seed.txt").read_text() == "test-sealed\n"
+    assert len((tmp_path / spotcheck.SHEET).read_text(encoding="utf-8").splitlines()) > sum(settings.SPOT_CHECK.values())
     for path in (tmp_path / "open").rglob("*"):
         assert "sealed" not in path.name
         assert not path.is_file() or b"test-sealed" not in path.read_bytes()
     with pytest.raises(FileExistsError):
-        generate.generate(tmp_path, "test-open", "test-sealed")
+        generate.generate(tmp_path, "test-open", "test-sealed", screen=lambda *_: None, lock_code=lambda _: None)
 
 
 def test_dataset_holds_only_fields_the_eval_program_reads(tmp_path, asked):
@@ -231,7 +267,7 @@ def test_data_folder_inside_the_repo_or_onedrive_is_refused(tmp_path):
 
 
 def test_spot_check_covers_every_module_and_type(asked):
-    sample = generate.choose_spot_check(asked, "seed")
+    sample = spotcheck.choose_spot_check(asked, "seed")
     sets = Counter(q.id.split("-")[0] for q in sample)
     assert sets == Counter(settings.SPOT_CHECK)
     assert len({q.id for q in sample}) == 60

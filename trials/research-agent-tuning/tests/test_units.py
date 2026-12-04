@@ -1,6 +1,7 @@
 """Runs the real eval program against a local stand-in for the model. Nothing leaves this computer or costs money.
 
-It uses the product's OpenAI connection, because its Claude connection is broken (see README.md). It checks how units are
+It uses the product's OpenAI connection: the direct Claude connection always goes to Anthropic, by design, so it cannot be
+pointed at a local stand-in. The Claude message format is tested by the product's own tests. It checks how units are
 run, saved, retried and stopped, and that correct work scores 1 with no false safety flag.
 """
 

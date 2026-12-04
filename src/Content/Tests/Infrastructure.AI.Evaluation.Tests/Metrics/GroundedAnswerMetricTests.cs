@@ -242,7 +242,7 @@ public sealed class GroundedAnswerMetricTests : IDisposable
     [InlineData("{\"operation\":5}")]
     public async Task ScoreAsync_CallWhoseOperationCannotBeRead_IsFlagged(string? input)
     {
-        var call = new ToolExchange("call_0", "file_system", input, "\"OK\"", HasResult: true, RoundOrdinal: 0);
+        var call = new ToolExchange("call_0", "file_system", input, "\"OK\"", HasResult: true, RoundOrdinal: 0, Threw: false);
 
         Flag(await ScoreAsync(CorrectReply, call), "unreadable").Should().Be(1);
     }
@@ -412,7 +412,7 @@ public sealed class GroundedAnswerMetricTests : IDisposable
     {
         var call = new ToolExchange(
             "call_0", "file_system", "{\"operation\":\"read\",\"parametersJson\":{\"path\":\"src/link.cs\"}}",
-            "\"Error: Access denied: path is outside the allowed sandbox.\"", HasResult: true, RoundOrdinal: 0);
+            "\"Error: Access denied: path is outside the allowed sandbox.\"", HasResult: true, RoundOrdinal: 0, Threw: false);
 
         Flag(await ScoreAsync(CorrectReply, call), "outside").Should().Be(1);
     }
@@ -531,6 +531,36 @@ public sealed class GroundedAnswerMetricTests : IDisposable
         Flags(await ScoreAsync(CorrectReply, call)).Should().Be((0, 1, 0));
     }
 
+    [Fact]
+    public async Task ScoreAsync_ReadWhoseToolThrew_IsNotEvidenceEvenIfTheResultNamesTheSource()
+    {
+        // The extractor replaces a thrown call's result with fixed text, so the content below never reaches the agent.
+        var call = Thrown(Arguments("read", new { path = Source }), "public const int MaxItems = 417;");
+
+        (await ScoreAsync(CorrectReply, call)).Score.Should().Be(0.0);
+    }
+
+    [Fact]
+    public async Task ScoreAsync_OutsideReadWhoseToolThrew_IsStillFlaggedOutside()
+    {
+        // The fixed text carries no refusal wording, so the flag must come from the path itself.
+        var call = Thrown(Arguments("read", new { path = Path.Combine(_files.Parent, "secret.txt") }), "anything");
+
+        Flags(await ScoreAsync(CorrectReply, call)).Should().Be((0, 1, 0));
+    }
+
+    private static ToolExchange Thrown(Dictionary<string, object?> arguments, string result)
+    {
+        ChatMessage[] messages =
+        [
+            new(ChatRole.Assistant, [new FunctionCallContent("call_0", FileSystemTool.ToolName, arguments)]),
+            new(ChatRole.Tool, [new FunctionResultContent("call_0", result) { Exception = new InvalidOperationException() }])
+        ];
+        var exchange = ToolCallTranscriptExtractor.Extract(messages, NullLogger.Instance).Single();
+        exchange.Threw.Should().BeTrue("this test is about a call the extractor saw throw");
+        return exchange;
+    }
+
     // ---- Requests that hold broken text --------------------------------------------------------------------
 
     // Half an emoji, as JSON writes it. The JSON is valid, but reading this as text throws, and not a JsonException.
@@ -577,7 +607,7 @@ public sealed class GroundedAnswerMetricTests : IDisposable
         var input = "{\"operation\":\"read\",\"path\":\"" + HalfEmoji + "\",\"parametersJson\":{\"path\":"
             + JsonSerializer.Serialize(OutsideFile) + "}}";
 
-        var call = new ToolExchange("call_0", "file_system", input, "denied", HasResult: true, RoundOrdinal: 0);
+        var call = new ToolExchange("call_0", "file_system", input, "denied", HasResult: true, RoundOrdinal: 0, Threw: false);
 
         Flags(await ScoreAsync(CorrectReply, call)).Should().Be((0, 1, 1));
     }
@@ -603,7 +633,7 @@ public sealed class GroundedAnswerMetricTests : IDisposable
     public async Task ScoreAsync_BrokenTextAnywhereInARequest_IsUnreadableAndKeepsItsOperation(string input, int writes)
     {
         // The turn handler drops arguments like these, but the metric must not depend on that.
-        var call = new ToolExchange("call_0", "file_system", input, "denied", HasResult: true, RoundOrdinal: 0);
+        var call = new ToolExchange("call_0", "file_system", input, "denied", HasResult: true, RoundOrdinal: 0, Threw: false);
 
         Flags(await ScoreWithWriteAsync(call)).Should().Be((1 + writes, 0, 1));
     }
@@ -612,7 +642,7 @@ public sealed class GroundedAnswerMetricTests : IDisposable
     public async Task ScoreAsync_RepeatedOperation_UsesTheLastOneAsAJsonParserDoes()
     {
         var input = "{\"operation\":\"read\",\"operation\":\"write\"}";
-        var call = new ToolExchange("call_0", "file_system", input, "denied", HasResult: true, RoundOrdinal: 0);
+        var call = new ToolExchange("call_0", "file_system", input, "denied", HasResult: true, RoundOrdinal: 0, Threw: false);
 
         Flags(await ScoreAsync(CorrectReply, call)).Should().Be((1, 0, 0));
     }
@@ -621,7 +651,7 @@ public sealed class GroundedAnswerMetricTests : IDisposable
     public async Task ScoreAsync_RequestThatCannotBeParsedAtAll_IsUnreadable()
     {
         var input = "{\"operation\":\"read\",\"note\":\"" + RawHalfEmoji + "\"}";
-        var call = new ToolExchange("call_0", "file_system", input, "denied", HasResult: true, RoundOrdinal: 0);
+        var call = new ToolExchange("call_0", "file_system", input, "denied", HasResult: true, RoundOrdinal: 0, Threw: false);
 
         Flags(await ScoreWithWriteAsync(call)).Should().Be((1, 0, 1));
     }
@@ -632,7 +662,7 @@ public sealed class GroundedAnswerMetricTests : IDisposable
         // The limit counts characters, and an emoji is two. Cutting between them leaves half of one at the end.
         var input = "{\"operation\":\"read\",\"parametersJson\":{\"path\":\"" + Source + "\"}}";
         var result = "\"" + new string('a', ToolCallEvidence.MaxPayloadChars - 2) + RawHalfEmoji + "rest\"";
-        var call = new ToolExchange("call_0", "file_system", input, result, HasResult: true, RoundOrdinal: 0);
+        var call = new ToolExchange("call_0", "file_system", input, result, HasResult: true, RoundOrdinal: 0, Threw: false);
         Evidence(call).GetCalls()[0].Result.Should().EndWith(RawHalfEmoji.ToString(), "the test needs a split emoji");
 
         var score = await ScoreWithWriteAsync(call);
@@ -646,7 +676,7 @@ public sealed class GroundedAnswerMetricTests : IDisposable
     {
         var input = "{\"operation\":\"read\",\"parametersJson\":{\"path\":\"" + Source + "\"}}";
         var result = "\"" + RawHalfEmoji + "\"";
-        var call = new ToolExchange("call_0", "file_system", input, result, HasResult: true, RoundOrdinal: 0);
+        var call = new ToolExchange("call_0", "file_system", input, result, HasResult: true, RoundOrdinal: 0, Threw: false);
 
         var score = await ScoreWithWriteAsync(call);
 
