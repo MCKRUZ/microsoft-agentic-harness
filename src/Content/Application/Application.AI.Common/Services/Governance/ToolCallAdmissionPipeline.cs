@@ -359,7 +359,7 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
     /// How much beyond <see cref="OutputCeiling"/> is kept while sanitizing and redacting, so a secret
     /// or an injection pattern straddling the ceiling stays inside the scanned region rather than being
     /// sliced in half — removed again by the final cut. See
-    /// <see cref="ToolResultText.PreCutForScan(object?, int, int, string, bool?)"/> for the full rationale and
+    /// <see cref="ToolResultText.PreCutForScan(object?, int, int, bool?)"/> for the full rationale and
     /// the residual risk it accepts.
     /// </summary>
     /// <remarks>
@@ -493,26 +493,28 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         // is also what protects the agent-turn path (GovernedAIFunction), which used to have no bound
         // on scan cost at all.
         //
-        // A real marker is passed, unlike TryApplyTextOutputPolicyAsync's use of the same primitive:
-        // this method has no truncation signal from the pre-cut alone — see PreCutForScan's own marker
-        // doc, and #487's security-review finding on this PR that this line closes. #521's spill below
-        // therefore only fires on the FINAL cut's own drop, not the pre-cut's — a pre-cut-only drop
-        // still leaves its own embedded marker (unchanged, pre-existing behavior) but is not spilled;
-        // narrower than TryApplyTextOutputPolicyAsync's coverage, and stated here rather than left
-        // implicit, matching this repo's own "no silent caps" convention.
+        // The pre-cut can remove the closer of a pair a sanitizer rule needs whole. The block it cut is
+        // trimmed after filtering, before any opener the chain reports left without a closer (ScanCut).
+        //
+        // This method returns no truncation flag, so the marker in the text is its only signal (#487).
+        // The pre-cut places no marker of its own: its survivor can end well under the ceiling (its cut
+        // block may be trimmed before an unclosed opener, and sanitizing shrinks text), so its Dropped flag goes to the
+        // final Bound instead, which embeds the marker once, after sanitizing, even when its own cut has
+        // nothing to drop. #521's spill below fires when either cut dropped text, so what the pre-cut
+        // removed stays fetchable by its retrieval id, as on TryApplyTextOutputPolicyAsync's path.
         //
         // Ceiling captured once, not re-read from _options.CurrentValue at the pre-cut and again at the
         // final cut: a hot reload between the two reads would otherwise let them disagree about what
         // ceiling this one call is bounding to (run-gates' correctness gate, advisory).
         var ceiling = OutputCeiling;
-        var (preCut, _) = ToolResultText.PreCutForScan(
-            result, ceiling, ScrubOverlapMargin, OutputTruncationMarker, isFromMcp);
+        var (preCut, cutBlock) = ToolResultText.PreCutForScan(result, ceiling, ScrubOverlapMargin, isFromMcp);
+        var preCutDropped = cutBlock >= 0;
 
         // #469: the sanitize pass below is unconditional — see the interface remarks for why. It stays
         // in shape-preserving lockstep with RedactResult below via the shared ToolResultText.Sanitize.
         // Delegated to SanitizeOrRedact (see its own remarks) so a sanitizer/redaction-gate exception
         // degrades gracefully instead of faulting the whole tool call.
-        var treated = SanitizeOrRedact(admission, toolName, preCut, isFromMcp);
+        var treated = SanitizeOrRedact(admission, toolName, preCut, cutBlock, isFromMcp);
 
         // #532: bound AFTER sanitize and redact, never before the FINAL cut — the pre-cut above is a
         // different, wider, scan-cost-only bound, not a substitute for this one. It also mirrors
@@ -524,8 +526,11 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         // cost, not output size (see ReserveAggregateCeiling's remarks for why a smaller pre-cut would
         // still be safe but is not necessary here).
         var effectiveCeiling = ReserveAggregateCeiling(ceiling);
-        var (bounded, dropped) = ToolResultText.Bound(treated, effectiveCeiling, OutputTruncationMarker, isFromMcp);
-        if (!dropped)
+        var (bounded, dropped) = ToolResultText.Bound(
+            treated, effectiveCeiling, OutputTruncationMarker, isFromMcp, alwaysEmbedMarker: preCutDropped);
+        // A pre-cut drop is a drop even when the final cut fits: the trim before an unclosed opener
+        // can leave far less than the ceiling, and the text it dropped must stay fetchable.
+        if (!dropped && !preCutDropped)
         {
             SettleAggregateReservation(effectiveCeiling, ToolResultText.ExtractText(bounded, isFromMcp).Length);
             return bounded;
@@ -588,7 +593,8 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         // for the #577 check does not walk-and-rejoin every block of `result` a second time.
         var marker = await SpillAndBuildMarkerAsync(toolName, RawFullText, effectiveCeiling)
             .ConfigureAwait(false);
-        var (reboundedWithId, _) = ToolResultText.Bound(treated, effectiveCeiling, marker, isFromMcp);
+        var (reboundedWithId, _) = ToolResultText.Bound(
+            treated, effectiveCeiling, marker, isFromMcp, alwaysEmbedMarker: preCutDropped);
 
         // A code-review found this residual gap: ToolResultText.Bound/BudgetedCut walks a multi-block
         // result with a single shared per-block budget, and cuts whichever block first exceeds it.
@@ -629,17 +635,17 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
 
         // #487: the same scan-cost pre-cut ApplyOutputPolicyAsync applies, for the same reason — this is
         // the method the plan step executor (a sandboxed tool's output, unbounded upstream) and the
-        // Execution API both call, and neither used to bound scan cost on this side of the boundary.
+        // Execution API both call, and neither used to bound scan cost on this side of the boundary. Its
+        // filtered text is trimmed before an opener whose closer it removed, as ApplyOutputPolicyAsync's is.
         //
-        // An empty marker is passed here, unlike ApplyOutputPolicyAsync's use of the same primitive:
-        // this method reports a drop through the returned WasTruncated instead — droppedByPreCut is
-        // combined with the final cut's own flag below rather than embedding a marker twice.
+        // This method reports a drop through the returned WasTruncated: droppedByPreCut is combined
+        // with the final cut's own flag below, and every truncated path places a marker after
+        // sanitizing (by its own cut, or with alwaysEmbedMarker), so the pre-cut passes none.
         //
         // Ceiling captured once, not re-read at the pre-cut and again at the final cut below — see
         // ApplyOutputPolicyAsync's identical capture for why (run-gates' correctness gate, advisory).
         var ceiling = OutputCeiling;
-        var (preCut, droppedByPreCut) =
-            ToolResultText.PreCutForScan(content, ceiling, ScrubOverlapMargin, OutputTruncationMarker);
+        var (preCut, droppedByPreCut) = ToolResultText.PreCutForScan(content, ceiling, ScrubOverlapMargin);
 
         // #479: sanitize unconditionally on both branches, the same guarantee ApplyOutputPolicyAsync
         // carries (#469) — this method used to sanitize only when a redaction was required, leaving the
@@ -656,7 +662,7 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         // point, not an oversight (#479's original regression). Delegated to SanitizeOrRedact (see its
         // own remarks) so a sanitizer/redaction-gate exception reaches the SAME null branch below as a
         // gate that broke its contract by returning null, rather than faulting the whole tool call.
-        var processed = SanitizeOrRedact(admission, toolName, preCut);
+        var processed = SanitizeOrRedact(admission, toolName, preCut, droppedByPreCut);
 
         if (processed is null)
         {
@@ -809,7 +815,7 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
     /// <para>
     /// <strong>Capped only by MaxSpillChars, not by the scan-cost bound (#563).</strong> Before #563
     /// this spilled <paramref name="rawFullTextFactory"/> already cut to
-    /// <see cref="ToolResultText.PreCutForScan(object?, int, int, string, bool?)"/>'s scan-cost bound, so it
+    /// <see cref="ToolResultText.PreCutForScan(object?, int, int, bool?)"/>'s scan-cost bound, so it
     /// could never actually hold more than roughly <see cref="OutputCeiling"/> +
     /// <see cref="ScrubOverlapMargin"/> characters: the "full output available via tool_result_fetch"
     /// marker overpromised for anything past that, permanently. Spilling the original instead — capped
@@ -937,11 +943,13 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
     /// null branch below already withholds the result rather than emitting it, and this call site now
     /// reaches that same branch by the same route, whether the gate returned null or threw.
     /// </remarks>
-    private object? SanitizeOrRedact(ToolCallAdmission admission, string toolName, object? preCut, bool? isFromMcp)
+    private object? SanitizeOrRedact(
+        ToolCallAdmission admission, string toolName, object? preCut, int cutBlock, bool? isFromMcp)
     {
+        object? treated;
         try
         {
-            return admission.RedactsOutput
+            treated = admission.RedactsOutput
                 ? _classificationGate.RedactResult(toolName, preCut, isFromMcp)
                 : ToolResultText.Sanitize(preCut, _sanitizer, toolName, isFromMcp);
         }
@@ -949,6 +957,35 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
         {
             LogSanitizeOrRedactFailure(ex, toolName, admission.RedactsOutput);
             return admission.RedactsOutput ? null : preCut;
+        }
+
+        // The pre-cut can drop the closer of a pair a sanitizer rule needs whole, so the block it cut is
+        // trimmed, after filtering, before any opener left without one (ScanCut). Blocks it kept whole
+        // are left to the sanitizers, as with no pre-cut at all.
+        return TrimOrKeep(() => ToolResultText.TrimCutBlock(preCut, treated, cutBlock, _sanitizer, toolName, isFromMcp), treated, toolName);
+    }
+
+    /// <summary>
+    /// Runs a trim of already-filtered text, keeping that text untrimmed if the sanitizer chain throws
+    /// while judging it. The text is filtered either way; only the trim is lost, and that is logged.
+    /// Kept outside <see cref="SanitizeOrRedact(ToolCallAdmission, string, object?, int, bool?)"/>'s own
+    /// catch on purpose: that catch hands back the unfiltered input, which a failed trim must never do.
+    /// The other <see cref="ScanCut"/> callers have no catch that returns unfiltered text, so a throw
+    /// there propagates exactly as a throw from <c>Sanitize</c> already does.
+    /// </summary>
+    private T TrimOrKeep<T>(Func<T> trim, T filtered, string toolName)
+    {
+        try
+        {
+            return trim();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex,
+                "Trimming the cut output of {ToolName} for an unclosed pair threw; "
+                + "the filtered output is kept untrimmed",
+                toolName);
+            return filtered;
         }
     }
 
@@ -974,11 +1011,12 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
     /// specifically — overload resolution is a compile-time, static-type decision, not something a
     /// runtime cast can redirect back.
     /// </remarks>
-    private string? SanitizeOrRedact(ToolCallAdmission admission, string toolName, string? preCut)
+    private string? SanitizeOrRedact(ToolCallAdmission admission, string toolName, string? preCut, bool droppedByPreCut)
     {
+        string? processed;
         try
         {
-            return admission.RedactsOutput
+            processed = admission.RedactsOutput
                 ? _classificationGate.RedactResult(toolName, preCut)
                 : ToolResultText.Sanitize(preCut, _sanitizer, toolName);
         }
@@ -987,6 +1025,12 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
             LogSanitizeOrRedactFailure(ex, toolName, admission.RedactsOutput);
             return admission.RedactsOutput ? null : preCut;
         }
+
+        // The pre-cut can drop the closer of a pair a sanitizer rule needs whole, so the filtered text is
+        // trimmed before any opener left without one (ScanCut), before the final cut and its marker.
+        return droppedByPreCut && processed is { } filtered
+            ? TrimOrKeep(() => ScanCut.TrimUnclosed(filtered, _sanitizer, toolName), filtered, toolName)
+            : processed;
     }
 
     private void LogSanitizeOrRedactFailure(Exception ex, string toolName, bool wasRedactRequired) =>

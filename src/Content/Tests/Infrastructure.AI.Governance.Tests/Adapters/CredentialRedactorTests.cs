@@ -1,3 +1,4 @@
+using Application.AI.Common.Interfaces.Governance;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using Domain.AI.Governance;
@@ -222,5 +223,85 @@ public sealed class CredentialRedactorTests
 
         Assert.Equal(content, result);
         Assert.Empty(findings);
+    }
+
+    // ── FindUnclosedOpener: the key header a scan cut may have separated from its END marker ──
+
+    private const string KeyBody = "MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7MlT9dKkEqq5L8XpRnZm";
+
+    private int? Unclosed(string content) => ((IResponseSanitizer)_redactor).FindUnclosedOpener(content);
+
+    [Fact]
+    public void FindUnclosedOpener_ClosedKey_ReportsNothing()
+    {
+        Assert.Null(Unclosed("k: -----BEGIN RSA " + "PRIVATE KEY-----\n" + KeyBody + "\n-----END RSA PRIVATE KEY----- done"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("RSA ")]
+    [InlineData("EC ")]
+    [InlineData("DSA ")]
+    [InlineData("OPENSSH ")]
+    [InlineData("ENCRYPTED ")]
+    public void FindUnclosedOpener_KeyWithNoEndMarker_ReportsItsHeader(string keyType)
+    {
+        Assert.Equal(3, Unclosed("k: -----BEGIN " + keyType + "PRIVATE KEY-----\n" + KeyBody));
+    }
+
+    [Fact]
+    public void FindUnclosedOpener_EndMarkerOfAnotherKeyType_StillClosesTheKey()
+    {
+        // The key rule pairs any BEGIN header with the next END header, whatever their types.
+        Assert.Null(Unclosed("-----BEGIN RSA " + "PRIVATE KEY-----\n" + KeyBody + "\n-----END EC PRIVATE KEY-----"));
+    }
+
+    [Fact]
+    public void FindUnclosedOpener_ClosedKeyThenUnclosedKey_ReportsTheUnclosedHeader()
+    {
+        var text = "-----BEGIN RSA " + "PRIVATE KEY-----\n" + KeyBody + "\n-----END RSA PRIVATE KEY-----\n"
+            + "next: -----BEGIN EC " + "PRIVATE KEY-----\n" + KeyBody;
+
+        Assert.Equal(text.IndexOf("-----BEGIN EC", StringComparison.Ordinal), Unclosed(text));
+    }
+
+    [Fact]
+    public void FindUnclosedOpener_TwoClosedKeys_ReportsNothing()
+    {
+        // Only the last END marker decides: the second key's header follows the first key's END marker.
+        var key = "-----BEGIN RSA " + "PRIVATE KEY-----\n" + KeyBody + "\n-----END RSA PRIVATE KEY-----\n";
+
+        Assert.Null(Unclosed(key + key));
+    }
+
+    [Fact]
+    public void FindUnclosedOpener_TwoHeadersBeforeOneEndMarker_ReportsNothing()
+    {
+        // The key rule's match runs from the first header to the END marker, covering the second header.
+        Assert.Null(Unclosed("-----BEGIN RSA " + "PRIVATE KEY-----\n-----BEGIN RSA " + "PRIVATE KEY-----\n"
+            + KeyBody + "\n-----END RSA PRIVATE KEY-----"));
+    }
+
+    [Fact]
+    public void FindUnclosedOpener_EndMarkerOnly_ReportsNothing()
+    {
+        Assert.Null(Unclosed(KeyBody + "\n-----END RSA PRIVATE KEY-----"));
+    }
+
+    [Fact]
+    public void FindUnclosedOpener_EndTextSharingTheHeadersDashes_ReportsTheHeader()
+    {
+        // The header ends in the dashes an END marker would start with, so the key rule never pairs them:
+        // it still waits for an END marker of its own.
+        Assert.Equal(0, Unclosed("-----BEGIN " + "PRIVATE KEY-----END PRIVATE KEY-----\n" + KeyBody));
+    }
+
+    [Fact]
+    public void Sanitize_PasswordHoldingACommentCloser_IsRedactedWhole()
+    {
+        // A secret's value is every non-space character after the label, "-->" included.
+        var result = _redactor.Sanitize("password=Pa-->ss123 next");
+
+        Assert.Equal("[REDACTED:generic_secret] next", result.SanitizedContent);
     }
 }

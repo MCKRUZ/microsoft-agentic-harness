@@ -190,6 +190,18 @@ internal static class AdmissionHarness
         return sanitizer.Object;
     }
 
+    /// <summary>
+    /// The three sanitizers production registers, composed the way production composes them — for a
+    /// test whose property depends on what the real rules remove, not on a stand-in's behavior.
+    /// </summary>
+    public static ICompositeResponseSanitizer ProductionSanitizers() =>
+        new Infrastructure.AI.Governance.Adapters.CompositeResponseSanitizer(
+        [
+            new Infrastructure.AI.Governance.Adapters.CredentialRedactor(),
+            new Infrastructure.AI.Governance.Adapters.ResponseInjectionScrubber(),
+            new Infrastructure.AI.Governance.Adapters.ExfiltrationUrlDetector(),
+        ]);
+
     /// <summary>A redaction filter that returns content unchanged — nothing to scrub.</summary>
     public static IContentRedactionFilter PermissiveRedactionFilter()
     {

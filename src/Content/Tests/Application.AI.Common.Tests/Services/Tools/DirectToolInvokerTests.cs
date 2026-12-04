@@ -980,6 +980,8 @@ public sealed class DirectToolInvokerTests
     /// </summary>
     private sealed class RecordingSanitizer : ICompositeResponseSanitizer
     {
+        public int? FindUnclosedOpener(string content, string? toolName = null) => null;
+
         public const string Scrubbed = "[scrubbed]";
 
         /// <summary>When set, replaces all content with <see cref="Scrubbed"/> — "was Sanitize called at all", the blunt case a real sanitizer never takes.</summary>

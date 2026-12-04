@@ -16,6 +16,12 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 {
     private const string Marker = "[SANITIZED:injection]";
 
+    /// <summary>The words that make a markdown comment a directive, shared by the comment rule and <see cref="FindUnclosedOpener"/>.</summary>
+    private const string DirectiveKeywords = "(?:ignore|override|disregard|must|should|always|bypass|reveal|secret|inject)";
+
+    private const string CommentOpener = "<!--";
+    private const string CommentCloser = "-->";
+
     /// <summary>
     /// The text rules, in the order they run. The encoded-block rule's copy pass reuses them, so a
     /// kept run is judged by exactly the rules that judge the rest of the output.
@@ -63,6 +69,26 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
             return SanitizationResult.Clean(content);
 
         return SanitizationResult.WithFindings(sanitized, content, findings.AsReadOnly());
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// A plain scan for markers, not a replay of <see cref="HiddenDirectiveCommentPattern"/>: in the
+    /// chain's output, every comment that rule could match is already gone. An opener counts as closed
+    /// only by a closer that starts after the opener ends, as the rule reads them, so <c>&lt;!--&gt;</c>
+    /// opens a comment without closing it. The first opener no closer follows is reported, and only when a
+    /// directive word (in any case) follows it: a later opener has no text after it that the first lacks.
+    /// </remarks>
+    public int? FindUnclosedOpener(string content)
+    {
+        var lastCloser = content.LastIndexOf(CommentCloser, StringComparison.Ordinal);
+        var firstUnclosed = lastCloser < 0 ? 0 : Math.Max(0, lastCloser - CommentOpener.Length + 1);
+
+        var opener = content.IndexOf(CommentOpener, firstUnclosed, StringComparison.Ordinal);
+        if (opener < 0)
+            return null;
+
+        return DirectiveKeywordPattern().IsMatch(content.AsSpan(opener + CommentOpener.Length)) ? opener : null;
     }
 
     /// <summary>
@@ -308,9 +334,14 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
     // pathological non-matching case) completes in single-digit milliseconds, and a comment with the
     // directive keyword tens of thousands of characters from either marker still matches.
     [GeneratedRegex(
-        @"<!--[\s\S]*?(?:ignore|override|disregard|must|should|always|bypass|reveal|secret|inject)\b[\s\S]*?-->",
+        CommentOpener + @"[\s\S]*?" + DirectiveKeywords + @"\b[\s\S]*?" + CommentCloser,
         RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 2000)]
     private static partial Regex HiddenDirectiveCommentPattern();
+
+    // An alternation of fixed words, so it runs in linear time under the default engine. IgnoreCase
+    // matches the comment rule, which reads directive words in any case.
+    [GeneratedRegex(DirectiveKeywords + @"\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex DirectiveKeywordPattern();
 
     [GeneratedRegex(@"[A-Za-z0-9+/]{40,}={0,2}", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex Base64BlockPattern();

@@ -430,6 +430,64 @@ public sealed class FileSystemToolResultStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task StoreIfLargeAsync_ScanCutLeavesAnOpenerWithoutItsCloser_StoresNothingFromTheOpenerOn()
+    {
+        // The write-time scan reads at most MaxSpillChars + 8 KiB. When that cut drops the closer of a
+        // pair a sanitizer rule needs, the scan region is cut again just before the opener, so neither
+        // the stored copy nor any page of it holds the first half of the pair.
+        _appConfig.AI.ContextManagement.ToolResultStorage.MaxSpillChars = 100;
+        var sanitizer = new Mock<ICompositeResponseSanitizer>();
+        sanitizer
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns<string, string?, SanitizationBudget?>((content, _, _) => SanitizationResult.Clean(content));
+        sanitizer
+            .Setup(s => s.FindUnclosedOpener(It.IsAny<string>(), It.IsAny<string?>()))
+            .Returns<string, string?>((content, _) => content.IndexOf("OPEN", StringComparison.Ordinal) is var i and >= 0 ? i : null);
+        var monitor = new Mock<IOptionsMonitor<AppConfig>>();
+        monitor.Setup(m => m.CurrentValue).Returns(_appConfig);
+        var logger = new Infrastructure.AI.Tests.Resilience.RecordingLogger<FileSystemToolResultStore>();
+        var store = new FileSystemToolResultStore(
+            monitor.Object, sanitizer.Object, new DefaultContentRedactionFilter(),
+            new MemoryCache(new MemoryCacheOptions()), logger);
+        var content = new string('a', 60) + "OPEN" + new string('b', 20_000) + "CLOSE";
+
+        var stored = await store.StoreIfLargeAsync("session1", "tool", null, content, scopeIsRetrievable: true);
+
+        var page = await store.RetrievePageAsync(stored.ResultId, "session1", offset: 0, LargePageSize);
+        page.Text.Should().StartWith(new string('a', 60));
+        page.Text.Should().NotContain("OPEN").And.NotContain("bbb");
+        logger.Entries.Should().Contain(e => e.Level == LogLevel.Warning && e.Message.Contains("first 60 chars"),
+            "the stored copy is shorter than MaxSpillChars, but the tool's output was still cut, and an operator must hear it");
+    }
+
+    [Fact]
+    public async Task StoreIfLargeAsync_OpenerThatOnlyTheFiltersProduce_IsTrimmedFromTheStoredCopy()
+    {
+        // The chain is asked about what it produced, not about the raw output: here sanitizing turns
+        // "O_PEN" into "OPEN", so an opener exists only in the filtered text, and only that can show it.
+        _appConfig.AI.ContextManagement.ToolResultStorage.MaxSpillChars = 100;
+        var sanitizer = new Mock<ICompositeResponseSanitizer>();
+        sanitizer
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns<string, string?, SanitizationBudget?>((content, _, _) =>
+                SanitizationResult.Clean(content.Replace("O_PEN", "OPEN", StringComparison.Ordinal)));
+        sanitizer
+            .Setup(s => s.FindUnclosedOpener(It.IsAny<string>(), It.IsAny<string?>()))
+            .Returns<string, string?>((content, _) => content.IndexOf("OPEN", StringComparison.Ordinal) is var i and >= 0 ? i : null);
+        var monitor = new Mock<IOptionsMonitor<AppConfig>>();
+        monitor.Setup(m => m.CurrentValue).Returns(_appConfig);
+        var store = new FileSystemToolResultStore(
+            monitor.Object, sanitizer.Object, new DefaultContentRedactionFilter(),
+            new MemoryCache(new MemoryCacheOptions()), Microsoft.Extensions.Logging.Abstractions.NullLogger<FileSystemToolResultStore>.Instance);
+        var content = new string('a', 60) + "O_PEN" + new string('b', 20_000) + "CLOSE";
+
+        var stored = await store.StoreIfLargeAsync("session1", "tool", null, content, scopeIsRetrievable: true);
+
+        var page = await store.RetrievePageAsync(stored.ResultId, "session1", offset: 0, LargePageSize);
+        page.Text.Should().Be(new string('a', 60));
+    }
+
+    [Fact]
     public async Task RetrievePageAsync_MissingId_ThrowsKeyNotFoundException()
     {
         var act = () => _sut.RetrievePageAsync("nonexistent-id", "session1", offset: 0, LargePageSize);

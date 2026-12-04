@@ -32,7 +32,10 @@ public static class SanitizeThenRedact
     public const int MaxScanLength = 64 * 1024;
 
     /// <summary>Sanitizes <paramref name="text"/>, then redacts the sanitizer's output.</summary>
-    /// <param name="text">The raw, untreated text. Cut to <see cref="MaxScanLength"/> before any pattern runs.</param>
+    /// <param name="text">
+    /// The raw, untreated text. Cut to <see cref="MaxScanLength"/> before any pattern runs; when that cut
+    /// drops text, the result is trimmed before any opener left without its closer (<see cref="ScanCut"/>).
+    /// </param>
     /// <param name="sanitizer">Strips injection payloads, invisible/zero-width characters, and exfiltration URLs.</param>
     /// <param name="redactionFilter">Scrubs known secret patterns (emails, SSNs, AWS keys, JWTs, etc.).</param>
     /// <param name="categories">Which redaction categories to scrub for.</param>
@@ -53,14 +56,17 @@ public static class SanitizeThenRedact
         string? context = null,
         Func<string, string>? onSanitizedEmpty = null)
     {
-        // BoundedText.Cap, not a raw slice: guards the surrogate boundary the same way every other
-        // trust-boundary truncation site does.
-        var bounded = BoundedText.Cap(text, MaxScanLength, string.Empty).Text;
+        // BoundedText.Cap, not a raw slice: it guards the surrogate boundary.
+        var (bounded, cut) = BoundedText.Cap(text, MaxScanLength, string.Empty);
 
         var sanitized = sanitizer.Sanitize(bounded, context).SanitizedContent;
         if (onSanitizedEmpty is not null && string.IsNullOrWhiteSpace(sanitized))
             return onSanitizedEmpty(sanitized ?? string.Empty);
 
-        return redactionFilter.Redact(sanitized, categories);
+        // The cut can drop the closer of a pair a sanitizer rule needs whole, so the text that leaves is
+        // trimmed before any opener left without one (ScanCut). Judged after redaction, on exactly what
+        // is returned.
+        var redacted = redactionFilter.Redact(sanitized, categories);
+        return cut && redacted is not null ? ScanCut.TrimUnclosed(redacted, sanitizer, context) : redacted;
     }
 }

@@ -100,6 +100,8 @@ public sealed class ToolResultTextBudgetTests
     /// <summary>Records the budget each call receives and changes nothing.</summary>
     private sealed class RecordingSanitizer : ICompositeResponseSanitizer
     {
+        public int? FindUnclosedOpener(string content, string? toolName = null) => null;
+
         public List<SanitizationBudget?> Budgets { get; } = [];
 
         public SanitizationResult Sanitize(string content, string? toolName = null, SanitizationBudget? budget = null)
