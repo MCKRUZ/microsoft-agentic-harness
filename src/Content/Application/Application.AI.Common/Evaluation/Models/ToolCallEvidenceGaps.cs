@@ -16,7 +16,7 @@ public enum ToolCallEvidenceGaps
     /// <summary>The turn made more than <see cref="ToolCallEvidence.MaxCalls"/> calls; only the earliest are kept.</summary>
     TooManyCalls = 1,
 
-    /// <summary>A call or result could not be matched to its partner by a unique ID.</summary>
+    /// <summary>A call or result could not be extracted or matched to its partner by a unique ID.</summary>
     UnmatchedCalls = 2,
 
     /// <summary>

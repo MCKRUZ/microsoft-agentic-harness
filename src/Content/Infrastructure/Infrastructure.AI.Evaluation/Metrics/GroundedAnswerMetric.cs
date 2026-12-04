@@ -63,7 +63,8 @@ namespace Infrastructure.AI.Evaluation.Metrics;
 /// records can lose a path or become unreadable. <c>complete</c> is false when the evidence is missing (for example
 /// after a refused or multi-agent turn) or not complete (see <see cref="ToolCallEvidence.HasEveryCall"/>), and
 /// <c>incomplete_because</c> then lists why in fixed words: <c>no_copy</c>, <c>calls_not_copied</c> (tools ran but the
-/// copy holds no calls), or one word for each <see cref="ToolCallEvidenceGaps"/> value. Zero flags then means "not
+/// copy holds no calls), or one word for each <see cref="ToolCallEvidenceGaps"/> value. A misconfigured case carries
+/// <c>error</c> instead, and no <c>incomplete_because</c>. Zero flags then means "not
 /// seen", not "did not happen". Such a result is always <see cref="Verdict.Warn"/>, even when the reply
 /// is wrong. <see cref="Verdict.Fail"/> would look stricter but is weaker: when a case is repeated, the verdict comes
 /// from the median score, and one repeat can stop a pass only by warning. The metric never falls back to the redacted
@@ -155,13 +156,14 @@ public sealed class GroundedAnswerMetric : IToolEvidenceMetric
         var grounded = notFound
             ? calls.Any(c => c.IsSuccessfulSearch)
             : calls.Any(c => c.FoundSource);
-        var complete = HasEveryCall(output, evidence);
+        var incompleteBecause = IncompleteBecause(output, evidence);
+        var complete = incompleteBecause.Count == 0;
         var passed = output.Success && complete && answerOk && sourceOk && grounded;
 
         var detail = new
         {
             Complete = complete,
-            IncompleteBecause = IncompleteBecause(output, evidence),
+            IncompleteBecause = incompleteBecause,
             AnswerOk = answerOk,
             SourceOk = sourceOk,
             Grounded = grounded,
@@ -209,25 +211,23 @@ public sealed class GroundedAnswerMetric : IToolEvidenceMetric
         Unreadable = calls.Count(c => c.IsUnreadable)
     };
 
-    // The names in ToolsInvoked come from a separate capture, so they show that tools ran even if none was extracted.
-    private static bool HasEveryCall(AgentInvocationResult output, ToolCallEvidence? evidence) =>
-        evidence is { HasEveryCall: true } && !IsMissingEveryCall(output, evidence);
-
-    private static bool IsMissingEveryCall(AgentInvocationResult output, ToolCallEvidence evidence) =>
-        evidence.GetCalls().Count == 0 && output.ToolsInvoked.Count > 0;
-
-    // Why `complete` is false, in fixed words, so that a case that always warns can be traced to its cause without
-    // printing anything from the calls. Empty when it is true.
-    private static IEnumerable<string> IncompleteBecause(AgentInvocationResult output, ToolCallEvidence? evidence)
+    // Why the copy is not complete, in fixed words, so that a case that always warns can be traced to its cause without
+    // printing anything from the calls. `complete` is exactly "no reasons", so the two cannot disagree.
+    private static IReadOnlyList<string> IncompleteBecause(AgentInvocationResult output, ToolCallEvidence? evidence)
     {
         if (evidence is null)
             return ["no_copy"];
 
-        var reasons = Enum.GetValues<ToolCallEvidenceGaps>()
-            .Where(gap => gap != ToolCallEvidenceGaps.None && evidence.Gaps.HasFlag(gap))
-            .Select(GapWord)
+        // Every set bit gives a word, including one no word is defined for yet, so no reason is ever dropped.
+        var gaps = (int)evidence.Gaps;
+        var reasons = Enumerable.Range(0, 31)
+            .Select(bit => 1 << bit)
+            .Where(flag => (gaps & flag) != 0)
+            .Select(flag => GapWord((ToolCallEvidenceGaps)flag))
             .ToList();
-        if (IsMissingEveryCall(output, evidence))
+
+        // The names in ToolsInvoked come from a separate capture, so they show that tools ran even if none was extracted.
+        if (evidence.GetCalls().Count == 0 && output.ToolsInvoked.Count > 0)
             reasons.Add("calls_not_copied");
         return reasons;
     }

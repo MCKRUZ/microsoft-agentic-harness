@@ -289,10 +289,8 @@ internal sealed class SandboxedPathGuard
     /// </summary>
     /// <returns>
     /// The base path, or null when the path is rooted, blank or refused by the text check <see cref="ResolveAndValidate"/>
-    /// makes first, or when no base path is configured. A path that passes the text check but that
-    /// <see cref="ResolveAndValidate"/> would then refuse (a protected path, one that leads out of every base path through
-    /// a link, or one under a base path that cannot be checked right now) still gets the base path that method chose
-    /// before refusing it, so a reader can see where the request would have gone.
+    /// makes first, or when no base path is configured. A path refused only after that choice still gets the chosen base
+    /// path.
     /// </returns>
     /// <remarks>
     /// <para>

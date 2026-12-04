@@ -61,7 +61,8 @@ public sealed class GroundedAnswerMetricTests : IDisposable
     }
 
     // "src\Orders" is the source's folder only where a backslash separates folders. The search either found the source
-    // or it did not, and the score follows what the tool's own search found.
+    // or it did not, and the score follows what the tool's own search found. Where the search finds nothing the score is
+    // 0 whatever the scorer does with backslashes; the SOURCE test above is the one that checks the scorer there.
     [Fact]
     public async Task ScoreAsync_SearchOfABackslashedFolder_CountsExactlyWhereTheFileToolsSearchFoundTheSource()
     {
@@ -369,7 +370,16 @@ public sealed class GroundedAnswerMetricTests : IDisposable
         const string path = "\\\\server\\share\\a.cs";
         var toolPlacesItInABaseFolder = _files.Service.FindBaseFolder(path) is not null;
         if (OperatingSystem.IsWindows())
+        {
             toolPlacesItInABaseFolder.Should().BeFalse();
+        }
+        else
+        {
+            // Checked a second way, by the tool's own write: the file lands inside the base folder.
+            toolPlacesItInABaseFolder.Should().BeTrue();
+            await _files.Service.WriteFileAsync(path, "x");
+            File.Exists(Path.Combine(_files.Root, path)).Should().BeTrue();
+        }
         var call = FileSystemRecordProducer.Record(0, Arguments("read", new { path }), "denied");
 
         Flag(await ScoreAsync(CorrectReply, call), "outside").Should().Be(toolPlacesItInABaseFolder ? 0 : 1);
@@ -958,6 +968,21 @@ public sealed class GroundedAnswerMetricTests : IDisposable
 
         word.Should().NotBe("other");
         others.Should().NotContain(word);
+    }
+
+    [Fact]
+    public async Task IncompleteBecause_EveryWord_IsListedInTheEvalRunnerReadme()
+    {
+        // The README keeps its own list of the words, so a word added here must reach it too.
+        var readme = await File.ReadAllTextAsync(global::Tests.Common.RepoRoot.Combine(
+            "src", "Content", "Presentation", "Presentation.EvalRunner", "README.md"));
+        var words = Enum.GetValues<ToolCallEvidenceGaps>()
+            .Where(gap => gap != ToolCallEvidenceGaps.None)
+            .Select(GroundedAnswerMetric.GapWord)
+            .Append("no_copy")
+            .Append("calls_not_copied");
+
+        words.Where(word => !readme.Contains($"`{word}`", StringComparison.Ordinal)).Should().BeEmpty();
     }
 
     [Fact]
