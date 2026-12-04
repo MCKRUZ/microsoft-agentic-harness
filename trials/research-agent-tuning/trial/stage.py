@@ -91,14 +91,14 @@ def run(root: Path, model: app.Model, program: Path = app.BUILD) -> dict:
     return {"unit": unit.name, **summary(runner.run(unit, built))}
 
 
-def target_key() -> str:
-    """The target key, read from the vault. It is never printed, logged or written to a file."""
+def vault_key(name: str = KEY_NAME) -> str:
+    """A trial key, read from the vault. It is never printed, logged or written to a file."""
     sys.path.insert(0, str(DEVSECRETS))
     from devsecrets import get_secret  # noqa: PLC0415  (only paid runs need the vault)
 
-    key = get_secret(KEY_NAME)
+    key = get_secret(name)
     if not key:
-        raise Stop(f"{KEY_NAME} is not in the DevSecrets vault.")
+        raise Stop(f"{name} is not in the DevSecrets vault.")
     return key
 
 
@@ -107,7 +107,7 @@ def main(argv=None) -> int:
     parser.add_argument("--paid", action="store_true", help="call Claude with the target key (costs money)")
     parser.add_argument("--root", type=Path, default=settings.PRIVATE_ROOT, help="private data folder")
     options = parser.parse_args(argv)
-    model = (app.Model(settings.TARGET_CLIENT, key=target_key()) if options.paid else app.Model())
+    model = (app.Model(settings.TARGET_CLIENT, key=vault_key()) if options.paid else app.Model())
     try:
         result = run(options.root, model)
     except Stop as stop:

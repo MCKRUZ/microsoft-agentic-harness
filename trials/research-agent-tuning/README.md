@@ -94,6 +94,7 @@ generation before the seeds are written.
 | Candidate files: combine and check | `trial/candidate.py`, `inspector/` |
 | Running units: saved, resumed, retried once | `trial/app.py`, `lock.py`, `units.py` |
 | Stage 0: setup checks, then one training group (`py -m trial.stage`, Echo unless `--paid`) | `trial/stage.py` |
+| Stage 1: training, one-shot rewrite, development, repeat, stop rules (`py -m trial.stage1 --paid`; no free rehearsal) | `trial/stage1.py` |
 | One coding-agent rewrite, and its container (written, never built) | `trial/rewrite.py`, `docker/Dockerfile` |
 | Spending ledger with rewrite caps, and computer checks | `trial/ledger.py`, `machine.py` |
 | Reading reports, and the decision rule | `trial/records.py`, `analysis.py` |
@@ -103,9 +104,10 @@ generation before the seeds are written.
 Every program the trial starts runs with no window, through the signed `dotnet` launcher: the antivirus on this
 computer sandboxes a newly built `.exe`, and a sandboxed program opens a window anyway.
 
-**Not built yet:** the Stage 1 driver that runs the versions, the one-shot rewrite and Stage 1's stop rules together.
-The image has never been built, so the container's limits and the exact launch command are untested; the plan's
-isolation check (dummy key, no model calls) runs after the image is approved. The freeze needs a clean build: the
+**Not built or not tested yet:** the Stage 2 and Stage 3 drivers. The Stage 1 driver is tested only with stand-ins for
+the eval program, the coding agent and the settings check; it stops on a rejected one-shot rewrite, because what happens
+to one is not decided. The image has never been built, so the container's limits and the exact launch command are
+untested; the plan's isolation check (dummy key, no model calls) runs after the image is approved. The freeze needs a clean build: the
 inspector's build folder still holds databases from runs made before each run had its own.
 
 ## Running the tests
