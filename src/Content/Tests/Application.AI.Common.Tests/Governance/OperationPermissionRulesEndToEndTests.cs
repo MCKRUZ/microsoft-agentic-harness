@@ -14,7 +14,8 @@ namespace Application.AI.Common.Tests.Governance;
 /// call in the shape the model sends: an <c>operation</c> and a <c>parametersJson</c> object.
 /// </summary>
 /// <remarks>
-/// Every case runs under both tier defaults the shipped hosts use. Under <c>Supervised</c> (default Ask)
+/// Most cases run under both tier defaults the shipped hosts use; a case that can only show its point under
+/// one tier (an unnamed operation refused even where the tier allows everything) runs under that one. Under <c>Supervised</c> (default Ask)
 /// only a working Allow rule lets a read through; under <c>Autonomous</c> (default Allow) only a working
 /// Deny rule stops a write. A case that passes under one tier for the wrong reason fails under the other.
 /// </remarks>

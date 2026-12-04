@@ -7,14 +7,15 @@ namespace Domain.Common.Config.AI.Permissions;
 /// <remarks>
 /// <para>
 /// This is the place to say "this agent may use these operations of this tool, and not that one". For
-/// example, a review agent that may only read files:
+/// example, a review agent that may only read files. The first entry refuses the whole tool; the second
+/// names the reading operations, so it outranks the first for those, and any operation the tool gains
+/// later stays refused:
 /// </para>
 /// <code>
 /// "Rules": [
+///   { "Agents": [ "code-review-bot" ], "Tool": "file_system", "Behavior": "Deny" },
 ///   { "Agents": [ "code-review-bot" ], "Tool": "file_system",
-///     "Operations": [ "read", "list", "search", "exists" ], "Behavior": "Allow" },
-///   { "Agents": [ "code-review-bot" ], "Tool": "file_system",
-///     "Operations": [ "write" ], "Behavior": "Deny" }
+///     "Operations": [ "read", "list", "search", "exists" ], "Behavior": "Allow" }
 /// ]
 /// </code>
 /// <para>
