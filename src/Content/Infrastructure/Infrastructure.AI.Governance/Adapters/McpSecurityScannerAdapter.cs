@@ -126,8 +126,11 @@ internal sealed partial class McpSecurityScannerAdapter : IMcpSecurityScanner
                 "Content instructs encoding data and transmitting it — a common exfiltration pattern", 0.8),
         ];
 
-    /// <summary>Every phrase rule <see cref="ScanContent"/> runs: the word-match and instruction rules.</summary>
-    private static readonly (Func<Regex> Pattern, McpThreatType Type, ThreatLevel Severity, string Message, double Confidence)[]
+    /// <summary>
+    /// Every phrase rule <see cref="ScanContent"/> runs: the word-match and instruction rules.
+    /// <see cref="ResponseInjectionScrubber"/> also runs them over the words of a long name in tool output.
+    /// </summary>
+    internal static readonly (Func<Regex> Pattern, McpThreatType Type, ThreatLevel Severity, string Message, double Confidence)[]
         ContentPhraseRules = [.. WordMatchRules, .. InstructionPoisoningRules];
 
     private static void ScanRules(

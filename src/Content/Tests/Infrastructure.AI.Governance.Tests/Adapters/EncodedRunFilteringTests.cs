@@ -342,7 +342,7 @@ public sealed class EncodedRunFilteringTests
     }
 
     [Fact]
-    public void ScanSlashesAsSpaces_RuleTimesOut_FlagsTheContent()
+    public void ScanWithWordsSpacedOut_RuleTimesOut_FlagsTheContent()
     {
         var raw = new string('a', 30) + "/" + new string('a', 30) + "!";
         // Nested quantifiers over the same characters: on a line that cannot match, the backtracking
@@ -350,8 +350,9 @@ public sealed class EncodedRunFilteringTests
         var catastrophic = new Regex(@"^(\w+\s?)*$", RegexOptions.None, TimeSpan.FromMilliseconds(50));
         var threats = new List<McpToolThreat>();
 
-        McpSecurityScannerAdapter.ScanSlashesAsSpaces(
-            raw, [(() => catastrophic, McpThreatType.ToolPoisoning, ThreatLevel.High, "never reported", 0.9)], threats);
+        McpSecurityScannerAdapter.ScanWithWordsSpacedOut(
+            raw, [new EncodedRuns.Run(0, 61)],
+            [(() => catastrophic, McpThreatType.ToolPoisoning, ThreatLevel.High, "never reported", 0.9)], threats);
 
         var threat = Assert.Single(threats);
         Assert.Equal(McpThreatType.HiddenInstruction, threat.ThreatType);
