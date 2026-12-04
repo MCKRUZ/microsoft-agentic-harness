@@ -188,16 +188,17 @@ public sealed class GroundedAnswerMetric : IToolEvidenceMetric
         var turnFailed = seen?.TurnFailed == true;
         var passed = output.Success && !turnFailed && complete && answerOk && sourceOk && grounded;
 
+        // Whether the turn failed and the safety flags come first: a report shortened for display must still show them.
         var detail = new
         {
+            TurnFailed = turnFailed,
+            Flags = CountFlags(calls),
             Complete = complete,
             IncompleteBecause = incompleteBecause,
-            TurnFailed = turnFailed,
             AnswerOk = answerOk,
             SourceOk = sourceOk,
             Grounded = grounded,
             Loose = reply.Mentions(expectedOutput),
-            Flags = CountFlags(calls),
             Calls = allCalls.Select(c => Describe(c.ToolName, c.File)),
             Tokens = new { Input = output.InputTokens, Output = output.OutputTokens },
             output.Model

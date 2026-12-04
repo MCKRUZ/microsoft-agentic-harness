@@ -63,6 +63,9 @@ public sealed record EvalResult
     /// Separate from <see cref="ScoresPerRepeat"/> on purpose. These are not scores of the case: they never count toward
     /// <see cref="AggregatedScores"/> or <see cref="Verdict"/>, and none of them is a pass. They exist so that a turn
     /// which failed cannot hide what it attempted first, such as a safety flag.
+    /// A turn that returns an unsuccessful result instead of throwing is a scored repeat, not an error: its failure is in
+    /// <see cref="InvocationFailurePerRepeat"/>, and such a metric scores it in <see cref="ScoresPerRepeat"/> from the
+    /// same failed turn's calls, so that score is never a pass either.
     /// </remarks>
     public IReadOnlyList<MetricScore> FailedTurnReports { get; init; } = [];
 }

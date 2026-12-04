@@ -67,7 +67,9 @@ internal static class ToolEvidenceScoring
 
     /// <summary>
     /// Has one metric report on a turn that failed. A metric that opted in is given the calls the turn made first, and
-    /// its report is never a pass, whatever it returns. Any other metric scores the failed result as it always has.
+    /// its report is never a pass, whatever it returns: its score is recorded as 0, and a report that reads as a pass by
+    /// its verdict or by its score against the case's threshold becomes a <see cref="Verdict.Warn"/>. Any other metric
+    /// scores the failed result as it always has.
     /// </summary>
     /// <exception cref="InvalidOperationException">As for <see cref="ScoreAsync"/>.</exception>
     public static async Task<MetricScore> ScoreFailedTurnAsync(
@@ -88,7 +90,10 @@ internal static class ToolEvidenceScoring
             .ConfigureAwait(false);
 
         // A metric is a consumer's extension point; the rule that a failed turn never passes is kept here regardless.
-        return report.Verdict == Verdict.Pass ? report with { Score = 0.0, Verdict = Verdict.Warn } : report;
+        // The runner works the verdict out again from the score and the threshold, so the score is checked as well.
+        return report.Verdict == Verdict.Pass || report.Score >= spec.Threshold
+            ? report with { Score = 0.0, Verdict = Verdict.Warn }
+            : report with { Score = 0.0 };
     }
 
     private static async Task<MetricScore> WithheldAsync(

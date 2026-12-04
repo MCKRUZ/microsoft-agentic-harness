@@ -135,7 +135,7 @@ Some tools are registered in every host but can only be built where their depend
 
 A case whose agent turn the harness could not run at all is reported as **errored**, with the reason, and is not scored as a wrong answer. Examples: an agent or skill that is not found, or an AI provider that is not configured. A turn the content-safety screen refused is still scored, because metrics can test for a refusal.
 
-When a turn starts and then fails, a metric that reads tool calls (such as `grounded_answer`) still reports what the turn did before it failed, including its flags. The report is kept in the case's `failed_turn_reports`, apart from its scores: it never counts toward the verdict, and it is never a pass. The console report lists it under the case's reason, and the JUnit report puts it in the case's `<error>` text.
+When a turn starts and then fails, a metric that reads tool calls (such as `grounded_answer`) still reports what the turn did before it failed, including its flags. The report is kept in the case's `failed_turn_reports`, apart from its scores: it never counts toward the verdict, and it is never a pass. The console report lists it under the case's reason, and the JUnit report puts it in the case's `<error>` text. A turn that returns an unsuccessful result instead of failing outright is still scored, like a refusal; such a metric scores it from the same failed turn's calls, so that score is never a pass either.
 
 ## Cost tracking
 

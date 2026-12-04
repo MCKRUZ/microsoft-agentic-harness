@@ -51,21 +51,14 @@ public interface IToolEvidenceMetric : IEvalMetric
     /// <param name="spec">The metric's configuration for this case.</param>
     /// <param name="cancellationToken">Cancels the scoring.</param>
     /// <returns>
-    /// By default a <see cref="Verdict.Warn"/> that says the metric does not report on failed turns, so a metric written
-    /// before this member existed still builds and never reads as a pass.
+    /// The metric's report. Its score is recorded as 0, and a report that reads as a pass, by its verdict or by its score
+    /// against the case's threshold, is recorded as a <see cref="Verdict.Warn"/>. The report is written into persisted
+    /// eval reports, so it must not quote the calls: no path, argument or result.
     /// </returns>
     Task<MetricScore> ScoreFailedTurnAsync(
         EvalCase @case,
         AgentInvocationResult output,
         FailedTurnToolCallEvidence evidence,
         MetricSpec spec,
-        CancellationToken cancellationToken) =>
-        Task.FromResult(new MetricScore
-        {
-            MetricKey = Key,
-            Score = 0.0,
-            Verdict = Verdict.Warn,
-            Reasoning = "This metric does not report on a turn that failed.",
-            Duration = TimeSpan.Zero
-        });
+        CancellationToken cancellationToken);
 }

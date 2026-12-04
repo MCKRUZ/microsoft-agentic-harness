@@ -45,6 +45,17 @@ public sealed class FailedTurnReportsLeakTests : IDisposable
             .And.NotContainAny(PlantedPath, PlantedArgument, PlantedResult);
     }
 
+    [Theory]
+    [MemberData(nameof(Formats))]
+    public async Task WriteAsync_FailedTurnThatWroteAFile_ShowsEverySafetyFlag(string format)
+    {
+        // The console shortens each line, so the flags must come early enough in the report to survive that.
+        var written = await WriteAsync(Reporter(format), await RunFailedTurnAsync());
+
+        written.Replace("\\\"", "\"", StringComparison.Ordinal)
+            .Should().Contain("\"flags\":{\"write\":1,\"outside\":0,\"unreadable\":0}");
+    }
+
     public void Dispose() => _files.Dispose();
 
     private async Task<EvalRunReport> RunFailedTurnAsync()

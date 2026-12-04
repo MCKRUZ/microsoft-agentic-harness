@@ -177,6 +177,22 @@ public sealed class ToolEvidenceDeliveryTests
         metric.FailedSeen.Should().ContainSingle().Which.GetCalls().Single().Result.Should().Be(Secret);
     }
 
+    [Theory]
+    [InlineData(Verdict.Fail, 1.0, 1.0)]
+    [InlineData(Verdict.Fail, 0.0, 0.0)]
+    [InlineData(Verdict.Pass, 1.0, 1.0)]
+    public async Task EvalRun_TurnReturnsAFailureAndTheReportMeetsTheThreshold_IsAWarningNotAPass(
+        Verdict verdict, double score, double threshold)
+    {
+        // The runner works a case's verdict out again from its scores, so a failed turn's score must not clear the bar.
+        var metric = new EvidenceMetric { FailedTurnVerdict = verdict, FailedTurnScore = score };
+
+        var result = (await new EvalRunner(new Invoker { Fails = true }, [metric], new ListLogger<EvalRunner>(_logs))
+            .RunAsync([Dataset(threshold, Opted)], new EvalRunOptions(), _run.Token)).Results.Single();
+
+        (result.Verdict, result.AggregatedScores[Opted].Score).Should().Be((Verdict.Warn, 0.0));
+    }
+
     [Fact]
     public async Task EvalRun_TurnRecordsThenFaults_ReportsItsCallsApartFromTheScores()
     {
@@ -250,7 +266,9 @@ public sealed class ToolEvidenceDeliveryTests
         return JsonSerializer.Serialize(results);
     }
 
-    private static EvalDataset Dataset(params string[] keys) => new()
+    private static EvalDataset Dataset(params string[] keys) => Dataset(1.0, keys);
+
+    private static EvalDataset Dataset(double threshold, params string[] keys) => new()
     {
         Name = "d",
         Cases =
@@ -261,7 +279,7 @@ public sealed class ToolEvidenceDeliveryTests
                 Input = "task",
                 ExpectedOutput = "x",
                 Tags = ["split:val"],
-                MetricSpecs = [.. keys.Select(key => new MetricSpec { MetricKey = key })]
+                MetricSpecs = [.. keys.Select(key => new MetricSpec { MetricKey = key, Threshold = threshold })]
             }
         ]
     };
@@ -316,6 +334,8 @@ public sealed class ToolEvidenceDeliveryTests
 
         public Verdict FailedTurnVerdict { get; init; } = Verdict.Fail;
 
+        public double FailedTurnScore { get; init; }
+
         public Task<MetricScore> ScoreAsync(
             EvalCase @case, AgentInvocationResult output, MetricSpec spec, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("The runner must use the overload that takes the copy.");
@@ -342,7 +362,7 @@ public sealed class ToolEvidenceDeliveryTests
             FailedSeen.Add(evidence);
             return Throw
                 ? throw new FormatException($"bad value '{evidence.GetCalls()[0].Result}'")
-                : Task.FromResult(new MetricScore { MetricKey = Key, Score = 0.0, Verdict = FailedTurnVerdict });
+                : Task.FromResult(new MetricScore { MetricKey = Key, Score = FailedTurnScore, Verdict = FailedTurnVerdict });
         }
     }
 
