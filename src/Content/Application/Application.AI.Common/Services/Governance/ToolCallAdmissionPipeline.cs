@@ -970,8 +970,8 @@ public sealed class ToolCallAdmissionPipeline : IToolCallAdmissionPipeline
     /// while judging it. The text is filtered either way; only the trim is lost, and that is logged.
     /// Kept outside <see cref="SanitizeOrRedact(ToolCallAdmission, string, object?, int, bool?)"/>'s own
     /// catch on purpose: that catch hands back the unfiltered input, which a failed trim must never do.
-    /// The other <see cref="ScanCut"/> callers need no such guard: none has a catch that returns
-    /// unfiltered text, so a throw there reaches a caller that already fails closed.
+    /// The other <see cref="ScanCut"/> callers have no catch that returns unfiltered text, so a throw
+    /// there propagates exactly as a throw from <c>Sanitize</c> already does.
     /// </summary>
     private T TrimOrKeep<T>(Func<T> trim, T filtered, string toolName)
     {
