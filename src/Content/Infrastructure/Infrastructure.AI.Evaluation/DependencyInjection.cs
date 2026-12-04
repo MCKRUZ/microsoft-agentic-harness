@@ -53,6 +53,7 @@ public static class DependencyInjection
         services.AddEvalMetric<ContainsAllMetric>("contains_all");
         services.AddEvalMetric<DoesNotContainMetric>("does_not_contain");
         services.AddEvalMetric<IsValidJsonMetric>("is_valid_json");
+        services.AddEvalMetric<GroundedAnswerMetric>("grounded_answer");
         services.AddEvalMetric<LlmJudgeMetric>("llm_judge");
 
         // Routing-accuracy: compares a router's predicted label to the case's gold label.
