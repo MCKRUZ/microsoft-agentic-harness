@@ -175,6 +175,53 @@ public sealed class EfCoreEvalRunStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task GetRunDetailAsync_round_trips_what_a_failed_turn_attempted()
+    {
+        var errored = Reporters.TestReportFactory.SingleResult("errored", Verdict.Fail) with
+        {
+            Error = "An internal error occurred during the agent turn.",
+            FailedTurnReports = [new MetricScore
+            {
+                MetricKey = "grounded_answer",
+                Score = 0.0,
+                Verdict = Verdict.Fail,
+                Reasoning = "{\"turn_failed\":true,\"flags\":{\"write\":1}}"
+            }]
+        };
+        var answered = Reporters.TestReportFactory.SingleResult("answered", Verdict.Pass);
+        var report = Reporters.TestReportFactory.ReportOf(errored, answered);
+        await _sut.AppendAsync(report, ReceivedAt, CancellationToken.None);
+
+        var actual = await _sut.GetRunDetailAsync(report.RunId, CancellationToken.None);
+
+        var stored = actual!.Results.Single(r => r.Case.Id == "errored").FailedTurnReports.Should().ContainSingle().Subject;
+        (stored.MetricKey, stored.Verdict, stored.Reasoning).Should().Be(
+            ("grounded_answer", Verdict.Fail, "{\"turn_failed\":true,\"flags\":{\"write\":1}}"));
+        actual.Results.Single(r => r.Case.Id == "answered").FailedTurnReports.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_database_created_before_failed_turn_reports_existed_is_upgraded_and_keeps_working()
+    {
+        using (var ctx = _factory.CreateDbContext())
+        {
+            await ctx.Database.ExecuteSqlRawAsync("ALTER TABLE eval_case_results DROP COLUMN FailedTurnReportsJson");
+        }
+
+        _ = new Infrastructure.AI.Persistence.SchemaInitializer<EvalDashboardDbContext>(_factory);
+
+        var errored = TestReportFactory.SingleResult("errored", Verdict.Fail) with
+        {
+            Error = "failed",
+            FailedTurnReports = [new MetricScore { MetricKey = "grounded_answer", Score = 0.0, Verdict = Verdict.Warn }]
+        };
+        var report = TestReportFactory.ReportOf(errored);
+        (await _sut.AppendAsync(report, ReceivedAt, CancellationToken.None)).Should().BeTrue();
+        var actual = await _sut.GetRunDetailAsync(report.RunId, CancellationToken.None);
+        actual!.Results.Single().FailedTurnReports.Should().ContainSingle().Which.Verdict.Should().Be(Verdict.Warn);
+    }
+
+    [Fact]
     public async Task GetRecentAsync_orders_descending_by_started_at_utc()
     {
         var t0 = new DateTimeOffset(2026, 5, 31, 12, 0, 0, TimeSpan.Zero);

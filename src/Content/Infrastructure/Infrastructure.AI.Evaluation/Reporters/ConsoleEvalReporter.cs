@@ -23,7 +23,8 @@ namespace Infrastructure.AI.Evaluation.Reporters;
 /// <para>
 /// Under the table, a "Reasons" list gives one line per case that errored (<see cref="EvalResult.Error"/>) or whose
 /// invocation failed while still being scored (<see cref="EvalResult.InvocationFailurePerRepeat"/>), so a fail never
-/// appears without its cause.
+/// appears without its cause. An errored case also gets one line for each report on its failed turn
+/// (<see cref="EvalResult.FailedTurnReports"/>), so what the turn attempted before failing is not hidden by the error.
 /// </para>
 /// </remarks>
 public sealed class ConsoleEvalReporter : IEvalReporter
@@ -95,24 +96,32 @@ public sealed class ConsoleEvalReporter : IEvalReporter
     }
 
     // Under the table rather than in a column: a reason is free text that a narrow table column would wrap into an
-    // unreadable strip. One line per case, so a multi-kilobyte refusal body cannot flood the terminal.
+    // unreadable strip. One line per reason, so a multi-kilobyte refusal body cannot flood the terminal.
     private static void WriteReasons(IAnsiConsole console, IReadOnlyList<EvalResult> results)
     {
-        var reasons = results
-            .Select(r => (r.Case.Id, Reason: r.Error is not null
-                ? "errored: " + r.Error
-                : r.InvocationFailurePerRepeat.FirstOrDefault(f => f is not null) is { } failure
-                    ? "invocation failed: " + failure
-                    : null))
-            .Where(r => r.Reason is not null)
-            .ToList();
+        var reasons = results.SelectMany(ReasonsFor).ToList();
         if (reasons.Count == 0)
             return;
 
         console.WriteLine();
         console.MarkupLine("[bold]Reasons[/]");
         foreach (var (caseId, reason) in reasons)
-            console.MarkupLine($"  {Markup.Escape(caseId)}: {Markup.Escape(OneLine(reason!))}");
+            console.MarkupLine($"  {Markup.Escape(caseId)}: {Markup.Escape(OneLine(reason))}");
+    }
+
+    // A case's own reason first, then each report on its failed turn, so they read together.
+    private static IEnumerable<(string CaseId, string Reason)> ReasonsFor(EvalResult result)
+    {
+        var reason = result.Error is not null
+            ? "errored: " + result.Error
+            : result.InvocationFailurePerRepeat.FirstOrDefault(f => f is not null) is { } failure
+                ? "invocation failed: " + failure
+                : null;
+        if (reason is not null)
+            yield return (result.Case.Id, reason);
+
+        foreach (var report in result.FailedTurnReports)
+            yield return (result.Case.Id, $"failed turn, {report.MetricKey} {report.Verdict}: {report.Reasoning}");
     }
 
     private static string OneLine(string text)

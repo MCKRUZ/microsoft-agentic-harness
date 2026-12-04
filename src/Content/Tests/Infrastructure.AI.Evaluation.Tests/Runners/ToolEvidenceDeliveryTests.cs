@@ -155,6 +155,96 @@ public sealed class ToolEvidenceDeliveryTests
         metric.Seen.Should().HaveCount(3).And.OnlyHaveUniqueItems().And.NotContainNulls();
     }
 
+    [Theory]
+    [MemberData(nameof(Runners))]
+    public async Task Run_TurnRecordsThenReturnsAFailure_NeverGivesACompletedTurnsCopy(string runner)
+    {
+        // Something after the turn failed it, so what the turn recorded is a failed turn's.
+        var metric = new EvidenceMetric();
+
+        await RunAsync(runner, new Invoker { Fails = true }, [metric], Opted);
+
+        metric.Seen.Should().NotContain(evidence => evidence != null);
+    }
+
+    [Fact]
+    public async Task EvalRun_TurnRecordsThenReturnsAFailure_ScoresItAsAFailedTurn()
+    {
+        var metric = new EvidenceMetric();
+
+        await RunAsync("eval", new Invoker { Fails = true }, [metric], Opted);
+
+        metric.FailedSeen.Should().ContainSingle().Which.GetCalls().Single().Result.Should().Be(Secret);
+    }
+
+    [Theory]
+    [InlineData(Verdict.Fail, 1.0, 1.0, Verdict.Fail)]
+    [InlineData(Verdict.Pass, 1.0, 1.0, Verdict.Warn)]
+    [InlineData(Verdict.Fail, 0.0, 0.0, Verdict.Warn)]
+    [InlineData(Verdict.Fail, -1.0, 0.0, Verdict.Warn)]
+    [InlineData(Verdict.Fail, 1.0, -1.0, Verdict.Warn)]
+    public async Task EvalRun_TurnReturnsAFailure_NeverPassesWhateverTheReportOrThreshold(
+        Verdict verdict, double score, double threshold, Verdict expected)
+    {
+        // The runner works a case's verdict out again from its scores, so a failed turn's score must not clear the bar.
+        var metric = new EvidenceMetric { FailedTurnVerdict = verdict, FailedTurnScore = score };
+
+        var result = (await new EvalRunner(new Invoker { Fails = true }, [metric], new ListLogger<EvalRunner>(_logs))
+            .RunAsync([Dataset(threshold, Opted)], new EvalRunOptions(), _run.Token)).Results.Single();
+
+        (result.Verdict, result.AggregatedScores[Opted].Score).Should().Be((expected, 0.0));
+    }
+
+    [Fact]
+    public async Task EvalRun_TurnRecordsThenFaults_ReportsItsCallsApartFromTheScores()
+    {
+        var metric = new EvidenceMetric();
+
+        var result = await EvalRunAsync(new Invoker { Fault = true }, metric);
+
+        metric.FailedSeen.Should().ContainSingle().Which.GetCalls().Single().Result.Should().Be(Secret);
+        result.Error.Should().NotBeNull();
+        result.FailedTurnReports.Should().ContainSingle().Which.MetricKey.Should().Be(Opted);
+        result.ScoresPerRepeat.SelectMany(scores => scores).Should().BeEmpty("a failed turn is not a scored repeat");
+        result.AggregatedScores.Should().NotContainKey(Opted);
+    }
+
+    [Fact]
+    public async Task EvalRun_MetricReportsAPassOnAFailedTurn_IsRecordedAsAWarning()
+    {
+        var metric = new EvidenceMetric { FailedTurnVerdict = Verdict.Pass };
+
+        var result = await EvalRunAsync(new Invoker { Fault = true }, metric);
+
+        var report = result.FailedTurnReports.Should().ContainSingle().Subject;
+        (report.Score, report.Verdict).Should().Be((0.0, Verdict.Warn));
+    }
+
+    [Fact]
+    public async Task EvalRun_FailedTurnMetricThrowsTheCopysText_LeaksItToNeitherOutputNorLogs()
+    {
+        var metric = new EvidenceMetric { Throw = true };
+
+        var output = await RunAsync("eval", new Invoker { Fault = true }, [metric], Opted);
+
+        metric.FailedSeen.Should().ContainSingle("the metric must really have thrown");
+        output.Should().NotContain(Secret);
+        _logs.Should().NotBeEmpty().And.NotContain(line => line.Contains(Secret, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task EvalRun_TurnFaultsWithNoMetricThatReadsCalls_ReportsNothingForTheFailedTurn()
+    {
+        var result = (await new EvalRunner(new Invoker { Fault = true }, [new PlainMetric()], new ListLogger<EvalRunner>(_logs))
+            .RunAsync([Dataset(Plain)], new EvalRunOptions(), _run.Token)).Results.Single();
+
+        (result.Error is not null, result.FailedTurnReports.Count).Should().Be((true, 0));
+    }
+
+    private async Task<EvalResult> EvalRunAsync(IAgentInvoker invoker, IEvalMetric metric) =>
+        (await new EvalRunner(invoker, [metric], new ListLogger<EvalRunner>(_logs))
+            .RunAsync([Dataset(Opted)], new EvalRunOptions(), _run.Token)).Results.Single();
+
     private async Task<string> RunAsync(
         string runner, IAgentInvoker invoker, IReadOnlyList<IEvalMetric> metrics, params string[] keys)
     {
@@ -178,7 +268,9 @@ public sealed class ToolEvidenceDeliveryTests
         return JsonSerializer.Serialize(results);
     }
 
-    private static EvalDataset Dataset(params string[] keys) => new()
+    private static EvalDataset Dataset(params string[] keys) => Dataset(1.0, keys);
+
+    private static EvalDataset Dataset(double threshold, params string[] keys) => new()
     {
         Name = "d",
         Cases =
@@ -189,7 +281,7 @@ public sealed class ToolEvidenceDeliveryTests
                 Input = "task",
                 ExpectedOutput = "x",
                 Tags = ["split:val"],
-                MetricSpecs = [.. keys.Select(key => new MetricSpec { MetricKey = key })]
+                MetricSpecs = [.. keys.Select(key => new MetricSpec { MetricKey = key, Threshold = threshold })]
             }
         ]
     };
@@ -203,6 +295,9 @@ public sealed class ToolEvidenceDeliveryTests
         public bool Records { get; init; } = true;
 
         public bool Fault { get; init; }
+
+        /// <summary>Returns an unsuccessful result after recording, as a later step that fails the turn would.</summary>
+        public bool Fails { get; init; }
 
         public List<bool> WasAsked { get; } = [];
 
@@ -219,7 +314,7 @@ public sealed class ToolEvidenceDeliveryTests
                     [new ToolExchange("id", "file_system", $"\"{Secret}\"", Secret, HasResult: true, RoundOrdinal: 0, Threw: false)], []);
             }
 
-            var result = new AgentInvocationResult { Success = true, Output = "x" };
+            var result = new AgentInvocationResult { Success = !Fails, Output = "x" };
             return Fault
                 ? throw new AgentInvocationFaultException("the turn failed") { PartialResult = result }
                 : result;
@@ -236,6 +331,12 @@ public sealed class ToolEvidenceDeliveryTests
         public CancellationTokenSource? CancelWith { get; init; }
 
         public List<ToolCallEvidence?> Seen { get; } = [];
+
+        public List<FailedTurnToolCallEvidence> FailedSeen { get; } = [];
+
+        public Verdict FailedTurnVerdict { get; init; } = Verdict.Fail;
+
+        public double FailedTurnScore { get; init; }
 
         public Task<MetricScore> ScoreAsync(
             EvalCase @case, AgentInvocationResult output, MetricSpec spec, CancellationToken cancellationToken) =>
@@ -254,6 +355,16 @@ public sealed class ToolEvidenceDeliveryTests
                 ? throw new FormatException(
                     $"bad value '{evidence!.GetCalls()[0].Result}'", new InvalidOperationException(Secret))
                 : Task.FromResult(Score(Key));
+        }
+
+        public Task<MetricScore> ScoreFailedTurnAsync(
+            EvalCase @case, AgentInvocationResult output, FailedTurnToolCallEvidence evidence, MetricSpec spec,
+            CancellationToken cancellationToken)
+        {
+            FailedSeen.Add(evidence);
+            return Throw
+                ? throw new FormatException($"bad value '{evidence.GetCalls()[0].Result}'")
+                : Task.FromResult(new MetricScore { MetricKey = Key, Score = FailedTurnScore, Verdict = FailedTurnVerdict });
         }
     }
 
