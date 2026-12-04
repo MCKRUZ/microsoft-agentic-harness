@@ -284,15 +284,26 @@ internal sealed class SandboxedPathGuard
     }
 
     /// <summary>
-    /// The allowed base path, as configured but made absolute (links not resolved), that <see cref="ResolveAndValidate"/> would resolve
-    /// <paramref name="relativePath"/> under now.
+    /// The allowed base path, as configured but made absolute (links not resolved), that <see cref="ResolveAndValidate"/> would choose
+    /// for <paramref name="relativePath"/> now.
     /// </summary>
     /// <returns>
-    /// The base path, or null when the path is rooted, blank, refused by the path rule, or no base path is usable.
+    /// The base path, or null when the path is rooted, blank or refused by the text check <see cref="ResolveAndValidate"/>
+    /// makes first, or when no base path is configured. A path that passes the text check but that
+    /// <see cref="ResolveAndValidate"/> would then refuse (a protected path, one that leads out of every base path through
+    /// a link, or one under a base path that cannot be checked right now) still gets the base path that method chose
+    /// before refusing it, so a reader can see where the request would have gone.
     /// </returns>
     /// <remarks>
+    /// <para>
     /// The same choice <see cref="ResolveAndValidate"/> makes, after the same text check, so it touches nothing that
     /// method would not. It may check whether the path exists under each base path, as that method does.
+    /// </para>
+    /// <para>
+    /// A base path that cannot be checked right now does not make it throw: the path counts as refused, as above. It
+    /// does inspect the file system, though, so an error of a kind the guard does not expect can still escape. A caller
+    /// that must not fail has to catch it.
+    /// </para>
     /// </remarks>
     public string? FindBaseFolder(string relativePath)
     {

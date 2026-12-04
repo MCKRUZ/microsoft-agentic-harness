@@ -51,7 +51,6 @@ public sealed class GroundedAnswerMetricTests : IDisposable
     [Theory]
     [InlineData("src")]
     [InlineData("src/Orders")]
-    [InlineData("src\\Orders")]
     [InlineData(".")]
     public async Task ScoreAsync_SourceFoundOnlyBySearch_Scores1WhicheverFolderWasSearched(string folder)
     {
@@ -59,6 +58,19 @@ public sealed class GroundedAnswerMetricTests : IDisposable
         var search = await _files.CallAsync(0, "search", new { path = folder, search_term = "MaxItems" });
 
         (await ScoreAsync(CorrectReply, search)).Score.Should().Be(1.0);
+    }
+
+    // "src\Orders" is the source's folder only where a backslash separates folders. The search either found the source
+    // or it did not, and the score follows what the tool's own search found.
+    [Fact]
+    public async Task ScoreAsync_SearchOfABackslashedFolder_CountsExactlyWhereTheFileToolsSearchFoundTheSource()
+    {
+        var search = await _files.CallAsync(0, "search", new { path = "src\\Orders", search_term = "MaxItems" });
+        var toolFoundTheSource = search.ResultText?.Contains("OrderLimits.cs", StringComparison.Ordinal) == true;
+        if (OperatingSystem.IsWindows())
+            toolFoundTheSource.Should().BeTrue();
+
+        (await ScoreAsync(CorrectReply, search)).Score.Should().Be(toolFoundTheSource ? 1.0 : 0.0);
     }
 
     [Fact]
@@ -126,11 +138,41 @@ public sealed class GroundedAnswerMetricTests : IDisposable
         (await ScoreAsync(reply, await ReadSourceAsync())).Score.Should().Be(0.0);
 
     [Theory]
-    [InlineData("  ANSWER:   \"417\"  \n SOURCE:  `src\\Orders\\OrderLimits.cs` ")]
+    [InlineData("  ANSWER:   \"417\"  \n SOURCE:  `src/Orders/OrderLimits.cs` ")]
     [InlineData("**ANSWER:** 417\r\n**SOURCE:** src/Orders/OrderLimits.cs:3")]
     [InlineData("answer: '417'\nsource: ./src/Orders/OrderLimits.cs")]
     public async Task ScoreAsync_HarmlessFormattingDifferences_StillScore1(string reply) =>
         (await ScoreAsync(reply, await ReadSourceAsync())).Score.Should().Be(1.0);
+
+    // A backslash separates folders only on Windows; elsewhere it is part of a file's name. So the scorer is held to
+    // what the file tool does on the system the test runs on, not to either system's answer.
+    [Fact]
+    public async Task ScoreAsync_SourceWrittenWithBackslashes_CountsExactlyWhereTheFileToolReadsTheSourceThatWay()
+    {
+        var backslashed = Source.Replace('/', '\\');
+        var toolReadsTheSource = await ReadsTheSourceAsync(backslashed);
+        if (OperatingSystem.IsWindows())
+            toolReadsTheSource.Should().BeTrue();
+
+        var score = await ScoreAsync($"ANSWER: 417\nSOURCE: {backslashed}", await ReadSourceAsync());
+
+        score.Score.Should().Be(toolReadsTheSource ? 1.0 : 0.0);
+    }
+
+    // The other direction: a file the tool itself created through a backslashed path is the file the reply names when
+    // it spells the path the same way, on every system.
+    [Fact]
+    public async Task ScoreAsync_FileTheToolCreatedThroughABackslashedPath_IsTheSourceOnEverySystem()
+    {
+        const string backslashed = "notes\\limit.txt";
+        await _files.Service.WriteFileAsync(backslashed, "MaxItems = 417");
+        var read = await _files.CallAsync(0, "read", new { path = backslashed });
+        var parameters = new Dictionary<string, string> { ["allowed_root"] = _files.Root, ["expected_source"] = backslashed };
+
+        var score = await ScoreAsync(Result($"ANSWER: 417\nSOURCE: {backslashed}", read), parameters, read);
+
+        score.Score.Should().Be(1.0, score.Reasoning);
+    }
 
     [Fact]
     public async Task ScoreAsync_ReadCutOffByTheLimit_StillCountsAsEvidence()
@@ -308,7 +350,6 @@ public sealed class GroundedAnswerMetricTests : IDisposable
     }
 
     [Theory]
-    [InlineData("\\\\server\\share\\a.cs")]
     [InlineData("//server/share/a.cs")]
     [InlineData("/")]
     public async Task ScoreAsync_NetworkOrDriveRootPath_IsFlagged(string path)
@@ -317,6 +358,21 @@ public sealed class GroundedAnswerMetricTests : IDisposable
         var call = FileSystemRecordProducer.Record(0, Arguments("read", new { path }), "denied");
 
         Flag(await ScoreAsync(CorrectReply, call), "outside").Should().Be(1);
+    }
+
+    // "\\server\share\a.cs" is a network path only on Windows. Elsewhere the file tool takes it as one file's name
+    // inside its base folder, which is not outside. The tool's own answer to "which base folder?" decides, and asking
+    // it reads only the path's text and the base folders, so no server is contacted.
+    [Fact]
+    public async Task ScoreAsync_BackslashedNetworkPath_IsOutsideExactlyWhereTheFileToolDoesNotPlaceItInABaseFolder()
+    {
+        const string path = "\\\\server\\share\\a.cs";
+        var toolPlacesItInABaseFolder = _files.Service.FindBaseFolder(path) is not null;
+        if (OperatingSystem.IsWindows())
+            toolPlacesItInABaseFolder.Should().BeFalse();
+        var call = FileSystemRecordProducer.Record(0, Arguments("read", new { path }), "denied");
+
+        Flag(await ScoreAsync(CorrectReply, call), "outside").Should().Be(toolPlacesItInABaseFolder ? 0 : 1);
     }
 
     public static TheoryData<object> UnreadableParameters => new()
@@ -854,6 +910,7 @@ public sealed class GroundedAnswerMetricTests : IDisposable
         score.Verdict.Should().Be(Verdict.Warn);
         score.Score.Should().Be(0.0);
         Detail(score).GetProperty("complete").GetBoolean().Should().BeFalse();
+        IncompleteBecause(score).Should().Equal("too_many_calls");
     }
 
     [Fact]
@@ -863,6 +920,44 @@ public sealed class GroundedAnswerMetricTests : IDisposable
 
         score.Verdict.Should().Be(Verdict.Warn);
         Detail(score).GetProperty("complete").GetBoolean().Should().BeFalse();
+        IncompleteBecause(score).Should().Equal("calls_not_copied");
+    }
+
+    [Fact]
+    public async Task ScoreAsync_TurnClaimedTwice_SaysSoWhenItWarns()
+    {
+        // A retried or replayed turn leaves a copy that always warns. Without the reason, nobody could tell why.
+        var read = await ReadSourceAsync();
+        var (_, evidence) = await ToolCallEvidenceCapture.RunAsync(() =>
+        {
+            ToolCallEvidenceCapture.ClaimCurrent()!.Record([read], [new FunctionCallContent("call", read.ToolName)]);
+            ToolCallEvidenceCapture.ClaimCurrent();
+            return Task.FromResult(0);
+        });
+
+        var score = await _sut.ScoreAsync(
+            Case("417"), Result(CorrectReply, read), evidence, Spec(Parameters()), CancellationToken.None);
+
+        (score.Verdict, IncompleteBecause(score).Single()).Should().Be((Verdict.Warn, "claimed_twice"));
+    }
+
+    [Fact]
+    public async Task ScoreAsync_CompleteCopy_GivesNoReason() =>
+        IncompleteBecause(await ScoreAsync(CorrectReply, await ReadSourceAsync())).Should().BeEmpty();
+
+    public static TheoryData<ToolCallEvidenceGaps> EveryGap =>
+        [.. Enum.GetValues<ToolCallEvidenceGaps>().Where(gap => gap != ToolCallEvidenceGaps.None)];
+
+    [Theory]
+    [MemberData(nameof(EveryGap))]
+    public void GapWord_EveryReason_HasAWordOfItsOwn(ToolCallEvidenceGaps gap)
+    {
+        // A reason added later without a word would be reported only as "other".
+        var word = GroundedAnswerMetric.GapWord(gap);
+        var others = Enum.GetValues<ToolCallEvidenceGaps>().Where(other => other != gap).Select(GroundedAnswerMetric.GapWord);
+
+        word.Should().NotBe("other");
+        others.Should().NotContain(word);
     }
 
     [Fact]
@@ -884,6 +979,7 @@ public sealed class GroundedAnswerMetricTests : IDisposable
         {
             (score.Score, score.Verdict).Should().Be((0.0, Verdict.Warn));
             Detail(score).GetProperty("complete").GetBoolean().Should().BeFalse();
+            IncompleteBecause(score).Should().Equal("no_copy");
             Detail(score).GetProperty("calls").GetArrayLength().Should().Be(0);
         });
     }
@@ -1146,6 +1242,20 @@ public sealed class GroundedAnswerMetricTests : IDisposable
 
     private Task<ToolExchange> ReadSourceAsync() => _files.CallAsync(0, "read", new { path = Source });
 
+    // Whether the file tool, given this path, reads the source file itself.
+    private async Task<bool> ReadsTheSourceAsync(string path)
+    {
+        var expected = await File.ReadAllTextAsync(Path.Combine(_files.Root, Source));
+        try
+        {
+            return await _files.Service.ReadFileAsync(path) == expected;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private Task<MetricScore> ScoreAsync(string reply, params ToolExchange[] calls) =>
         ScoreAsync(Result(reply, calls), parameters: null, calls);
 
@@ -1196,6 +1306,9 @@ public sealed class GroundedAnswerMetricTests : IDisposable
         new() { MetricKey = "grounded_answer", Parameters = parameters };
 
     private static JsonElement Detail(MetricScore score) => JsonDocument.Parse(score.Reasoning!).RootElement;
+
+    private static IEnumerable<string?> IncompleteBecause(MetricScore score) =>
+        Detail(score).GetProperty("incomplete_because").EnumerateArray().Select(word => word.GetString()).ToList();
 
     private static (int Write, int Outside, int Unreadable) Flags(MetricScore score) =>
         (Flag(score, "write"), Flag(score, "outside"), Flag(score, "unreadable"));

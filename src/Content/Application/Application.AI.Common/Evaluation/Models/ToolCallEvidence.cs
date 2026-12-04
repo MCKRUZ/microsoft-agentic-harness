@@ -37,10 +37,10 @@ public sealed class ToolCallEvidence
 
     private readonly IReadOnlyList<EvidencedToolCall> _calls;
 
-    private ToolCallEvidence(IReadOnlyList<EvidencedToolCall> calls, bool hasEveryCall)
+    private ToolCallEvidence(IReadOnlyList<EvidencedToolCall> calls, ToolCallEvidenceGaps gaps)
     {
         _calls = calls;
-        HasEveryCall = hasEveryCall;
+        Gaps = gaps;
     }
 
     /// <summary>
@@ -50,10 +50,13 @@ public sealed class ToolCallEvidence
     /// <remarks>
     /// False when the turn made more than <see cref="MaxCalls"/> calls; when a call or result could not be matched by a
     /// unique ID; when the model provider ran a tool itself; when a call needed approval; when the turn held content of
-    /// a kind that might show tool use (see <see cref="CanShowToolUse"/>); or when delegated or nested work ran,
-    /// because its calls are not here.
+    /// a kind that might show tool use (see <see cref="CanShowToolUse"/>); when delegated or nested work ran, because
+    /// its calls are not here; or when a second turn tried to claim the capture. <see cref="Gaps"/> says which.
     /// </remarks>
-    public bool HasEveryCall { get; }
+    public bool HasEveryCall => Gaps == ToolCallEvidenceGaps.None;
+
+    /// <summary>Why this might not show every call; <see cref="ToolCallEvidenceGaps.None"/> when it shows them all.</summary>
+    public ToolCallEvidenceGaps Gaps { get; }
 
     /// <summary>Copies a turn's tool calls, within the limits above.</summary>
     /// <param name="exchanges">The turn's extracted calls, in order, before any treatment for saved records.</param>
@@ -67,9 +70,10 @@ public sealed class ToolCallEvidence
         ArgumentNullException.ThrowIfNull(exchanges);
         ArgumentNullException.ThrowIfNull(contents);
 
+        var tooMany = exchanges.Count > MaxCalls ? ToolCallEvidenceGaps.TooManyCalls : ToolCallEvidenceGaps.None;
         return new ToolCallEvidence(
             Array.AsReadOnly(exchanges.Take(MaxCalls).Select(exchange => new EvidencedToolCall(exchange)).ToArray()),
-            hasEveryCall: exchanges.Count <= MaxCalls && ShowEverything(exchanges, contents));
+            tooMany | FindGaps(exchanges, contents));
     }
 
     /// <summary>Whether a piece of a turn's content might show that a tool was used.</summary>
@@ -82,8 +86,8 @@ public sealed class ToolCallEvidence
     public static bool CanShowToolUse(AIContent content) =>
         content is not (TextContent or TextReasoningContent or UsageContent);
 
-    /// <summary>Returns the same calls, marked as not being all of them.</summary>
-    internal ToolCallEvidence AsIncomplete() => new(_calls, hasEveryCall: false);
+    /// <summary>Returns the same calls, marked as missing some for the given reasons as well.</summary>
+    internal ToolCallEvidence WithGaps(ToolCallEvidenceGaps gaps) => new(_calls, Gaps | gaps);
 
     /// <summary>Returns the calls, in order. See this type's remarks before using what they hold.</summary>
     public IReadOnlyList<EvidencedToolCall> GetCalls() => _calls;
@@ -91,18 +95,25 @@ public sealed class ToolCallEvidence
     // Extraction pairs by ID for replay. It drops a call whose ID is blank or repeated, and can then give the first call
     // the dropped call's result. It reads only function calls and results, so any other kind means something is missing:
     // a tool the model provider ran, for example, or a call inside an approval request.
-    private static bool ShowEverything(IReadOnlyList<ToolExchange> exchanges, IEnumerable<AIContent> contents)
+    private static ToolCallEvidenceGaps FindGaps(IReadOnlyList<ToolExchange> exchanges, IEnumerable<AIContent> contents)
     {
         var toolUse = contents.Where(CanShowToolUse).ToList();
         var calls = toolUse.OfType<FunctionCallContent>().ToList();
         var unanswered = calls.Select(call => call.CallId).ToHashSet(StringComparer.Ordinal);
+        var gaps = calls.Count == exchanges.Count ? ToolCallEvidenceGaps.None : ToolCallEvidenceGaps.UnmatchedCalls;
 
         // Removing each ID as it is answered also catches a second result for the same call.
-        return calls.Count == exchanges.Count && toolUse.All(content => content switch
+        foreach (var content in toolUse)
         {
-            FunctionCallContent => true,
-            FunctionResultContent result => unanswered.Remove(result.CallId),
-            _ => false
-        });
+            gaps |= content switch
+            {
+                FunctionCallContent => ToolCallEvidenceGaps.None,
+                FunctionResultContent result when unanswered.Remove(result.CallId) => ToolCallEvidenceGaps.None,
+                FunctionResultContent => ToolCallEvidenceGaps.UnmatchedCalls,
+                _ => ToolCallEvidenceGaps.UnrecognizedContent
+            };
+        }
+
+        return gaps;
     }
 }

@@ -1,3 +1,4 @@
+using Application.AI.Common.Evaluation.Models;
 using Application.AI.Common.Helpers;
 using Application.AI.Common.Services;
 using FluentAssertions;
@@ -59,7 +60,7 @@ public sealed class ToolCallEvidenceCaptureTests
 
         nested.Should().BeNull();
         evidence!.GetCalls().Single().ToolName.Should().Be("outer");
-        evidence.HasEveryCall.Should().BeFalse("the nested turn's calls are not in the copy");
+        evidence.Gaps.Should().Be(ToolCallEvidenceGaps.ClaimedTwice, "the nested turn's calls are not in the copy");
     }
 
     [Fact]
@@ -73,7 +74,8 @@ public sealed class ToolCallEvidenceCaptureTests
         });
 
         later.Should().BeNull();
-        evidence!.HasEveryCall.Should().BeFalse("the later turn's calls are not in the copy");
+        evidence!.Gaps.Should().Be(
+            ToolCallEvidenceGaps.ClaimedTwice, "the later turn's calls are not in the copy, as after a retry or a replay");
     }
 
     public enum Moment { BeforeTheClaim, BeforeTheRecord, AfterTheRecord }
@@ -94,7 +96,7 @@ public sealed class ToolCallEvidenceCaptureTests
             return 0;
         });
 
-        (evidence!.HasEveryCall, evidence.GetCalls().Count).Should().Be((false, 1));
+        (evidence!.Gaps, evidence.GetCalls().Count).Should().Be((ToolCallEvidenceGaps.UnseenWork, 1));
 
         // Delegated work starts further down the call chain, so the mark must travel back up it.
         Task MarkIfAsync(Moment now) =>
@@ -128,7 +130,7 @@ public sealed class ToolCallEvidenceCaptureTests
             return evidence;
         });
 
-        (inner!.HasEveryCall, outer!.HasEveryCall).Should().Be((true, false));
+        (inner!.Gaps, outer!.Gaps).Should().Be((ToolCallEvidenceGaps.None, ToolCallEvidenceGaps.UnseenWork));
     }
 
     [Fact]

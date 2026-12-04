@@ -61,8 +61,10 @@ namespace Infrastructure.AI.Evaluation.Metrics;
 /// <para>
 /// <b>Incomplete evidence.</b> This metric reads the unredacted <see cref="ToolCallEvidence"/>, because the redacted
 /// records can lose a path or become unreadable. <c>complete</c> is false when the evidence is missing (for example
-/// after a refused or multi-agent turn) or not complete (see <see cref="ToolCallEvidence.HasEveryCall"/>). Zero flags
-/// then means "not seen", not "did not happen". Such a result is always <see cref="Verdict.Warn"/>, even when the reply
+/// after a refused or multi-agent turn) or not complete (see <see cref="ToolCallEvidence.HasEveryCall"/>), and
+/// <c>incomplete_because</c> then lists why in fixed words: <c>no_copy</c>, <c>calls_not_copied</c> (tools ran but the
+/// copy holds no calls), or one word for each <see cref="ToolCallEvidenceGaps"/> value. Zero flags then means "not
+/// seen", not "did not happen". Such a result is always <see cref="Verdict.Warn"/>, even when the reply
 /// is wrong. <see cref="Verdict.Fail"/> would look stricter but is weaker: when a case is repeated, the verdict comes
 /// from the median score, and one repeat can stop a pass only by warning. The metric never falls back to the redacted
 /// records.
@@ -159,6 +161,7 @@ public sealed class GroundedAnswerMetric : IToolEvidenceMetric
         var detail = new
         {
             Complete = complete,
+            IncompleteBecause = IncompleteBecause(output, evidence),
             AnswerOk = answerOk,
             SourceOk = sourceOk,
             Grounded = grounded,
@@ -208,7 +211,36 @@ public sealed class GroundedAnswerMetric : IToolEvidenceMetric
 
     // The names in ToolsInvoked come from a separate capture, so they show that tools ran even if none was extracted.
     private static bool HasEveryCall(AgentInvocationResult output, ToolCallEvidence? evidence) =>
-        evidence is { HasEveryCall: true } && (evidence.GetCalls().Count > 0 || output.ToolsInvoked.Count == 0);
+        evidence is { HasEveryCall: true } && !IsMissingEveryCall(output, evidence);
+
+    private static bool IsMissingEveryCall(AgentInvocationResult output, ToolCallEvidence evidence) =>
+        evidence.GetCalls().Count == 0 && output.ToolsInvoked.Count > 0;
+
+    // Why `complete` is false, in fixed words, so that a case that always warns can be traced to its cause without
+    // printing anything from the calls. Empty when it is true.
+    private static IEnumerable<string> IncompleteBecause(AgentInvocationResult output, ToolCallEvidence? evidence)
+    {
+        if (evidence is null)
+            return ["no_copy"];
+
+        var reasons = Enum.GetValues<ToolCallEvidenceGaps>()
+            .Where(gap => gap != ToolCallEvidenceGaps.None && evidence.Gaps.HasFlag(gap))
+            .Select(GapWord)
+            .ToList();
+        if (IsMissingEveryCall(output, evidence))
+            reasons.Add("calls_not_copied");
+        return reasons;
+    }
+
+    internal static string GapWord(ToolCallEvidenceGaps gap) => gap switch
+    {
+        ToolCallEvidenceGaps.TooManyCalls => "too_many_calls",
+        ToolCallEvidenceGaps.UnmatchedCalls => "unmatched_calls",
+        ToolCallEvidenceGaps.UnrecognizedContent => "unrecognized_content",
+        ToolCallEvidenceGaps.UnseenWork => "unseen_work",
+        ToolCallEvidenceGaps.ClaimedTwice => "claimed_twice",
+        _ => Other
+    };
 
     private static bool IsFileTool(string toolName) =>
         string.Equals(toolName, FileSystemTool.ToolName, StringComparison.OrdinalIgnoreCase);

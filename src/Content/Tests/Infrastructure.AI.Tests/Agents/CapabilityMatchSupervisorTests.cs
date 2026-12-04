@@ -724,7 +724,7 @@ public sealed class CapabilityMatchSupervisorTests : IDisposable
         });
 
         result.IsSuccess.Should().BeTrue();
-        evidence!.HasEveryCall.Should().BeFalse();
+        evidence!.Gaps.Should().Be(Application.AI.Common.Evaluation.Models.ToolCallEvidenceGaps.UnseenWork);
     }
 
     [Fact]

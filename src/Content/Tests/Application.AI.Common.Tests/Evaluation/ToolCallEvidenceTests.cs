@@ -62,44 +62,56 @@ public sealed class ToolCallEvidenceTests
             .GetCalls().Single().ResultWasCut.Should().BeFalse();
 
     [Theory]
-    [InlineData(0, true)]
-    [InlineData(ToolCallEvidence.MaxCalls, true)]
-    [InlineData(ToolCallEvidence.MaxCalls + 1, false)]
-    public void From_ReportsWhetherEveryCallWasKept(int count, bool expected)
+    [InlineData(0, ToolCallEvidenceGaps.None)]
+    [InlineData(ToolCallEvidence.MaxCalls, ToolCallEvidenceGaps.None)]
+    [InlineData(ToolCallEvidence.MaxCalls + 1, ToolCallEvidenceGaps.TooManyCalls)]
+    public void From_ReportsWhetherEveryCallWasKept(int count, ToolCallEvidenceGaps expected)
     {
         var evidence = From([.. Enumerable.Range(0, count).Select(i => Exchange("{}", "r", $"call-{i}"))]);
 
-        (evidence.HasEveryCall, evidence.GetCalls().Count)
-            .Should().Be((expected, Math.Min(count, ToolCallEvidence.MaxCalls)));
+        (evidence.Gaps, evidence.HasEveryCall, evidence.GetCalls().Count)
+            .Should().Be((expected, expected == ToolCallEvidenceGaps.None, Math.Min(count, ToolCallEvidence.MaxCalls)));
     }
 
-    /// <summary>Turns whose saved records cannot show everything that happened. Each starts with one good call.</summary>
-    private static readonly Dictionary<string, AIContent[]> s_unclear = new()
+    /// <summary>
+    /// Turns whose saved records cannot show everything that happened, with the reason the copy gives. Each starts
+    /// with one good call.
+    /// </summary>
+    private static readonly Dictionary<string, (AIContent[] Turn, ToolCallEvidenceGaps Gap)> s_unclear = new()
     {
-        ["two calls share an ID"] = [Call("a", "write"), Result("a")],
-        ["two calls share an ID and the second has no result"] = [Call("a", "write")],
-        ["two results share an ID"] = [Result("a")],
-        ["a call has no ID"] = [Call("")],
-        ["a call has no name"] = [Call("b", name: "")],
-        ["a result has no call"] = [Result("b")],
-        ["a result has no ID"] = [Result("")],
-        ["the model provider ran a tool itself"] = [new McpServerToolCallContent("b", "write", "server")],
-        ["the model provider returned its own tool's result"] = [new McpServerToolResultContent("b")],
-        ["another kind of result uses a call's ID"] = [Call("b"), new McpServerToolResultContent("b")],
-        ["a call is waiting for approval"] = [new ToolApprovalRequestContent("r", Call("b", "write"))],
-        ["a call was approved or refused"] = [new ToolApprovalResponseContent("r", true, Call("b", "write"))],
-        ["content of a kind nobody has checked"] = [new AIContent()]
+        ["two calls share an ID"] = ([Call("a", "write"), Result("a")], ToolCallEvidenceGaps.UnmatchedCalls),
+        ["two calls share an ID and the second has no result"] = ([Call("a", "write")], ToolCallEvidenceGaps.UnmatchedCalls),
+        ["two results share an ID"] = ([Result("a")], ToolCallEvidenceGaps.UnmatchedCalls),
+        ["a call has no ID"] = ([Call("")], ToolCallEvidenceGaps.UnmatchedCalls),
+        ["a call has no name"] = ([Call("b", name: "")], ToolCallEvidenceGaps.UnmatchedCalls),
+        ["a result has no call"] = ([Result("b")], ToolCallEvidenceGaps.UnmatchedCalls),
+        ["a result has no ID"] = ([Result("")], ToolCallEvidenceGaps.UnmatchedCalls),
+        ["the model provider ran a tool itself"] =
+            ([new McpServerToolCallContent("b", "write", "server")], ToolCallEvidenceGaps.UnrecognizedContent),
+        ["the model provider returned its own tool's result"] =
+            ([new McpServerToolResultContent("b")], ToolCallEvidenceGaps.UnrecognizedContent),
+        ["another kind of result uses a call's ID"] =
+            ([Call("b"), new McpServerToolResultContent("b")], ToolCallEvidenceGaps.UnrecognizedContent),
+        ["a call is waiting for approval"] =
+            ([new ToolApprovalRequestContent("r", Call("b", "write"))], ToolCallEvidenceGaps.UnrecognizedContent),
+        ["a call was approved or refused"] =
+            ([new ToolApprovalResponseContent("r", true, Call("b", "write"))], ToolCallEvidenceGaps.UnrecognizedContent),
+        ["content of a kind nobody has checked"] = ([new AIContent()], ToolCallEvidenceGaps.UnrecognizedContent)
     };
 
     public static TheoryData<string> UnclearTurns => [.. s_unclear.Keys];
 
     [Theory]
     [MemberData(nameof(UnclearTurns))]
-    public void From_ExtractedCallsCannotShowTheWholeTurn_IsIncomplete(string turn)
+    public void From_ExtractedCallsCannotShowTheWholeTurn_IsIncompleteAndSaysWhy(string turn)
     {
         // The saved records are paired by ID and keep only the first call with each one. That suits replay. Scored, it
         // can hide a forbidden call, or give a failed read the result of a later call.
-        FromTurn([Call("a"), Result("a"), .. s_unclear[turn]]).HasEveryCall.Should().BeFalse();
+        var (content, gap) = s_unclear[turn];
+
+        var evidence = FromTurn([Call("a"), Result("a"), .. content]);
+
+        (evidence.HasEveryCall, evidence.Gaps).Should().Be((false, gap));
     }
 
     [Fact]

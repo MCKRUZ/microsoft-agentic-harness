@@ -37,7 +37,7 @@ public sealed class ToolCallEvidenceCapture
     private readonly Lock _gate = new();
     private bool _claimed;
     private bool _closed;
-    private bool _hasUnseenWork;
+    private ToolCallEvidenceGaps _gaps;
     private ToolCallEvidence? _evidence;
 
     private ToolCallEvidenceCapture()
@@ -113,7 +113,7 @@ public sealed class ToolCallEvidenceCapture
     private void MarkIncomplete()
     {
         lock (_gate)
-            _hasUnseenWork = true;
+            _gaps |= ToolCallEvidenceGaps.UnseenWork;
     }
 
     private bool TryClaim()
@@ -122,7 +122,7 @@ public sealed class ToolCallEvidenceCapture
         {
             if (_claimed || _closed)
             {
-                _hasUnseenWork = true;
+                _gaps |= _claimed ? ToolCallEvidenceGaps.ClaimedTwice : ToolCallEvidenceGaps.UnseenWork;
                 return false;
             }
 
@@ -135,7 +135,7 @@ public sealed class ToolCallEvidenceCapture
     {
         lock (_gate)
         {
-            var evidence = _hasUnseenWork ? _evidence?.AsIncomplete() : _evidence;
+            var evidence = _gaps == ToolCallEvidenceGaps.None ? _evidence : _evidence?.WithGaps(_gaps);
             _evidence = null;
             _closed = true;
             return evidence;

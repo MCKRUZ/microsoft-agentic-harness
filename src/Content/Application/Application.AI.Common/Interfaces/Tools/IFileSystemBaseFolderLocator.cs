@@ -23,8 +23,12 @@ public interface IFileSystemBaseFolderLocator
     /// </summary>
     /// <param name="relativePath">A path as a caller gave it, not rooted.</param>
     /// <returns>
-    /// The base folder, or null when the path is rooted, blank, refused by the service's path rule, or no base folder
-    /// is usable.
+    /// The base folder, or null when the path is rooted, blank or refused by the service's text check, or when no base
+    /// folder is configured. A path the service would refuse for another reason after choosing a base folder still gets
+    /// that folder, so a reader can see where the call would have gone.
     /// </returns>
+    /// <remarks>
+    /// It may inspect the file system, so it can throw when that fails. A caller that must not fail has to catch it.
+    /// </remarks>
     string? FindBaseFolder(string relativePath);
 }

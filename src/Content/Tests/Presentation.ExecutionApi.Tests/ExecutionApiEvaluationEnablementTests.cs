@@ -1,5 +1,8 @@
+using System.Text.Json;
 using Application.AI.Common.Evaluation;
 using Application.AI.Common.Evaluation.Interfaces;
+using Application.AI.Common.Evaluation.Models;
+using Domain.AI.Evaluation;
 using FluentAssertions;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -76,6 +79,36 @@ public sealed class ExecutionApiEvaluationEnablementTests
         factory.Services.GetRequiredService<IEvalRunner>()
             .Should().NotBeOfType<NotConfiguredEvalRunner>(
                 "enabling evaluation must replace the fail-fast default, or the feature is inert");
+    }
+
+    [Fact]
+    public async Task EvaluationEnabled_GroundedAnswer_FindsHowTheFileToolResolvesPaths()
+    {
+        // The metric takes the last registered file service. If this host's graph ended with one that cannot say which
+        // base folder it uses, every grounded_answer case would warn as misconfigured.
+        using var factory = BootWith(new Dictionary<string, string?>
+        {
+            ["AppConfig__AI__Evaluation__Enabled"] = "true",
+            ["AppConfig__AI__Evaluation__DatasetRoots__0"] = Path.GetTempPath(),
+        });
+        var metric = factory.Services.GetServices<IEvalMetric>().OfType<IToolEvidenceMetric>()
+            .Single(m => m.Key == "grounded_answer");
+
+        var score = await metric.ScoreAsync(
+            new EvalCase { Id = "c", Input = "in", ExpectedOutput = "417", MetricSpecs = [] },
+            new AgentInvocationResult { Success = true, Output = "ANSWER: 417" },
+            evidence: null,
+            new MetricSpec
+            {
+                MetricKey = "grounded_answer",
+                Parameters = new Dictionary<string, string>
+                {
+                    ["allowed_root"] = Path.GetTempPath(), ["expected_source"] = "a.cs"
+                }
+            },
+            CancellationToken.None);
+
+        JsonDocument.Parse(score.Reasoning!).RootElement.TryGetProperty("error", out _).Should().BeFalse(score.Reasoning);
     }
 
     [Fact]

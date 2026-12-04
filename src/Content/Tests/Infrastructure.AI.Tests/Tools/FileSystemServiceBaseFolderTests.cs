@@ -78,6 +78,37 @@ public sealed class FileSystemServiceBaseFolderTests : IDisposable
     public void FindBaseFolder_PathTheServiceRefusesOrBlank_IsNull(string path) =>
         _sut.FindBaseFolder(path).Should().BeNull();
 
+    // The service refuses this path only after choosing a base folder for it. Answering null would make a reader place
+    // the path under its own folder of choice, which is not where the service looked.
+    [Fact]
+    public async Task FindBaseFolder_PathTheServiceRefusesAfterItsTextCheck_IsTheFolderItChose()
+    {
+        var protectedFolder = Directory.CreateDirectory(Path.Combine(_first, "state")).FullName;
+        File.WriteAllText(Path.Combine(protectedFolder, "db.txt"), "protected");
+        var sut = new FileSystemService(NullLogger<FileSystemService>.Instance, [_first, _second], [protectedFolder]);
+
+        var chosen = sut.FindBaseFolder("state/db.txt");
+        var read = () => sut.ReadFileAsync("state/db.txt");
+
+        await read.Should().ThrowAsync<UnauthorizedAccessException>();
+        chosen.Should().Be(_first);
+    }
+
+    // One folder reached under two spellings is one base folder. The first spelling configured is the one reported,
+    // as the first one was kept before the configured spelling was stored.
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FindBaseFolder_OneFolderConfiguredUnderTwoSpellings_IsTheFirstSpelling(bool linkFirst)
+    {
+        var link = Path.Combine(_parent, "link-to-first");
+        SandboxLinkFactory.CreateDirectoryLink(link, _first);
+        string[] configured = linkFirst ? [link, _first] : [_first, link];
+        var sut = new FileSystemService(NullLogger<FileSystemService>.Instance, configured);
+
+        sut.FindBaseFolder("new.txt").Should().Be(configured[0]);
+    }
+
     [Fact]
     public void FindBaseFolder_RootedPath_IsNull() =>
         _sut.FindBaseFolder(Path.Combine(_first, "a.txt")).Should().BeNull();
