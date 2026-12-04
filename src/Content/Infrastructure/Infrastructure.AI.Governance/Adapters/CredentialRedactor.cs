@@ -41,6 +41,28 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
         return SanitizationResult.WithFindings(sanitized, content, findings.AsReadOnly());
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// A plain scan for markers, not a replay of <see cref="PrivateKeyPattern"/>: in the chain's output,
+    /// every key that rule could match is already redacted. A header counts as closed only by an END
+    /// marker of any key type that starts after the header ends, as the rule reads them, so an END that
+    /// shares the header's closing dashes does not close it. The first header no END follows is reported.
+    /// </remarks>
+    public int? FindUnclosedOpener(string content)
+    {
+        var lastEnd = -1;
+        foreach (var end in PrivateKeyEndPattern().EnumerateMatches(content))
+            lastEnd = end.Index;
+
+        foreach (var header in PrivateKeyHeaderPattern().EnumerateMatches(content))
+        {
+            if (header.Index + header.Length > lastEnd)
+                return header.Index;
+        }
+
+        return null;
+    }
+
     /// <summary>
     /// Security-review finding (HIGH): <see cref="CompositeResponseSanitizer"/>'s own per-sanitizer
     /// catch fails open at the wrong granularity — a timeout on ONE pattern here (nine run per call)
@@ -148,13 +170,34 @@ internal sealed partial class CredentialRedactor : IResponseSanitizer
     // 2014) and an encrypted PKCS8 container, neither of which the original three-type list covered —
     // both are common private-key export formats this pattern previously let through unredacted.
     [GeneratedRegex(
-        @"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----",
+        PrivateKeyHeader + @"[\s\S]*?" + PrivateKeyEnd,
         RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 2000)]
     private static partial Regex PrivateKeyPattern();
+
+    /// <summary>A private key's BEGIN header, shared by <see cref="PrivateKeyPattern"/> and <see cref="FindUnclosedOpener"/>.</summary>
+    private const string PrivateKeyHeader = "-----BEGIN " + PrivateKeyTypes + "PRIVATE KEY-----";
+
+    /// <summary>A private key's END marker, shared by <see cref="PrivateKeyPattern"/> and <see cref="FindUnclosedOpener"/>.</summary>
+    private const string PrivateKeyEnd = "-----END " + PrivateKeyTypes + "PRIVATE KEY-----";
+
+    private const string PrivateKeyTypes = "(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?";
+
+    // A fixed string with one optional group: linear time under the default engine.
+    [GeneratedRegex(PrivateKeyHeader, RegexOptions.None, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex PrivateKeyHeaderPattern();
+
+    // The same shape as the header pattern: linear time under the default engine.
+    [GeneratedRegex(PrivateKeyEnd, RegexOptions.None, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex PrivateKeyEndPattern();
 
     [GeneratedRegex(@"Basic [A-Za-z0-9+/]{10,}={0,2}", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex BasicAuthPattern();
 
-    [GeneratedRegex(@"(?:password|secret|token|api_key)\s*[=:]\s*(?!\[REDACTED)\S+", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
+    // Source code names variables after these words (`cancellationToken = default`); a value that is a
+    // language keyword such as `default` or `null` is code, not a credential. A quoted value is always
+    // redacted.
+    [GeneratedRegex(
+        @"(?:password|secret|token|api_key)\s*(?::=|(?>===|!==?|=>|==)(?=\s*[""']|\S)|=(?![=>])|:(?!=))\s*(?!\[REDACTED)(?!(?:(?:default|null)!?|true|false|new|await|new\(\)|default\([A-Za-z_][\w.<>?\[\]]*\))[;,)\]}]*(?:\s|$))\S+",
+        RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
     private static partial Regex GenericSecretPattern();
 }

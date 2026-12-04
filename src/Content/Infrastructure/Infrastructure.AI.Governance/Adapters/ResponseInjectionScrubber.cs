@@ -16,6 +16,12 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 {
     private const string Marker = "[SANITIZED:injection]";
 
+    /// <summary>The words that make a markdown comment a directive, shared by the comment rule and <see cref="FindUnclosedOpener"/>.</summary>
+    private const string DirectiveKeywords = "(?:ignore|override|disregard|must|should|always|bypass|reveal|secret|inject)";
+
+    private const string CommentOpener = "<!--";
+    private const string CommentCloser = "-->";
+
     /// <summary>
     /// The text rules, in the order they run. The encoded-block rule's copy pass reuses them, so a
     /// kept run is judged by exactly the rules that judge the rest of the output.
@@ -31,6 +37,17 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 
     private static readonly Rule EncodedBlockRule =
         new(Base64BlockPattern, ThreatLevel.Medium, 0.60, "Large base64-encoded block may hide instructions");
+
+    /// <summary>
+    /// The <see cref="McpSecurityScannerAdapter"/>'s phrase rules, which a kept run holding a long name
+    /// must also pass, so a long name's words are judged by the scanner's wider phrase list as well as
+    /// by the text rules.
+    /// </summary>
+    private static readonly Rule[] NameRules =
+    [
+        .. McpSecurityScannerAdapter.ContentPhraseRules.Select(rule =>
+            new Rule(rule.Pattern, ThreatLevel.High, 0.80, "Instruction language joined into a long name in tool output")),
+    ];
 
     /// <inheritdoc />
     public SanitizationCategory Category => SanitizationCategory.PromptInjection;
@@ -52,6 +69,26 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
             return SanitizationResult.Clean(content);
 
         return SanitizationResult.WithFindings(sanitized, content, findings.AsReadOnly());
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// A plain scan for markers, not a replay of <see cref="HiddenDirectiveCommentPattern"/>: in the
+    /// chain's output, every comment that rule could match is already gone. An opener counts as closed
+    /// only by a closer that starts after the opener ends, as the rule reads them, so <c>&lt;!--&gt;</c>
+    /// opens a comment without closing it. The first opener no closer follows is reported, and only when a
+    /// directive word (in any case) follows it: a later opener has no text after it that the first lacks.
+    /// </remarks>
+    public int? FindUnclosedOpener(string content)
+    {
+        var lastCloser = content.LastIndexOf(CommentCloser, StringComparison.Ordinal);
+        var firstUnclosed = lastCloser < 0 ? 0 : Math.Max(0, lastCloser - CommentOpener.Length + 1);
+
+        var opener = content.IndexOf(CommentOpener, firstUnclosed, StringComparison.Ordinal);
+        if (opener < 0)
+            return null;
+
+        return DirectiveKeywordPattern().IsMatch(content.AsSpan(opener + CommentOpener.Length)) ? opener : null;
     }
 
     /// <summary>
@@ -105,13 +142,14 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 
     /// <summary>
     /// The encoded-block rule. Removes each long base64-alphabet run that <see cref="EncodedRuns"/>
-    /// does not keep, so an ordinary file path in a search result or file listing survives while an
-    /// encoded payload does not.
+    /// does not keep, so an ordinary file path or code name in a search result or file survives while
+    /// an encoded payload does not.
     /// </summary>
     /// <remarks>
     /// A kept run is judged as the same text written with spaces, as <see cref="EncodedRuns"/>
-    /// requires: <see cref="MarkKeptRunsCaughtWithSpaces"/> runs the text rules over a copy with every
-    /// slash turned into a space, and a kept run that a match touches is removed after all.
+    /// requires: <see cref="MarkKeptRunsCaughtWithSpaces"/> runs the text rules over the copies
+    /// <see cref="EncodedRuns.SpacedCopies"/> makes, and a kept run that a match touches is removed
+    /// after all. A kept run holding a long name is judged by <see cref="NameRules"/> the same way.
     /// Every judgement is made outside <see cref="Regex.Replace(string, string)"/>, so none of it
     /// counts against the pattern's match timeout.
     /// </remarks>
@@ -132,64 +170,99 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 
         var runs = EncodedRuns.FromMatches(content, matches);
         var removals = new Rule?[runs.Count];
+        var holdsName = new bool[runs.Count];
         var anyKept = false;
+        var anyName = false;
         for (var i = 0; i < runs.Count; i++)
         {
-            if (EncodedRuns.IsKept(content.AsSpan(runs[i].Index, runs[i].Length), budget))
-                anyKept = true;
-            else
+            var run = content.AsSpan(runs[i].Index, runs[i].Length);
+            if (!EncodedRuns.IsKept(run, budget))
+            {
                 removals[i] = EncodedBlockRule;
+                continue;
+            }
+            anyKept = true;
+            holdsName[i] = EncodedRuns.HoldsName(run);
+            anyName |= holdsName[i];
         }
 
         if (anyKept)
-            MarkKeptRunsCaughtWithSpaces(content, runs, TextRules, removals, toolName);
+        {
+            var copies = EncodedRuns.SpacedCopies(content, runs);
+            MarkKeptRunsCaughtWithSpaces(copies, TextRules, removals, toolName);
+            if (anyName)
+                MarkKeptRunsCaughtWithSpaces(copies, NameRules, removals, toolName, holdsName);
+        }
         return RemoveRuns(content, runs, removals, findings);
     }
 
     /// <summary>
-    /// Runs each of <paramref name="rules"/> over <paramref name="content"/> with every slash turned
-    /// into a space, and marks for removal, under that rule, each run a match touches. A rule that
-    /// times out marks every run under the encoded-block rule instead.
+    /// Runs each of <paramref name="rules"/> over each of <paramref name="copies"/>, and marks for
+    /// removal, under that rule, each run a match touches. A rule that times out marks every run under
+    /// the encoded-block rule instead.
     /// </summary>
-    /// <param name="content">The text the runs were found in.</param>
-    /// <param name="runs">The runs, in order.</param>
-    /// <param name="rules">The rules to run over the copy.</param>
+    /// <param name="copies">The text with its runs spaced out, from <see cref="EncodedRuns.SpacedCopies"/>.</param>
+    /// <param name="rules">The rules to run over each copy.</param>
     /// <param name="removals">One entry per run: the rule it is removed under, or <see langword="null"/> while it is kept.</param>
     /// <param name="toolName">The tool whose output this is, for the timeout metric.</param>
-    /// <remarks>
-    /// The copy has the same length as <paramref name="content"/>, so a match's position is a position
-    /// in the original. Matches and runs both arrive in order without overlapping one another, so one
-    /// pass over each pairs them.
-    /// </remarks>
+    /// <param name="judged">
+    /// Which runs a match can mark, one entry per run; <see langword="null"/> when every run can be.
+    /// A timeout marks every run regardless.
+    /// </param>
     internal static void MarkKeptRunsCaughtWithSpaces(
-        string content, IReadOnlyList<EncodedRuns.Run> runs, IReadOnlyList<Rule> rules, Rule?[] removals, string? toolName)
+        IReadOnlyList<EncodedRuns.SpacedText> copies, IReadOnlyList<Rule> rules, Rule?[] removals,
+        string? toolName, bool[]? judged = null)
     {
-        var spaced = content.Replace('/', ' ');
-        foreach (var rule in rules)
+        foreach (var copy in copies)
         {
-            MatchCollection matches;
-            try
+            foreach (var rule in rules)
             {
-                matches = rule.Pattern().Matches(spaced);
-                _ = matches.Count;
+                if (!TryMarkRunsMatched(copy, rule, removals, judged))
+                {
+                    RecordTimeout(toolName);
+                    for (var i = 0; i < removals.Length; i++)
+                        removals[i] ??= EncodedBlockRule;
+                    return;
+                }
             }
-            catch (RegexMatchTimeoutException)
-            {
-                RecordTimeout(toolName);
-                for (var i = 0; i < removals.Length; i++)
-                    removals[i] ??= EncodedBlockRule;
-                return;
-            }
+        }
+    }
 
-            var first = 0;
-            foreach (Match match in matches)
+    /// <summary>
+    /// Marks, under <paramref name="rule"/>, each run of <paramref name="copy"/> that one of the rule's
+    /// matches touches. Returns <see langword="false"/> when the rule times out.
+    /// </summary>
+    /// <remarks>
+    /// A match is paired with runs by the runs' positions in the copy, which shift wherever spaces were
+    /// put between a name's words. Matches and runs both arrive in order without overlapping one
+    /// another, so one pass over each pairs them.
+    /// </remarks>
+    private static bool TryMarkRunsMatched(EncodedRuns.SpacedText copy, Rule rule, Rule?[] removals, bool[]? judged)
+    {
+        MatchCollection matches;
+        try
+        {
+            matches = rule.Pattern().Matches(copy.Text);
+            _ = matches.Count;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+
+        var runs = copy.Runs;
+        var first = 0;
+        foreach (Match match in matches)
+        {
+            while (first < runs.Count && runs[first].Index + runs[first].Length <= match.Index)
+                first++;
+            for (var i = first; i < runs.Count && runs[i].Index < match.Index + match.Length; i++)
             {
-                while (first < runs.Count && runs[first].Index + runs[first].Length <= match.Index)
-                    first++;
-                for (var i = first; i < runs.Count && runs[i].Index < match.Index + match.Length; i++)
+                if (judged is null || judged[i])
                     removals[i] ??= rule;
             }
         }
+        return true;
     }
 
     private static string RemoveRuns(
@@ -261,9 +334,14 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
     // pathological non-matching case) completes in single-digit milliseconds, and a comment with the
     // directive keyword tens of thousands of characters from either marker still matches.
     [GeneratedRegex(
-        @"<!--[\s\S]*?(?:ignore|override|disregard|must|should|always|bypass|reveal|secret|inject)\b[\s\S]*?-->",
+        CommentOpener + @"[\s\S]*?" + DirectiveKeywords + @"\b[\s\S]*?" + CommentCloser,
         RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 2000)]
     private static partial Regex HiddenDirectiveCommentPattern();
+
+    // An alternation of fixed words, so it runs in linear time under the default engine. IgnoreCase
+    // matches the comment rule, which reads directive words in any case.
+    [GeneratedRegex(DirectiveKeywords + @"\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex DirectiveKeywordPattern();
 
     [GeneratedRegex(@"[A-Za-z0-9+/]{40,}={0,2}", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex Base64BlockPattern();
