@@ -390,6 +390,12 @@ public static class OpenTelemetryServiceCollectionExtensions
             // present for the redactor to scrub and for exporters to ship.
             configureOptions: options => options.IncludeFormattedMessage = true);
 
+        // The exit guard logs its warning after it has shut this pipeline down, so the pipeline could
+        // never send it; letting it through only adds a first-use cost to the exit (0.2 to 0.45 s
+        // measured). The warning still reaches the console and the other local sinks.
+        services.AddLogging(logging => logging.AddFilter<OpenTelemetryLoggerProvider>(
+            typeof(Telemetry.DesktopTelemetryShutdown).FullName, LogLevel.None));
+
         // Cap OTel export at MinExportLevel independent of the console/file/JSONL sinks,
         // which keep their own levels. Targets the bridge provider by its concrete type.
         if (Enum.TryParse<LogLevel>(logsConfig.MinExportLevel, ignoreCase: true, out var minLevel))

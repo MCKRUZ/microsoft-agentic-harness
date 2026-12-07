@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -10,6 +11,8 @@ using Infrastructure.AI.Telemetry.Redaction;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using OpenTelemetry;
+using OpenTelemetry.Logs;
 using Presentation.Common.Extensions;
 using Presentation.Common.Telemetry;
 using Xunit;
@@ -127,6 +130,33 @@ public sealed class DesktopTelemetryShutdownTests : IDisposable
     }
 
     [Fact]
+    public async Task Dispose_FlushIncomplete_WarningReachesLocalLogsButNotTheTelemetryLogsPipeline()
+    {
+        var telemetryLogs = new CategoryCapturingProcessor();
+        var localLogs = new CategoryCapturingLoggerProvider();
+        using var silentCollector = new CancellationTokenSource();
+        var heldConnections = HoldConnectionsSilentlyAsync(silentCollector.Token);
+        var provider = BuildStandaloneHost(logExport: true, configure: services =>
+        {
+            services.AddOpenTelemetry().WithLogging(builder => builder.AddProcessor(telemetryLogs));
+            services.AddLogging(logging => logging.AddProvider(localLogs));
+        });
+        var telemetry = await StartTelemetryAsync(provider);
+        using (AppInstrument.Source.StartActivity("unsent-probe")) { }
+
+        await telemetry.StopAsync(CancellationToken.None);
+        await provider.DisposeAsync();
+        silentCollector.Cancel();
+        await heldConnections;
+
+        var guardCategory = typeof(DesktopTelemetryShutdown).FullName;
+        localLogs.Categories.Should().Contain(guardCategory,
+            "the exit warning must still reach the console and the other local log outputs");
+        telemetryLogs.Categories.Should().NotContain(guardCategory,
+            "the telemetry logs pipeline is already shut down when the warning is written, so it can never send it; letting it through only adds a first-use cost to the exit (0.2 to 0.45 s measured)");
+    }
+
+    [Fact]
     public async Task Dispose_CollectorAnswers_StillExportsPendingTelemetry()
     {
         var provider = BuildStandaloneHost();
@@ -180,7 +210,8 @@ public sealed class DesktopTelemetryShutdownTests : IDisposable
         return (clock.Elapsed, await heldConnections);
     }
 
-    private ServiceProvider BuildStandaloneHost(bool logExport = false, string? endpoint = null)
+    private ServiceProvider BuildStandaloneHost(
+        bool logExport = false, string? endpoint = null, Action<IServiceCollection>? configure = null)
     {
         var appConfig = new AppConfig();
         var otlp = appConfig.Observability.Exporters.Otlp;
@@ -194,6 +225,7 @@ public sealed class DesktopTelemetryShutdownTests : IDisposable
             services.AddSingleton<IContentRedactionFilter, DefaultContentRedactionFilter>();
         services.AddLogging();
         services.AddOpenTelemetry(appConfig);
+        configure?.Invoke(services);
         return services.BuildServiceProvider();
     }
 
@@ -240,6 +272,40 @@ public sealed class DesktopTelemetryShutdownTests : IDisposable
         catch (OperationCanceledException)
         {
             return string.Empty;
+        }
+    }
+
+    /// <summary>Records the category of every log record that reaches the telemetry logs pipeline.</summary>
+    private sealed class CategoryCapturingProcessor : BaseProcessor<LogRecord>
+    {
+        private readonly ConcurrentQueue<string?> _categories = new();
+
+        public IReadOnlyCollection<string?> Categories => _categories.ToArray();
+
+        public override void OnEnd(LogRecord data) => _categories.Enqueue(data.CategoryName);
+    }
+
+    /// <summary>A local log output, like the console, that records the category of every log entry.</summary>
+    private sealed class CategoryCapturingLoggerProvider : ILoggerProvider
+    {
+        private readonly ConcurrentQueue<string> _categories = new();
+
+        public IReadOnlyCollection<string> Categories => _categories.ToArray();
+
+        public ILogger CreateLogger(string categoryName) => new CategoryLogger(categoryName, _categories);
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class CategoryLogger(string category, ConcurrentQueue<string> sink) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+                Func<TState, Exception?, string> formatter) => sink.Enqueue(category);
         }
     }
 }
