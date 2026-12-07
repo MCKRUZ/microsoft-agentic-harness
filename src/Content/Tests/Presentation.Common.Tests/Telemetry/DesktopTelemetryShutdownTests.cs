@@ -56,6 +56,14 @@ public sealed class DesktopTelemetryShutdownTests : IDisposable
 
     private static readonly TimeSpan ExporterTimeout = TimeSpan.FromSeconds(10);
 
+    // A slow but working collector: inside the exit budget, but slower than the ~0.45 s that was left for
+    // metrics and logs when the providers shut down in turn behind a stalled trace export (measured).
+    private static readonly TimeSpan SlowCollectorAnswer = TimeSpan.FromMilliseconds(700);
+
+    // One instrument for the class: the harness meter is process-wide, so a per-test instrument would pile up.
+    private static readonly System.Diagnostics.Metrics.Counter<long> ShutdownProbeCounter =
+        AppInstrument.Meter.CreateCounter<long>("shutdown_cap_probe");
+
     private readonly OpenTelemetry.Context.Propagation.TextMapPropagator _originalPropagator =
         OpenTelemetry.Context.Propagation.Propagators.DefaultTextMapPropagator;
 
@@ -93,6 +101,24 @@ public sealed class DesktopTelemetryShutdownTests : IDisposable
             "the exporters must have tried to send; otherwise a fast exit proves nothing about the cap");
         elapsed.Should().BeLessThan(LoggerShutdownWait,
             "the optional logs exporter is part of the exit flush and must be capped with traces and metrics");
+    }
+
+    [Fact]
+    public async Task Dispose_TraceExportStallsAndCollectorIsSlow_MetricsAndLogsAreAnsweredBeforeExit()
+    {
+        await using var collector = await SignalAwareOtlpCollector.StartAsync(SlowCollectorAnswer);
+        var provider = BuildStandaloneHost(logExport: true, endpoint: collector.Endpoint);
+        var telemetry = await StartTelemetryAsync(provider);
+        using (AppInstrument.Source.StartActivity("stalled-trace-probe")) { }
+        ShutdownProbeCounter.Add(1);
+        provider.GetRequiredService<ILoggerFactory>().CreateLogger("shutdown-cap").LogWarning("shutdown cap probe");
+
+        await telemetry.StopAsync(CancellationToken.None);
+        await provider.DisposeAsync();
+
+        // Read at once: a real host ends its process here, so an export still waiting for its answer is lost.
+        collector.SignalsAnswered.Should().Contain([SignalAwareOtlpCollector.Metrics, SignalAwareOtlpCollector.Logs],
+            "a stalled trace export must not use up the exit time that metrics and logs need to be answered");
     }
 
     [Fact]
@@ -149,12 +175,12 @@ public sealed class DesktopTelemetryShutdownTests : IDisposable
         return (clock.Elapsed, await heldConnections);
     }
 
-    private ServiceProvider BuildStandaloneHost(bool logExport = false)
+    private ServiceProvider BuildStandaloneHost(bool logExport = false, string? endpoint = null)
     {
         var appConfig = new AppConfig();
         var otlp = appConfig.Observability.Exporters.Otlp;
         otlp.Enabled = true;
-        otlp.Endpoint = $"http://127.0.0.1:{((IPEndPoint)_collector.LocalEndpoint).Port}";
+        otlp.Endpoint = endpoint ?? $"http://127.0.0.1:{((IPEndPoint)_collector.LocalEndpoint).Port}";
         otlp.Timeout = ExporterTimeout;
         appConfig.Observability.Logs.OtelExportEnabled = logExport;
 
