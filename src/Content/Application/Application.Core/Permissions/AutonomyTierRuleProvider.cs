@@ -17,11 +17,12 @@ namespace Application.Core.Permissions;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Tool overrides are emitted at Priority 10 as audit metadata only. In the current 3-phase
-/// resolver design, phase ordering determines precedence (safety gates > session > baseline),
-/// so per-tool specificity within the autonomy tier phase does not affect resolution outcome.
-/// These overrides become enforceable when the resolver gains specificity-based cross-phase
-/// precedence in a future iteration.
+/// Tool overrides are emitted at Priority 10 as ordinary rules, and the resolver's phase order (Deny,
+/// then Ask, then Allow) decides what they can do. A <c>Deny</c> override is enforced; an <c>Ask</c>
+/// override is enforced under a tier whose default is <c>Allow</c>; an <c>Allow</c> override never
+/// changes an outcome, because the catch-all <c>Ask</c> or <c>Deny</c> default is found in an earlier
+/// phase. Granting is done by <c>AppConfig:AI:Permissions:Rules</c>, which <c>ConfigBasedRuleProvider</c>
+/// emits as authoritative baselines weighed by specificity.
 /// </para>
 /// </remarks>
 public sealed class AutonomyTierRuleProvider : IPermissionRuleProvider

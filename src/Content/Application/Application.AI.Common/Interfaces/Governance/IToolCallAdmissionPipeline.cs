@@ -1,6 +1,7 @@
 using Application.AI.Common.Interfaces.Escalation;
 using Domain.AI.Escalation;
 using Domain.AI.Governance;
+using Domain.AI.Permissions;
 
 namespace Application.AI.Common.Interfaces.Governance;
 
@@ -375,12 +376,20 @@ public readonly record struct TextOutputPolicyResult(
 /// never extracts one, which the enforcer treats as "unknown" — refusing outright when the tool's
 /// profile has any path/host scoping configured, never as "nothing to check".
 /// </param>
+/// <param name="Operation">
+/// The operation this call asks for and the parameters it passes to it, read by the caller from the
+/// exact values it dispatches to the tool. The permission resolver matches operation-scoped rules
+/// against it and runs path safety gates over its parameters. A caller that dispatches a tool with an
+/// operation must set it: left null, every operation-scoped rule and every path safety gate is skipped
+/// for the call, silently. Null only for a capability gate (<c>llm_call</c>, <c>rag_retrieval</c>).
+/// </param>
 public sealed record ToolCallAdmissionRequest(
     string ToolName,
     IReadOnlyDictionary<string, object?>? Arguments = null,
     bool CountsTowardLoopDetection = false,
     ToolCompositionTaint? CompositionTaint = null,
-    Domain.AI.Sandbox.ToolCallResourceRequest? ResourceRequest = null);
+    Domain.AI.Sandbox.ToolCallResourceRequest? ResourceRequest = null,
+    ToolCallOperation? Operation = null);
 
 /// <summary>
 /// The admission chain's verdict for one tool call.

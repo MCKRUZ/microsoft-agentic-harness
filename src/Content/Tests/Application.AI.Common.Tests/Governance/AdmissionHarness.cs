@@ -267,7 +267,10 @@ internal static class AdmissionHarness
             .Setup(g => g.AuthorizeAsync(
                 It.IsAny<string>(),
                 It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+                It.IsAny<IReadOnlyDictionary<string, object?>?>(),
+                null,
+                null,
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .ReturnsAsync(ToolInvocationDecision.Deny(deniedMessage));
         return governor;
     }
@@ -280,7 +283,10 @@ internal static class AdmissionHarness
             .Setup(g => g.AuthorizeAsync(
                 It.IsAny<string>(),
                 It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+                It.IsAny<IReadOnlyDictionary<string, object?>?>(),
+                null,
+                null,
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .ReturnsAsync(ToolInvocationDecision.Allow());
         return governor.Object;
     }
@@ -294,7 +300,10 @@ internal static class AdmissionHarness
             .Setup(g => g.AuthorizeAsync(
                 It.IsAny<string>(),
                 It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+                It.IsAny<IReadOnlyDictionary<string, object?>?>(),
+                null,
+                null,
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .ReturnsAsync(ToolInvocationDecision.Allow(call));
         return governor.Object;
     }

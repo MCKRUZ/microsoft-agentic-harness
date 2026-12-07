@@ -46,7 +46,7 @@ public sealed class ToolCompositionPostureTests
         _context.Setup(x => x.AgentId).Returns(Agent);
         _permissions
             .Setup(x => x.ResolvePermissionAsync(It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(PermissionDecision.Allow("allowed by default"));
         _capabilities
             .Setup(x => x.EnforceAsync(It.IsAny<string>(), It.IsAny<Domain.AI.Sandbox.ToolCapability>(),

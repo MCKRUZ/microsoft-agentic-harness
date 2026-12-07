@@ -61,7 +61,7 @@ public sealed class LlmCallStepExecutorTests : IDisposable
 
     /// <summary>Arms the governor to allow (the ungoverned default) or deny inference.</summary>
     private void GovernorReturns(bool allowed) =>
-        _governor.Setup(g => g.AuthorizeAsync(PlanCapabilities.LlmCall, It.IsAny<CancellationToken>()))
+        _governor.Setup(g => g.AuthorizeAsync(PlanCapabilities.LlmCall, It.IsAny<CancellationToken>(), null, null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .Returns(ValueTask.FromResult(allowed
                 ? ToolInvocationDecision.Allow()
                 : ToolInvocationDecision.Deny(GovernanceDenials.NotPermitted(PlanCapabilities.LlmCall))));

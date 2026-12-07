@@ -136,7 +136,7 @@ public sealed class PlanRunLlmCallScopeTests
             NullLogger<InProcessConversationBudgetTracker>.Instance);
 
         var governor = new Mock<IToolInvocationGovernor>();
-        governor.Setup(g => g.AuthorizeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+        governor.Setup(g => g.AuthorizeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>(), null, null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .Returns(ValueTask.FromResult(ToolInvocationDecision.Allow()));
 
         var services = new ServiceCollection();
