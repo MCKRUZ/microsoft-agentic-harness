@@ -152,6 +152,8 @@ public sealed class DesktopTelemetryShutdownTests : IDisposable
         var guardCategory = typeof(DesktopTelemetryShutdown).FullName;
         localLogs.Categories.Should().Contain(guardCategory,
             "the exit warning must still reach the console and the other local log outputs");
+        telemetryLogs.Categories.Should().Contain(typeof(DesktopTelemetryHostedService).FullName,
+            "the capturing processor must be in the pipeline; otherwise its missing the warning proves nothing");
         telemetryLogs.Categories.Should().NotContain(guardCategory,
             "the telemetry logs pipeline is already shut down when the warning is written, so it can never send it; letting it through only adds a first-use cost to the exit (0.2 to 0.45 s measured)");
     }

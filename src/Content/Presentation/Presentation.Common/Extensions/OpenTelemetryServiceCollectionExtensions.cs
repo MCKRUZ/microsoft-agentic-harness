@@ -390,9 +390,11 @@ public static class OpenTelemetryServiceCollectionExtensions
             // present for the redactor to scrub and for exporters to ship.
             configureOptions: options => options.IncludeFormattedMessage = true);
 
-        // The exit guard logs its warning after it has shut this pipeline down, so the pipeline could
-        // never send it; letting it through only adds a first-use cost to the exit (0.2 to 0.45 s
-        // measured). The warning still reaches the console and the other local sinks.
+        // The exit guard logs only after its flush is over, when this pipeline is shut down or out of
+        // time, so the record would not be sent; letting it through only adds a first-use cost to the
+        // exit (0.2 to 0.45 s measured). The rule takes the guard's whole category (and, since rules
+        // match by prefix, any type nested in it) out of this provider only; the console and the
+        // other local sinks still get it.
         services.AddLogging(logging => logging.AddFilter<OpenTelemetryLoggerProvider>(
             typeof(Telemetry.DesktopTelemetryShutdown).FullName, LogLevel.None));
 
