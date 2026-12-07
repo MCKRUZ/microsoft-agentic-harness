@@ -52,6 +52,13 @@ public class PermissionsConfig
     public Dictionary<string, AutonomyTierPolicyConfig> TierPolicies { get; set; } = new();
 
     /// <summary>
+    /// Configured tool permission rules, each naming agents, a tool, its operations and a behavior.
+    /// The way to grant or refuse individual operations of a tool for an agent. See
+    /// <see cref="PermissionRuleConfig"/> for the shape and how these rules rank against the tier default.
+    /// </summary>
+    public IReadOnlyList<PermissionRuleConfig> Rules { get; set; } = [];
+
+    /// <summary>
     /// Graded autonomy configuration (PR-4) layered on top of <see cref="TierPolicies"/>.
     /// Off by default — when enabled, the gate resolver consults
     /// <c>IAutonomyDecisionEvaluator</c> for per-environment and per-skill rules

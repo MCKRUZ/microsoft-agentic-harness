@@ -20,7 +20,8 @@ public interface IDenialTracker
 
     /// <summary>
     /// Returns true if the agent has been denied this tool+operation too many times
-    /// and should be automatically denied without rule evaluation.
+    /// and should be automatically denied without rule evaluation. Tool-level denials
+    /// (recorded with a null operation) count against every operation of the tool.
     /// </summary>
     /// <param name="agentId">The agent to check.</param>
     /// <param name="toolName">The tool to check.</param>

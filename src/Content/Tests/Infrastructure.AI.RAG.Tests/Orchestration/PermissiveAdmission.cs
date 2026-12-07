@@ -33,7 +33,10 @@ internal static class PermissiveAdmission
             .Setup(g => g.AuthorizeAsync(
                 It.IsAny<string>(),
                 It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+                It.IsAny<IReadOnlyDictionary<string, object?>?>(),
+                null,
+                null,
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .Returns(ValueTask.FromResult(ToolInvocationDecision.Allow()));
 
         var classificationGate = new Mock<IToolClassificationGate>();

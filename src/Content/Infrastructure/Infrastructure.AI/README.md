@@ -63,18 +63,18 @@ var chatClient = await _chatClientFactory.GetChatClientAsync(
 **Why it exists:** AI agents must have guardrails. Without permissions, an agent could delete files, modify production databases, or execute arbitrary commands. The permission system provides a layered defense: explicit deny rules, safety gates for dangerous paths, rate-limiting for repeated denials, and a default-to-ask posture for unknown tools.
 
 **How it works:**
-1. **Phase 0 (Rate Limit):** Check if the tool has been denied too many times (configurable threshold). If so, auto-deny without user prompting.
-2. **Phase 1a (Safety Gates):** Check bypass-immune safety gates (e.g., `.git/`, `.ssh/`, system dirs). These cannot be overridden by rules.
+1. **Phase 0 (Rate Limit):** Check if the tool and operation have been denied too many times (configurable threshold). If so, auto-deny without user prompting.
+2. **Phase 1a (Safety Gates):** Check bypass-immune safety gates (e.g., `.git/`, `.ssh/`, `.env`) against the call's parameters; parameters that cannot be read count as tripping a gate. A gate asks a human, and no Allow can override it, but it never softens a refusal.
 3. **Phase 1b (Deny Rules):** Evaluate deny rules sorted by priority. First match wins.
-4. **Phase 2 (Ask Rules):** Evaluate ask rules. If matched, require user confirmation.
-5. **Phase 3 (Allow Rules):** Evaluate allow rules. If no rule matches at any phase, default to Ask.
+4. **Phase 1.5 (Authoritative Baselines):** Weigh a plugin's `AutonomyLevel` and the `AI:Permissions:Rules` entries by specificity (exact tool, then named operation, then restrictiveness). A baseline Deny beats a safety gate; a baseline Allow yields to one.
+5. **Phase 2 (Ask Rules):** Evaluate ask rules. If matched, require user confirmation.
+6. **Phase 3 (Allow Rules):** Evaluate allow rules. If no rule matches at any phase, default to Ask.
 
 ```csharp
 var decision = await _permissionService.ResolvePermissionAsync(
     agentId: "main-agent",
     toolName: "file_system",
-    operation: "write",
-    parameters: new Dictionary<string, object?> { ["path"] = "/etc/hosts" });
+    call: ToolCallOperation.Of("write", new Dictionary<string, object?> { ["path"] = "/etc/hosts" }));
 
 // decision.Behavior is Allow, Deny, or Ask
 ```

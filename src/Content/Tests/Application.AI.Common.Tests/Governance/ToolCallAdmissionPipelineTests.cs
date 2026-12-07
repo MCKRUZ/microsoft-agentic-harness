@@ -198,14 +198,14 @@ public sealed class ToolCallAdmissionPipelineTests
         var governor = new Mock<IToolInvocationGovernor>();
         governor
             .Setup(g => g.AuthorizeAsync(
-                It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+                It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .ReturnsAsync(ToolInvocationDecision.Allow());
 
         await AdmissionHarness
             .Pipeline(governor: governor.Object)
             .AdmitAsync(new ToolCallAdmissionRequest(Tool), CancellationToken.None);
 
-        governor.Verify(g => g.AuthorizeAsync(Tool, It.IsAny<CancellationToken>(), null), Times.Once);
+        governor.Verify(g => g.AuthorizeAsync(Tool, It.IsAny<CancellationToken>(), null, null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()), Times.Once);
     }
 
     [Fact]
@@ -1092,7 +1092,7 @@ public sealed class ToolCallAdmissionPipelineTests
         var governor = new Mock<IToolInvocationGovernor>();
         governor
             .Setup(g => g.AuthorizeAsync(
-                It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+                It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .ReturnsAsync(new ToolInvocationDecision(false, null));
 
         var admission = await AdmissionHarness
@@ -1189,7 +1189,7 @@ public sealed class ToolCallAdmissionPipelineTests
         var governor = new Mock<IToolInvocationGovernor>();
         governor
             .Setup(g => g.AuthorizeAsync(
-                It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+                It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .Callback(() => order.Add("governor"))
             .ReturnsAsync(refusingStage == "governor"
                 ? ToolInvocationDecision.Deny("no")

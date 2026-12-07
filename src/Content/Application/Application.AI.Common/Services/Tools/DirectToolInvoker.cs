@@ -4,6 +4,7 @@ using Application.AI.Common.Interfaces;
 using Application.AI.Common.Interfaces.Governance;
 using Application.AI.Common.Interfaces.Tools;
 using Domain.AI.Models;
+using Domain.AI.Permissions;
 using Domain.Common.Config.AI.DirectToolInvocation;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -187,7 +188,9 @@ public sealed partial class DirectToolInvoker : IDirectToolInvoker
         var admissionRequest = new ToolCallAdmissionRequest(
             armed.ToolName, armed.Request.Parameters, CountsTowardLoopDetection: false,
             ResourceRequest: ResourceParameterExtractor.Extract(
-                armed.Request.Operation, armed.Request.Parameters, tool.ResourceParametersByOperation));
+                armed.Request.Operation, armed.Request.Parameters, tool.ResourceParametersByOperation),
+            Operation: ToolCallOperation.Of(
+                armed.Request.Operation, ToolCallOperationReader.ReadParameters(armed.Request.Parameters)));
 
         return await AdmitInvokeAndReportAsync<ToolResult>(
             armed.AdmissionPipeline,
