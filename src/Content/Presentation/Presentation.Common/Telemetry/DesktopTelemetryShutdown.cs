@@ -21,11 +21,14 @@ namespace Presentation.Common.Telemetry;
 /// process.
 /// </para>
 /// <para>
-/// <strong>Why all at once.</strong> The providers are shut down at the same time, each with the whole
-/// budget, so the flush still takes at most about <see cref="ShutdownBudget"/>. Shut down in turn, a
-/// trace export the collector never answers used the whole budget, and metrics and logs then had none:
-/// they were sent, but a collector that took longer than about half a second to answer them was cut off
-/// when the process ended (measured).
+/// <strong>Why all at once.</strong> The providers are shut down at the same time, each on its own thread
+/// with the whole budget. Shut down in turn, a trace export the collector never answered used the whole
+/// budget; metrics and logs were still sent after it, but only the rest of the container's disposal,
+/// about half a second (measured), was left for the collector to answer them before the process ended.
+/// Dedicated threads rather than the thread pool: a busy pool at exit could start them late, and waiting
+/// on pool tasks can run them one after another on the waiting thread, each with the whole budget. The
+/// wait itself is capped at <see cref="ShutdownBudget"/> plus <see cref="OverrunGrace"/>, so a provider
+/// that overruns its own timeout cannot hold the exit either.
 /// </para>
 /// <para>
 /// <strong>Why a separate singleton, resolved at start.</strong> The container disposes singletons in the
@@ -45,6 +48,12 @@ internal sealed class DesktopTelemetryShutdown : IDisposable
     /// the 2-second wait the named-pipe logger allows its own worker at shutdown.
     /// </summary>
     internal static readonly TimeSpan ShutdownBudget = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// How long past <see cref="ShutdownBudget"/> the exit waits for a provider that overruns its own
+    /// timeout before treating its telemetry as dropped.
+    /// </summary>
+    internal static readonly TimeSpan OverrunGrace = TimeSpan.FromMilliseconds(250);
 
     private readonly TracerProvider _tracerProvider;
     private readonly MeterProvider _meterProvider;
@@ -72,20 +81,20 @@ internal sealed class DesktopTelemetryShutdown : IDisposable
     }
 
     /// <summary>
-    /// Shuts down the tracer, meter and (when present) logs providers at the same time, each within
-    /// <see cref="ShutdownBudget"/>.
+    /// Shuts down the tracer, meter and (when present) logs providers at the same time, each on its own
+    /// thread within <see cref="ShutdownBudget"/>, and waits at most that plus <see cref="OverrunGrace"/>.
     /// </summary>
     public void Dispose()
     {
         var budgetMs = (int)ShutdownBudget.TotalMilliseconds;
-        var traces = Task.Run(() => _tracerProvider.Shutdown(budgetMs));
-        var metrics = Task.Run(() => _meterProvider.Shutdown(budgetMs));
+        var traces = ShutDownOnOwnThread(() => _tracerProvider.Shutdown(budgetMs));
+        var metrics = ShutDownOnOwnThread(() => _meterProvider.Shutdown(budgetMs));
         var logs = _loggerProvider is { } loggerProvider
-            ? Task.Run(() => loggerProvider.Shutdown(budgetMs))
+            ? ShutDownOnOwnThread(() => loggerProvider.Shutdown(budgetMs))
             : Task.FromResult(true);
-        Task.WaitAll(traces, metrics, logs);
+        Task.WaitAll([traces, metrics, logs], ShutdownBudget + OverrunGrace);
 
-        var (tracesSent, metricsSent, logsSent) = (traces.Result, metrics.Result, logs.Result);
+        var (tracesSent, metricsSent, logsSent) = (Sent(traces), Sent(metrics), Sent(logs));
 
         if (!tracesSent || !metricsSent || !logsSent)
         {
@@ -94,4 +103,10 @@ internal sealed class DesktopTelemetryShutdown : IDisposable
                 budgetMs, tracesSent, metricsSent, logsSent);
         }
     }
+
+    private static Task<bool> ShutDownOnOwnThread(Func<bool> shutdown) =>
+        Task.Factory.StartNew(shutdown, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    // A shutdown still running when the wait ends counts as not sent.
+    private static bool Sent(Task<bool> shutdown) => shutdown.IsCompletedSuccessfully && shutdown.Result;
 }

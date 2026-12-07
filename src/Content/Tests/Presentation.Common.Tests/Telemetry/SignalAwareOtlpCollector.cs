@@ -13,7 +13,7 @@ namespace Presentation.Common.Tests.Telemetry;
 
 /// <summary>
 /// A loopback OTLP/gRPC collector that never answers trace exports and answers metrics and logs exports
-/// after a set delay, recording which signals it finished answering.
+/// after a set delay, recording which signals arrived and which it finished answering.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -23,10 +23,12 @@ namespace Presentation.Common.Tests.Telemetry;
 /// valid empty gRPC reply: an empty length-prefixed message and <c>grpc-status: 0</c>.
 /// </para>
 /// <para>
-/// A signal counts as answered only once its reply has been sent to a client that was still waiting for
-/// it. Counting arrivals instead would prove nothing: the exporters send their request even when given no
-/// time to wait, and on loopback it arrives at once. What a short exit budget loses is the wait for the
-/// answer, and with it any export the process ends before the collector replies to.
+/// A signal counts as answered once its reply has been sent. Counting arrivals alone would prove nothing:
+/// the exporters send their request even when given no time to wait, and on loopback it arrives at once.
+/// What a short exit budget loses is the wait for the answer. The exporters do not cancel a request when
+/// their shutdown gives up, so it is the caller's timing that makes the difference: read
+/// <see cref="SignalsAnswered"/> the moment the host's disposal returns, as a process exit would, and an
+/// answer that comes later is not counted.
 /// </para>
 /// </remarks>
 internal sealed class SignalAwareOtlpCollector : IAsyncDisposable
@@ -45,6 +47,7 @@ internal sealed class SignalAwareOtlpCollector : IAsyncDisposable
     private readonly WebApplication _app;
     private readonly TimeSpan _answerDelay;
     private readonly CancellationTokenSource _shutdown = new();
+    private readonly ConcurrentDictionary<string, byte> _received = new();
     private readonly ConcurrentDictionary<string, byte> _answered = new();
 
     private SignalAwareOtlpCollector(WebApplication app, TimeSpan answerDelay)
@@ -56,7 +59,10 @@ internal sealed class SignalAwareOtlpCollector : IAsyncDisposable
     /// <summary>The <c>http://127.0.0.1:port</c> endpoint the exporters should send to.</summary>
     internal string Endpoint { get; private set; } = string.Empty;
 
-    /// <summary>The signals whose export the collector finished answering while the client still waited.</summary>
+    /// <summary>The signals whose export reached the collector.</summary>
+    internal IReadOnlyCollection<string> SignalsReceived => _received.Keys.ToArray();
+
+    /// <summary>The signals whose export the collector finished answering.</summary>
     internal IReadOnlyCollection<string> SignalsAnswered => _answered.Keys.ToArray();
 
     /// <summary>Starts the collector.</summary>
@@ -89,6 +95,7 @@ internal sealed class SignalAwareOtlpCollector : IAsyncDisposable
     private async Task AnswerAsync(HttpContext context)
     {
         var signal = SignalByPath.GetValueOrDefault(context.Request.Path.Value ?? string.Empty, "unknown");
+        _received.TryAdd(signal, 0);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, _shutdown.Token);
         try
         {
@@ -99,8 +106,7 @@ internal sealed class SignalAwareOtlpCollector : IAsyncDisposable
             context.Response.AppendTrailer("grpc-status", "0");
             await context.Response.Body.WriteAsync(new byte[5], stop.Token);
             await context.Response.CompleteAsync();
-            if (!context.RequestAborted.IsCancellationRequested)
-                _answered.TryAdd(signal, 0);
+            _answered.TryAdd(signal, 0);
         }
         catch (OperationCanceledException)
         {

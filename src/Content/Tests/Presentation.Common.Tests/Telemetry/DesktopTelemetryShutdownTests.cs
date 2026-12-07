@@ -37,7 +37,9 @@ namespace Presentation.Common.Tests.Telemetry;
 /// <strong>How the collector is faked.</strong> A loopback listener accepts connections and then never
 /// answers, so the exporter's request hangs until its deadline. That reproduces the slow case on every
 /// platform; a refused connection would not, because it fails instantly on Linux. The exporter timeout
-/// is set well above the cap, so only the cap can make the host exit in time.
+/// is set well above the cap, so only the cap can make the host exit in time. The slow-collector test
+/// instead needs to tell signals apart, so it uses <see cref="SignalAwareOtlpCollector"/>, a minimal
+/// HTTP/2 server that never answers trace exports and answers metrics and logs after a delay.
 /// </para>
 /// <para>
 /// The shutdown is driven the way the hosts drive it: start the hosted services, stop them, dispose the
@@ -56,9 +58,9 @@ public sealed class DesktopTelemetryShutdownTests : IDisposable
 
     private static readonly TimeSpan ExporterTimeout = TimeSpan.FromSeconds(10);
 
-    // A slow but working collector: inside the exit budget, but slower than the ~0.45 s that was left for
-    // metrics and logs when the providers shut down in turn behind a stalled trace export (measured).
-    private static readonly TimeSpan SlowCollectorAnswer = TimeSpan.FromMilliseconds(700);
+    // A slow but working collector: well inside the exit budget, but slower than the ~0.45 s that was left
+    // for metrics and logs when the providers shut down in turn behind a stalled trace export (measured).
+    private static readonly TimeSpan SlowCollectorAnswer = TimeSpan.FromMilliseconds(600);
 
     // One instrument for the class: the harness meter is process-wide, so a per-test instrument would pile up.
     private static readonly System.Diagnostics.Metrics.Counter<long> ShutdownProbeCounter =
@@ -117,7 +119,10 @@ public sealed class DesktopTelemetryShutdownTests : IDisposable
         await provider.DisposeAsync();
 
         // Read at once: a real host ends its process here, so an export still waiting for its answer is lost.
-        collector.SignalsAnswered.Should().Contain([SignalAwareOtlpCollector.Metrics, SignalAwareOtlpCollector.Logs],
+        var answered = collector.SignalsAnswered;
+        collector.SignalsReceived.Should().Contain(SignalAwareOtlpCollector.Traces,
+            "the trace export must have reached the collector and stalled; otherwise this proves nothing");
+        answered.Should().Contain([SignalAwareOtlpCollector.Metrics, SignalAwareOtlpCollector.Logs],
             "a stalled trace export must not use up the exit time that metrics and logs need to be answered");
     }
 
