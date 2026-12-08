@@ -2,7 +2,7 @@
 
 A standalone real-time log viewer that connects to the Agentic Harness via named pipes and renders a live stream of structured log output with color-coded levels, template variable highlighting, and formatted exception panels. When the harness is running an agent conversation with tool calls and sub-agent spawns, this is where you see the full debug picture -- every log line, every structured property, every stack trace.
 
-When you run it, you see a colored terminal with log entries streaming in real time. Each source (ConsoleUI, AgentHub) gets its own color tag. Log levels have distinct badges and colors. Property values from structured logs are highlighted with yellow-on-blue backgrounds so they stand out from static text.
+When you run it, you see a colored terminal with log entries streaming in real time. Each source (for example ConsoleUI or AgentHub) gets its own color tag. Log levels have distinct badges and colors. Property values from structured logs are highlighted with yellow-on-blue backgrounds so they stand out from static text.
 
 ## Architecture Context
 
@@ -27,6 +27,8 @@ When you run it, you see a colored terminal with log entries streaming in real t
 LoggerUI connects to multiple named pipes simultaneously, each in its own async reader task. By default, it monitors both:
 - `AgenticHarnessLogs.ConsoleUI` -- logs from the terminal app
 - `AgenticHarnessLogs.AgentHub` -- logs from the web API
+
+The Execution API, EvalRunner and FoundryHost also write to pipes (`AgenticHarnessLogs.ExecutionApi`, `AgenticHarnessLogs.EvalRunner` and `AgenticHarnessLogs.FoundryHost`, set in each host's `appsettings.json`), but LoggerUI does not watch them by default: pass their names explicitly. Passing any pipe name replaces the defaults, so list ConsoleUI or AgentHub too if you still want them.
 
 Each source gets a color-coded tag (e.g., `[ConsoleUI]` in blue, `[AgentHub]` in gold) so you can instantly identify which process generated each line. A write lock prevents concurrent reader tasks from interleaving output.
 
@@ -66,26 +68,21 @@ Exception stack traces are rendered in red-bordered panels with a `[red]Exceptio
 - If the harness isn't running, LoggerUI waits for the pipe server to appear
 - If the connection drops, it auto-reconnects with 500ms backoff
 - You can start LoggerUI first and the harness second
-- `Ctrl+C` triggers graceful shutdown via `CancellationTokenSource`
+- `Ctrl+C` ends the process straight away (no shutdown handler is installed)
 
 ## Project Structure
 
 ```
 Presentation.LoggerUI/
-└── Program.cs          The entire application (single-file design)
-                        ├── Main()                    Entry point, pipe name parsing
-                        ├── RunLogViewerAsync()       Per-pipe reader loop with reconnect
-                        ├── ProcessLogLine()          Parse + display (exception-safe)
-                        ├── ParseLogEntry()           JSON/text format detection + parsing
-                        ├── DisplayLogEntry()         Spectre.Console rendering
-                        ├── FormatMessageWithHighlight()  Property value highlighting
-                        ├── FormatTemplateWithHighlight() Template placeholder replacement
-                        ├── HighlightGenericPatterns()    Path/number/string detection
-                        ├── KeyboardListener()        C=clear, Ctrl+C=exit
-                        └── PrintHeader()             Banner with source list
+├── Program.cs            Entry point: parses options, starts one reader per pipe + the keyboard listener
+├── LogModels.cs          LogEntry, LogLevelConfig, LoggerOptions (FromArgs: pipe names, --no-json)
+├── PipeLogReader.cs      RunAsync() per-pipe reader loop with reconnect; KeyboardListener() C / W / L keys
+├── LogEntryParser.cs     Parse(): JSON/text format detection + parsing; level badges and colors
+└── LogEntryFormatter.cs  Spectre.Console rendering, property/template highlighting, level filter,
+                      5,000-entry history used to redraw when the filter changes
 ```
 
-This is intentionally a single-file application. No layers, no abstractions, no DI -- just a focused utility.
+This is intentionally a small utility: five files, no layers, no abstractions, no DI.
 
 ## Configuration
 
@@ -136,8 +133,12 @@ LoggerUI connects automatically when the harness starts and shows real-time stru
 
 | Key | Action |
 |-----|--------|
-| `C` | Clear screen and reprint header |
-| `Ctrl+C` | Graceful shutdown |
+| `C` | Clear the screen and the 5,000-entry history, then reprint the header |
+| `W` | Toggle warnings-only (WARN and above) on and off |
+| `L` | Cycle the minimum level: ALL, DEBUG+, INFO+, WARN+, ERROR+, CRIT only |
+| `Ctrl+C` | End the process |
+
+Changing the filter redraws the retained history against the new level.
 
 ## Common Tasks
 
@@ -147,7 +148,7 @@ Any .NET application can write to a named pipe that LoggerUI monitors. The pipe 
 
 ### Filtering by Source
 
-With multiple pipes, each source gets a colored tag. Currently there's no built-in filtering, but you can limit to a single source by passing only that pipe name as an argument.
+With multiple pipes, each source gets a colored tag. Level filtering is built in (`W` and `L`), but there is no source filter: to watch a single source, pass only that pipe name as an argument.
 
 ### Debugging LoggerUI Itself
 
@@ -171,6 +172,6 @@ That's it. LoggerUI is the most decoupled project in the entire solution -- it d
 3. Verify structured JSON logs render with correct colors, property highlighting, and exception panels
 4. Verify plain text logs render with level detection and timestamp parsing
 5. Verify reconnection after pipe disconnect
-6. Verify `C` (clear) and `Ctrl+C` (exit) keyboard shortcuts
+6. Verify the `C` (clear), `W` (warnings-only) and `L` (cycle level) keys, and that `Ctrl+C` exits
 
 For automated testing of the named pipe protocol, see `Tests/Application.Common.Tests` which covers the `NamedPipeLogger` writer side.

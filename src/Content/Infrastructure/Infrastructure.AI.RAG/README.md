@@ -18,7 +18,9 @@ Application.AI.Common/Interfaces/RAG/
   IVectorStore          IBm25Store           IChunkingService
   IEmbeddingService     ICragEvaluator       IRagContextAssembler
   IQueryClassifier      IQueryTransformer    IGraphRagService
-  IRagModelRouter       IPointerExpander     IFeedbackWeightedScorer
+  IPointerExpander      IFeedbackWeightedScorer
+Application.AI.Common/Interfaces/Routing/
+  IModelRouter (shared model routing; implemented in Infrastructure.AI/Routing)
        |
        v
 +-------------------------------------------------------+
@@ -31,6 +33,10 @@ Application.AI.Common/Interfaces/RAG/
 |  Evaluation/     <-- CRAG quality control              |
 |  Assembly/       <-- Context assembly + citations      |
 |  GraphRag/       <-- Knowledge graph integration       |
+|  Remote/         <-- Remote memory-hosting stand-ins   |
+|  SqlDatabase/    <-- SQL retrieval source              |
+|  Sqlite/         <-- Shared SQLite helpers             |
+|  WebSearch/      <-- Web search retrieval source       |
 +-------------------------------------------------------+
          ^
          |
@@ -44,25 +50,43 @@ Application.AI.Common/Interfaces/RAG/
 When `IRagOrchestrator.SearchAsync(query)` is called, here is exactly what happens:
 
 ```
+Step 0: DECIDE how much retrieval (only when AppConfig:AI:ModelRouting:Enabled
+  is true; it defaults to false, so every query gets the full pipeline)
+  RetrievalDecisionGate picks a path from query complexity (it may skip
+  retrieval entirely); that routed path replaces steps 1-2
+       |
 Step 1: CLASSIFY the query
-  LlmQueryClassifier determines: Is this a vector search, keyword search,
-  hybrid, or knowledge graph question?
+  LlmQueryClassifier asks the LLM for a QueryType; a fixed map picks the
+  RetrievalStrategy (GraphRag for GlobalThematic; every other strategy takes
+  the multi-source path by default, or the vector pipeline when
+  MultiSource.Enabled is false)
        |
 Step 2: TRANSFORM the query (if needed)
-  RagFusionTransformer generates 3-5 query variations for broader recall
-  OR HydeTransformer generates a hypothetical answer document
+  MultiHop/Comparative + EnableRagFusion (default true): RagFusionTransformer
+    generates FusionVariantCount (default 3) variants, plus the original
+    (variants are retrieved only when EnableFusionRetrieval is true; default false)
+  OR low classifier confidence (< 0.7) + EnableHyde (default false):
+    HydeTransformer generates a hypothetical answer document
        |
 Step 3: RETRIEVE candidates
-  HybridRetriever runs dense (vector) and sparse (BM25) searches in parallel
-  Results merged via Reciprocal Rank Fusion (RRF)
+  Default (MultiSource.Enabled = true): MultiSourceOrchestrator queries every
+    source in MultiSource.EnabledSources in parallel: "vector" (HybridRetriever)
+    and "graph" (only when GraphDatabase is enabled). This path ignores the
+    Step 2 variants and has no Refine retry or web fallback (see below)
+  Vector pipeline (MultiSource.Enabled = false): HybridRetriever runs dense
+    (vector) and sparse (BM25) searches in parallel, merged via Reciprocal
+    Rank Fusion (RRF)
        |
 Step 4: RERANK results
   AzureSemanticReranker, CrossEncoderReranker, or NoOpReranker
-  Optionally: FeedbackWeightedScorer blends knowledge graph feedback
+  Optionally (GraphRag:FeedbackEnabled, default false): FeedbackWeightedScorer
+    blends knowledge graph feedback
        |
 Step 5: EVALUATE quality (CRAG loop)
   CragEvaluator scores relevance: Accept / Refine / Reject
-  If "Refine": modify query and retry from Step 3 (max 2 retries)
+    (WebFallback / EvaluationUnavailable: see CRAG Evaluation below)
+  If "Refine": modify query and retry from Step 3 (max 2 retries);
+    once retries run out, assemble the best results with weak chunks filtered
   If "Reject": return empty context with explanation
        |
 Step 6: ASSEMBLE context
@@ -98,7 +122,7 @@ The default strategy is configured in `AppConfig.AI.Rag.Ingestion.DefaultStrateg
 
 #### Embedding Service
 
-`EmbeddingService` converts text to vector representations using the configured embedding model (via `IRagModelRouter` for cost-tier selection).
+`EmbeddingService` converts text to vector representations using the registered `IEmbeddingGenerator<string, Embedding<float>>` (Microsoft.Extensions.AI) for the configured embedding model. The LLM-backed stages (classification, query transformation, CRAG, enrichment, RAPTOR, GraphRAG) get their chat client from the shared `IModelRouter` (`Infrastructure.AI/Routing`, configured under `AppConfig:AI:ModelRouting`); no shipped host includes that section, so until you add `Tiers` every routed operation runs on `AgentFramework.DefaultDeployment`.
 
 ### Retrieval Subsystem
 
@@ -146,19 +170,20 @@ Both searches run concurrently via `Task.WhenAll`. If one fails, the other provi
 
 #### Query Classification
 
-`LlmQueryClassifier` asks the LLM to categorize the query and select the optimal retrieval strategy:
-- `VectorOnly` -- pure semantic search
-- `Bm25Only` -- pure keyword search
-- `HybridVectorBm25` -- combined (default)
-- `GraphRag` -- knowledge graph traversal
+`LlmQueryClassifier` asks the LLM to categorize the query as a `QueryType`; a fixed map (`DefaultStrategyMap`) then picks the `RetrievalStrategy`:
+- `SimpleLookup`, `Adversarial` -> `HybridVectorBm25` (also the fallback)
+- `MultiHop`, `Comparative` -> `MultiQueryFusion`
+- `GlobalThematic` -> `GraphRag` (knowledge graph search)
+
+`RetrievalStrategy` also has `RaptorTree`, but the map never selects it. Only `GraphRag` changes the retrieval path. Every other strategy runs the multi-source path when `MultiSource.Enabled` is true (the default; the path also needs `ITaskComplexityClassifier`, which `Infrastructure.AI` registers), otherwise the vector pipeline. Query transformation, the Refine retry loop and web fallback below belong to the vector pipeline only: the multi-source path retrieves for the original query, then reranks, scores with CRAG once, and either rejects, filters weak chunks (Refine or EvaluationUnavailable), or assembles.
 
 #### Query Transformation
 
-Two transformer strategies:
+Two transformer strategies, chosen by `QueryRouter`:
 
-**RAG Fusion** (`"rag_fusion"`): Generates 3-5 variations of the original query to increase recall. Example: "deployment guidelines" might generate "release process documentation", "production deployment checklist", "CI/CD pipeline requirements".
+**RAG Fusion** (`"rag_fusion"`): Used for `MultiHop` and `Comparative` queries when `QueryTransform.EnableRagFusion` is true (the default). Generates `QueryTransform.FusionVariantCount` variations (default 3), returned together with the original query, to increase recall. The orchestrator retrieves for every variant and fuses them with RRF only when `QueryTransform.EnableFusionRetrieval` is true; it defaults to false, so by default only the original query is retrieved. Example: "deployment guidelines" might generate "release process documentation", "production deployment checklist", "CI/CD pipeline requirements".
 
-**HyDE** (`"hyde"` -- Hypothetical Document Embeddings): Generates a hypothetical answer document, embeds it, and uses that embedding for retrieval. Works well when the answer's vocabulary differs significantly from the question's.
+**HyDE** (`"hyde"` -- Hypothetical Document Embeddings): Generates a hypothetical answer document, embeds it, and uses that embedding for retrieval. Works well when the answer's vocabulary differs significantly from the question's. Used only when no fusion applies, the classifier's confidence is below 0.7, and `QueryTransform.EnableHyde` is true (default false). Note: HyDE returns a single query (the hypothetical document), and `RagOrchestrator` fans out only when it receives more than one, so the HyDE output does not currently reach retrieval.
 
 ### CRAG Evaluation (Quality Control)
 
@@ -168,11 +193,13 @@ Two transformer strategies:
 
 **How it works:**
 1. `CragEvaluator.EvaluateAsync(query, candidates)` asks the LLM to score relevance.
-2. Three possible outcomes:
-   - **Accept** (score >= accept threshold): Results are good, proceed to assembly.
-   - **Refine** (score between reject and accept): Results are partial, modify query and retry (max 2 times).
-   - **Reject** (score < reject threshold): Results are irrelevant, return empty context with explanation.
-3. Weak chunks are identified by ID for optional filtering.
+2. Five possible outcomes (`CorrectionAction`):
+   - **Accept** (score >= `Crag.AcceptThreshold`, default 0.7): Results are good, proceed to assembly.
+   - **Refine** (score >= `Crag.RefineThreshold`, default 0.4, but below accept): Results are partial, modify query and retry (max 2 times). When the retries run out, the best results are assembled with weak chunks filtered out.
+   - **Reject** (score below `Crag.RefineThreshold`): Results are irrelevant, return empty context with explanation.
+   - **WebFallback**: replaces Reject when `Crag.AllowWebFallback` is true (default false). Web results are merged in only if the web search retrieval source is registered and listed in `MultiSource.EnabledSources`; otherwise the best local results are assembled with weak chunks filtered.
+   - **EvaluationUnavailable**: the evaluation call failed or its response could not be parsed. This is not a relevance judgment; the best results are assembled with weak chunks filtered.
+3. Weak chunks are identified by ID for filtering.
 
 ### Assembly Subsystem
 
@@ -198,10 +225,11 @@ Two transformer strategies:
 SearchAsync("What are deployment guidelines?")
        |
        v
-[LlmQueryClassifier] --> Strategy: HybridVectorBm25
+[LlmQueryClassifier] --> Type: MultiHop -> Strategy: MultiQueryFusion
        |
        v
-[RagFusionTransformer] --> 4 query variations
+[RagFusionTransformer] --> original + 3 variants
+                           (retrieved only when EnableFusionRetrieval)
        |
        v
 [HybridRetriever.RetrieveAsync()]
@@ -219,7 +247,7 @@ SearchAsync("What are deployment guidelines?")
 [AzureSemanticReranker] --> 10 reranked results
        |
        v
-[FeedbackWeightedScorer] --> scores adjusted by history
+[FeedbackWeightedScorer] --> scores adjusted by history (only when FeedbackEnabled)
        |
        v
 [CragEvaluator] --> Accept (score: 0.87)
@@ -244,7 +272,13 @@ RagAssembledContext {
 ```
 Infrastructure.AI.RAG/
 ├── Orchestration/
-│   └── RagOrchestrator.cs             Single entry point coordinating all stages
+│   ├── RagOrchestrator.cs             Single entry point coordinating all stages
+│   ├── RagOrchestrator.MultiHop.cs    Multi-hop pipeline (partial)
+│   ├── RetrievalDecisionGate.cs       Complexity-based retrieval path
+│   ├── MultiSourceOrchestrator.cs     Parallel retrieval across sources
+│   ├── VectorRetrievalSource.cs       Hybrid retriever as a retrieval source ("vector")
+│   ├── GraphRetrievalSource.cs        GraphRAG local search as a retrieval source
+│   └── RetrievalCostTracker.cs        Aggregated retrieval cost tracking
 ├── Ingestion/
 │   ├── MarkdownDocumentParser.cs      Document parsing (IDocumentParser)
 │   ├── MarkdownStructureExtractor.cs  Heading/section detection
@@ -254,8 +288,7 @@ Infrastructure.AI.RAG/
 │   ├── ChunkingStrategyResolver.cs    Runtime strategy selection
 │   ├── ContextualChunkEnricher.cs     Anthropic contextual retrieval pattern
 │   ├── RaptorSummarizer.cs            Hierarchical cluster summaries
-│   ├── EmbeddingService.cs            Vector embedding generation
-│   └── RagModelRouter.cs              Cost-tier model selection
+│   └── EmbeddingService.cs            Vector embedding generation
 ├── Retrieval/
 │   ├── HybridRetriever.cs             Dense + sparse with RRF
 │   ├── AzureAISearchVectorStore.cs    Azure AI Search vector backend
@@ -263,6 +296,10 @@ Infrastructure.AI.RAG/
 │   ├── AzureAISearchBm25Store.cs      Azure AI Search BM25 backend
 │   ├── SqliteFts5Store.cs             SQLite FTS5 local backend
 │   ├── VectorStoreFactory.cs          Dynamic provider resolution
+│   ├── AzureKnowledgeBaseRetriever.cs Azure AI Search agentic retrieval
+│   ├── AzureSearchOwnerErasure.cs     Erase an owner's or document's chunks
+│   ├── AzureSearchOwnerExport.cs      Export an owner's chunks
+│   ├── IterativeRetriever.cs          Multi-hop retrieval over sub-queries
 │   ├── AzureSemanticReranker.cs       Azure semantic reranking
 │   ├── CrossEncoderReranker.cs        LLM cross-encoder reranking
 │   ├── NoOpReranker.cs                Passthrough (no reranking)
@@ -271,16 +308,42 @@ Infrastructure.AI.RAG/
 │   ├── LlmQueryClassifier.cs          Strategy classification via LLM
 │   ├── RagFusionTransformer.cs        Multi-query generation
 │   ├── HydeTransformer.cs             Hypothetical document generation
+│   ├── QueryDecomposer.cs             Sub-query decomposition
 │   └── QueryRouter.cs                 Classification + transformation orchestrator
 ├── Evaluation/
-│   └── CragEvaluator.cs               Accept/Refine/Reject quality gate
+│   ├── CragEvaluator.cs               CRAG quality gate
+│   ├── CragResponse.cs                Structured CRAG model response
+│   ├── AnswerFaithfulnessEvaluator.cs Answer-vs-context faithfulness check
+│   ├── SufficiencyEvaluator.cs        Sub-query sufficiency scoring
+│   ├── RetrievalQualityEvaluator.cs   Ragas-inspired retrieval metrics
+│   └── QueryTypeRouterProbe.cs        Eval probe for the query-type router
 ├── Assembly/
 │   ├── RagContextAssembler.cs         Token budget + expansion + citations
 │   ├── PointerChunkExpander.cs        Sibling/parent chunk retrieval
 │   └── CitationTracker.cs             Source attribution tracking
 ├── GraphRag/
-│   └── ManagedCodeGraphRagService.cs  Knowledge graph retrieval bridge
-├── DependencyInjection.cs             6 registration subsections
+│   ├── ManagedCodeGraphRagService.cs  Knowledge graph retrieval bridge
+│   ├── KuzuGraphBackend*.cs           Embedded graph backend (provider "kuzu"; SQLite-backed today)
+│   ├── LeidenCommunityDetector*.cs    Community detection
+│   ├── CrossSessionMemoryStore*.cs    Cross-session memory cache
+│   ├── MemoryDecayService.cs          Memory weight decay + pruning
+│   └── MemoryDecayScheduler.cs        Background decay runner
+├── Remote/
+│   ├── RemoteCrossSessionMemoryStore.cs  Stand-in when remote memory hosting is on
+│   └── RemoteMemoryDecayService.cs       Stand-in when remote memory hosting is on
+├── SqlDatabase/
+│   ├── SqlDatabaseRetrievalSource.cs  Template match first, optional LLM text-to-SQL
+│   ├── JsonSqlQueryTemplateStore.cs   SQL templates from JSON
+│   ├── SqlQueryTemplateMatcher.cs     LLM template matching
+│   ├── TextToSqlGenerator.cs          SELECT-only LLM SQL generation
+│   └── SafeSqlQueryExecutor.cs        Read-only, row-limited execution
+├── Sqlite/
+│   ├── SqliteLockWait.cs              Write-lock waiting inside SQLite
+│   └── SqliteSecureDelete.cs          Zero-fill deleted content
+├── WebSearch/
+│   ├── BingWebSearchProvider.cs       Bing Search API v7 client
+│   └── WebSearchRetrievalSource.cs    Web search as a retrieval source
+├── DependencyInjection*.cs            15 registration subsections across 5 partial files
 └── Infrastructure.AI.RAG.csproj
 ```
 
@@ -298,7 +361,6 @@ Infrastructure.AI.RAG/
 | `ContextualChunkEnricher` | Chunk context enrichment | `IContextualEnricher` | Singleton |
 | `RaptorSummarizer` | Hierarchical summarization | `IRaptorSummarizer` | Singleton |
 | `EmbeddingService` | Vector embedding | `IEmbeddingService` | Singleton |
-| `RagModelRouter` | Cost-tier model selection | `IRagModelRouter` | Singleton |
 | **Retrieval** | | | |
 | `HybridRetriever` | Dense + sparse fusion | `IHybridRetriever` | Singleton |
 | `AzureAISearchVectorStore` | Azure vector search | `IVectorStore` (keyed: "azure_ai_search") | Singleton |
@@ -330,8 +392,8 @@ Infrastructure.AI.RAG/
       "Rag": {
         "Ingestion": {
           "DefaultStrategy": "structure_aware",    // "structure_aware" | "fixed_size" | "semantic"
-          "ChunkSize": 512,                        // Token target per chunk
-          "ChunkOverlap": 64                       // Overlap tokens between chunks
+          "TargetTokens": 512,                     // Token target per chunk
+          "OverlapTokens": 64                      // Overlap tokens between chunks
         },
         "Retrieval": {
           "TopK": 10,                              // Number of results to return
@@ -349,7 +411,7 @@ Infrastructure.AI.RAG/
         },
         "GraphRag": {
           "GraphProvider": "in_memory",             // Backend for knowledge graph
-          "FeedbackEnabled": true,                 // Enable feedback-weighted scoring
+          "FeedbackEnabled": true,                 // Default false; true enables feedback-weighted scoring
           "FeedbackAlpha": 0.1                     // EMA learning rate
         }
       }
@@ -366,11 +428,19 @@ Infrastructure.AI.RAG/
 ```csharp
 public sealed class MyVectorStore : IVectorStore
 {
+    public Task IndexAsync(
+        IReadOnlyList<DocumentChunk> chunks,
+        string? collectionName, CancellationToken ct) { ... }
+
     public Task<IReadOnlyList<RetrievalResult>> SearchAsync(
         ReadOnlyMemory<float> queryEmbedding, int topK,
         string? collectionName, CancellationToken ct) { ... }
 
-    public Task IndexAsync(IReadOnlyList<DocumentChunk> chunks, CancellationToken ct) { ... }
+    public Task<int> DeleteAsync(
+        string documentId, string? collectionName, CancellationToken ct) { ... }
+
+    public Task<int> DeleteFromAllCollectionsAsync(
+        string documentId, CancellationToken ct) { ... }
 }
 ```
 
@@ -390,8 +460,7 @@ services.AddKeyedSingleton<IVectorStore>("my_backend", (sp, _) =>
 
 ### How to Debug Low Retrieval Quality
 
-1. Check the OTel span `rag.orchestrator.search` for:
-   - `rag.retrieval_strategy` -- which strategy was selected
+1. Check the OTel span `rag.orchestrator.search` for `rag.retrieval.strategy` (which strategy was selected), and its child span `rag.orchestrator.vector_pipeline` for:
    - `rag.retrieval.chunks_returned` -- how many candidates were found
    - `rag.crag.action` -- whether CRAG accepted or rejected
    - `rag.crag.score` -- the relevance score
@@ -416,7 +485,7 @@ services.AddKeyedSingleton<IVectorStore>("my_backend", (sp, _) =>
 - **Run:** `dotnet test --filter "FullyQualifiedName~Infrastructure.AI.RAG.Tests"`
 - **Mock guidance:**
   - Mock `IEmbeddingService` to return deterministic vectors
-  - Mock `IRagModelRouter` to return a mock `IChatClient`
+  - Mock `IModelRouter` so `RouteOperationAsync` returns a `ModelRoutingDecision` carrying a mock `IChatClient`
   - Use `FaissVectorStore` and `SqliteFts5Store` as real implementations for integration tests (no external dependencies)
   - Use `NoOpReranker` when testing retrieval logic in isolation
   - Mock `SearchClient` for Azure AI Search tests (the DI creates a placeholder when not configured)

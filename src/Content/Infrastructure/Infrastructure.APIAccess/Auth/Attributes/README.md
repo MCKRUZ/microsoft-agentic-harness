@@ -39,7 +39,7 @@ public class SecureController : ControllerBase
 
 ### Action-Level Authorization
 
-You can override controller-level permissions at the action level:
+Action-level attributes add to controller-level ones. ASP.NET Core combines every authorize attribute on the controller and the action, so all of their requirements must pass. An action-level attribute can require more than the controller, but it cannot relax the controller's requirements; only `[AllowAnonymous]` skips authorization altogether.
 
 ```csharp
 [PermissionAuthorize(AuthPermissions.Access)]
@@ -49,7 +49,7 @@ public class UserController : ControllerBase
     [HttpGet]
     public IActionResult GetUserProfile() { }
 
-    // Requires Admin permission (overrides controller level)
+    // Requires Access (controller) AND Admin (action)
     [PermissionAuthorize(AuthPermissions.Admin)]
     [HttpDelete]
     public IActionResult DeleteUser(int userId) { }
@@ -82,7 +82,7 @@ public class AdminController : ControllerBase
    - `[PermissionAuthorize(AuthPermissions.Access)]` creates policy `"Permission0"`
    - `[PermissionAuthorize(AuthPermissions.Admin, AuthPermissions.Access)]` creates policy `"Permission2-0"`
 
-3. **Authorization Flow**: The attribute relies on ASP.NET Core's policy-based authorization system. You must configure corresponding authorization policies in your application's startup configuration.
+3. **Authorization Flow**: The attribute only sets the policy name. `PermissionPolicyProvider` (registered with `PermissionAuthHandler` by `AddInfrastructureApiAccessDependencies`) answers every policy name that starts with `Permission`: it parses the integers, adds one `PermissionRequirement` per defined `AuthPermissions` value plus `RequireAuthenticatedUser()`, and `PermissionAuthHandler` evaluates each requirement. You do not register any policies.
 
 ## Implementation Details
 
@@ -106,27 +106,11 @@ private void SetPolicy(List<AuthPermissions> permissions)
 
 ## Configuration Requirements
 
-To use this attribute effectively, you need to configure authorization policies in your `Program.cs` or `Startup.cs`:
+No policy registration is needed. Every engine host calls `AddInfrastructureApiAccessDependencies` (through `GetServices`), which registers `PermissionPolicyProvider` as the `IAuthorizationPolicyProvider` and `PermissionAuthHandler` as an `IAuthorizationHandler`; the host still needs the usual authentication and authorization middleware.
 
-```csharp
-builder.Services.AddAuthorization(options =>
-{
-    // Configure policies for individual permissions
-    options.AddPolicy("Permission0", policy =>
-        policy.AddRequirements(new PermissionRequirement(AuthPermissions.Access)));
-
-    options.AddPolicy("Permission1", policy =>
-        policy.AddRequirements(new PermissionRequirement(AuthPermissions.TermsAgreement)));
-
-    options.AddPolicy("Permission2", policy =>
-        policy.AddRequirements(new PermissionRequirement(AuthPermissions.Admin)));
-
-    // Configure combined permission policies
-    options.AddPolicy("Permission2-0", policy =>
-        policy.AddRequirements(new PermissionRequirement(AuthPermissions.Admin))
-              .AddRequirements(new PermissionRequirement(AuthPermissions.Access)));
-});
-```
+- Don't register `PermissionAuthHandler` again: a second registration only makes every requirement evaluate twice.
+- Don't give your own policies names that start with `Permission`: the provider answers those names itself and never reads policies registered with `AddPolicy`, so such a policy is silently ignored.
+- No shipped controller or endpoint uses `[PermissionAuthorize]` yet (search basis).
 
 ## Dependencies
 
@@ -145,20 +129,20 @@ If an unconfigured permission is encountered, the `PermissionAuthHandler` will t
 
 ## Best Practices
 
-1. **Apply at Controller Level**: Use the most restrictive permission at the controller level and only override with more permissive policies when necessary
+1. **Apply at Controller Level**: Put the permissions every action needs on the controller and add stricter permissions on individual actions. An action-level attribute cannot loosen the controller's requirements.
 
-2. **Consistent Naming**: Ensure your policy configuration matches the generated policy names exactly
+2. **Reserved Prefix**: Don't name your own policies with the `Permission` prefix; `PermissionPolicyProvider` answers every such name itself
 
 3. **Combining Permissions**: When requiring multiple permissions, ensure users have ALL specified permissions (AND logic)
 
 4. **Permission Validation**: Make sure all permissions in the `AuthPermissions` enum are properly handled in the `PermissionAuthHandler`
 
-5. **Null Safety**: The attribute automatically handles null permission arrays by defaulting to an empty list
+5. **Null Safety**: The attribute handles a null permission array by defaulting to an empty list, but always pass at least one permission: with none, the policy name is just `Permission`, which `PermissionPolicyProvider` does not build and hands to the default provider
 
 ## Implementation Notes
 
 - The attribute automatically handles null permission arrays by defaulting to an empty list
-- Policy names are prefixed with "Permission" to avoid conflicts with other policies
+- Policy names are prefixed with "Permission"; that prefix is how `PermissionPolicyProvider` recognises them, so it also shadows any registered policy with the same prefix
 - Multiple permissions are joined with hyphens in the policy name
 - The attribute inherits from `Microsoft.AspNetCore.Authorization.AuthorizeAttribute`, so it maintains all standard authorization functionality
 - Works seamlessly with the existing `PermissionAuthHandler` and `PermissionRequirement` classes

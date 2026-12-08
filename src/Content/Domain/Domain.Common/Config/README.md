@@ -14,6 +14,12 @@ public class AppConfig
     public AgentConfig Agent { get; set; } = new();
     public HttpConfig Http { get; set; } = new();
     public InfrastructureConfig Infrastructure { get; set; } = new();
+    public ConnectorsConfig Connectors { get; set; } = new();
+    public ObservabilityConfig Observability { get; set; } = new();
+    public AIConfig AI { get; set; } = new();
+    public AzureConfig Azure { get; set; } = new();
+    public CacheConfig Cache { get; set; } = new();
+    public MetaHarnessConfig MetaHarness { get; set; } = new();
 }
 ```
 
@@ -23,6 +29,10 @@ Mutable setters are required by `IOptionsMonitor<T>` binding. Treat instances as
 
 ```
 Config/
+├── AI/                                # Agent framework, A2A, MCP, permissions, hooks, RAG, governance, sandbox, ...
+├── Azure/                             # Entra ID, Key Vault, App Insights, databases, Graph API
+├── Cache/                             # CacheConfig (cache backend selection)
+├── Connectors/                        # GitHub, Jira, Azure DevOps, Slack
 ├── Http/                              # HTTP-related configuration
 │   ├── OpenApi/                       # OpenAPI/Swagger specification settings
 │   │   ├── HttpOpenApiSpecConfig.cs   # Spec name, version, info
@@ -43,9 +53,15 @@ Config/
 │   ├── ContentProvider/
 │   │   └── ContentProviderConfigTypes.cs  # Content provider type enum
 │   ├── ContentProviderConfig.cs       # Content provider base path and type
-│   ├── InfrastructureConfig.cs        # Root infra config (state, content provider)
+│   ├── DataAtRestConfig.cs            # How the deployer protects local files that hold personal data
+│   ├── DataAtRestEncryption.cs        # How the deployer says those files are protected (the harness does not encrypt them)
+│   ├── InfrastructureConfig.cs        # Root infra config (state, content provider, FileSystem, DataAtRest)
 │   └── StateManagementConfig.cs       # State persistence settings
-└── AppConfig.cs                       # Root: Common, Logging, Agent, Http, Infrastructure
+├── MetaHarness/                       # Automated optimization loop config
+├── Observability/                     # Exporters, PII filtering, rate limiting, LLM pricing, budget tracking, SLOs
+├── RetentionPeriodConfig.cs           # How long a store keeps a record before a background sweep deletes it
+└── AppConfig.cs                       # Root: Common, Logging, Agent, Http, Infrastructure, Connectors,
+                                       # Observability, AI, Azure, Cache, MetaHarness
                                        # (includes inline AgentConfig, CommonConfig, LoggingConfig)
 ```
 
@@ -99,12 +115,14 @@ public class MyService
 - **Policies**: Resilience policies (retry, timeout, circuit breaker)
 - **HttpSwagger**: OpenAPI/Swagger specification settings
 - **Authorization**: Authorization toggle and configuration
-- **MaintenanceMode**: Maintenance mode toggle
+- **MaintenanceCode503RetryInterval**: Retry interval in milliseconds for 503 maintenance responses (default: 5300)
 
 ### Infrastructure Configuration (`AppConfig.Infrastructure`)
 
 - **StateManagement**: State persistence settings
 - **ContentProvider**: Content provider base path and type
+- **FileSystem**: `AllowedBasePaths` for the agent file-system tool (class default empty, which allows only `Logging.LogsBasePath`; the five agent hosts' appsettings.json (AgentHub, ConsoleUI, EvalRunner, ExecutionApi, FoundryHost) set `[ "workspace" ]`)
+- **DataAtRest**: How the deployer protects the local files personal data is kept in
 
 ## Coding Conventions
 
@@ -112,7 +130,7 @@ public class MyService
 2. **Namespace matches folder path** - `Config/Http/Policies/` maps to `Domain.Common.Config.Http.Policies`
 3. **XML documentation** - All public properties have XML doc comments
 4. **Default values** - Properties have sensible defaults
-5. **Validation attributes** - Use `[Required]`, `[Range]`, `[NotEmptyOrWhitespace]` where appropriate
+5. **Validation** - Use data annotations such as `[Required]` and `[Range]` where appropriate; for richer rules, write a FluentValidation validator and attach it with `ValidateFluentValidation<TOptions, TValidator>()` (`OptionsBuilderFluentValidationExtensions` in Application.Common)
 
 ## Configuration Binding
 
@@ -131,13 +149,18 @@ services.AddOptions<AppConfig>()
     .ValidateOnStart();
 ```
 
+Or with a FluentValidation validator for one section:
+
+```csharp
+services.AddOptions<LearningsConfig>()
+    .Bind(configuration.GetSection("AppConfig:AI:Learnings"))
+    .ValidateFluentValidation<LearningsConfig, LearningsConfigValidator>()
+    .ValidateOnStart();
+```
+
 ## Extending Configuration
 
-As the harness expands, new configuration sections will be added for:
-- AI service settings (Azure OpenAI, agent framework, content safety)
-- Database connections (Azure SQL, Redis, Blob Storage)
-- Observability (Application Insights, OpenTelemetry)
-- External system integrations
+The AI, Azure, Cache, Connectors, Observability and MetaHarness sections already exist alongside the original five; most new settings belong under one of them (usually `AIConfig`).
 
 To add a new section:
 

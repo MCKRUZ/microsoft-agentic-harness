@@ -1,8 +1,8 @@
 # Presentation.ConsoleUI
 
-An interactive terminal application that demonstrates every capability of the Agentic Harness through runnable examples -- from single-agent conversations to multi-agent orchestration, RAG pipeline demos, and Azure AI Foundry persistent agents. Built with Spectre.Console for rich terminal UI (menus, tables, colored output).
+An interactive terminal application that demonstrates the Agentic Harness through 23 runnable examples -- from single-agent conversations to multi-agent and Magentic orchestration, RAG and knowledge-graph demos, governance, skills, observability, skill training, and Azure AI Foundry persistent agents. Built with Spectre.Console for rich terminal UI (menus, tables, colored output).
 
-When you run it, you see a selection menu with categorized choices. Pick an example, and it runs end-to-end against your configured AI backend, exercising the full stack: Domain models, Application CQRS handlers, Infrastructure AI services, and tool execution. This is the fastest way to verify the harness works without needing a browser.
+When you run it, you see a selection menu with categorized choices. Pick an example and it runs end to end: the agent examples call your configured AI backend and exercise the full stack (Domain models, Application CQRS handlers, Infrastructure AI services, tool execution), while the subsystem examples run one service in-process. This is the fastest way to verify the harness works without needing a browser.
 
 ## Architecture Context
 
@@ -11,22 +11,29 @@ When you run it, you see a selection menu with categorized choices. Pick an exam
 │  Presentation.ConsoleUI  (Composition Root -- Console Mode)          │
 │                                                                      │
 │  Program.cs                                                          │
-│    services.GetServices(includeHealthChecksUI: false)                 │
-│    services.AddTransient<ResearchAgentExample>()                      │
-│    services.AddTransient<OrchestratorExample>()                       │
-│    ... (register all example classes)                                 │
-│    serviceProvider.BuildServiceProvider()                             │
+│    services.GetServices(includeHealthChecksUI: false)                │
+│    AddConsoleServices(services)   (23 examples + App)                │
+│    services.BuildValidatedServiceProvider()                          │
+│      (ValidateScopes + ValidateOnBuild)                              │
 │    → Start hosted services (skill seeding, MCP connections)          │
-│    → Route to example or interactive menu                            │
+│    → OpenSessionAsync: resolve App in one session-wide scope         │
+│    → Route to example (--example) or interactive menu                │
 │                                                                      │
 │  ┌────────────────────────────────────────────────────────────────┐  │
 │  │  App.cs (Spectre.Console interactive menu)                     │  │
 │  │                                                                │  │
-│  │  [Agents]         Research | Orchestrator | Meta-Optimizer     │  │
-│  │  [Retrieval]      RAG Pipeline Demo                           │  │
-│  │  [Advanced]       MCP Tools | Tool Converter | Persistent | A2A│  │
-│  │  [Setup]          User Secrets | Show Configuration           │  │
-│  │  Exit                                                         │  │
+│  │  [Agents]            Research | Orchestrator | Magentic        │  │
+│  │                      Persistent | A2A | A2A SRE-to-Workspace   │  │
+│  │  [RAG & Retrieval]   RAG Pipeline | Multi-Source               │  │
+│  │  [Knowledge Graph]   Memory | Compliance                       │  │
+│  │  [Governance &       Response Sanitization | Escalation &      │  │
+│  │   Safety]            Approvals | Pipeline Behaviors            │  │
+│  │  [Skills & Tools]    Skills Discovery | Tool Converter |       │  │
+│  │                      MCP Tools | Sandbox Capabilities          │  │
+│  │  [Observability]     Drift | Learnings Log | Budget & Health   │  │
+│  │  [Optimization]      Meta-Harness Optimizer | Skill Training   │  │
+│  │  [Setup]             User Secrets | Show Configuration         │  │
+│  │  Exit                                                          │  │
 │  └────────────────────────────────────────────────────────────────┘  │
 └──────────────────────────────────────────────────────────────────────┘
                               │
@@ -36,11 +43,13 @@ When you run it, you see a selection menu with categorized choices. Pick an exam
          Application.Core → Infrastructure.AI → Azure OpenAI / MCP / Tools
 ```
 
-Unlike AgentHub (which uses `IHost` and ASP.NET Core), ConsoleUI uses a bare `ServiceCollection` + `ServiceProvider`. It manually starts hosted services (skill seeding, etc.) since there's no generic host to do it automatically.
+Unlike AgentHub (which uses `IHost` and ASP.NET Core), ConsoleUI uses a bare `ServiceCollection` + `ServiceProvider`. It manually starts hosted services (skill seeding, etc.) since there's no generic host to do it automatically, and resolves `App` inside one session-wide service scope, because some examples need scoped services and the provider is built with `ValidateScopes`.
 
 ## Key Concepts
 
-### The Nine Examples
+### The Examples
+
+There are 23 examples, grouped in the menu as shown above; each can also be run directly with `--example <name>` (see [Command-Line Interface](#command-line-interface)). The agent examples (Research, Orchestrator, Magentic, Persistent, A2A) call your configured AI backend; most of the others exercise one subsystem in-process, and Skill Training runs on deterministic stubs.
 
 #### Research Agent (Start Here)
 
@@ -52,7 +61,7 @@ dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --exampl
 
 #### Orchestrator Agent (Multi-Agent)
 
-The flagship demo. Decomposes a complex task into subtasks, assigns each to specialist sub-agents, runs them independently, and synthesizes results. Exercises `RunConversationCommand` with nested `ExecuteAgentTurnCommand` calls.
+The flagship demo. Decomposes a complex task into subtasks, assigns each to specialist sub-agents, runs them independently, and synthesizes results. Sends `RunOrchestratedTaskCommand`, whose handler runs each subtask as a `RunConversationCommand` (each turn an `ExecuteAgentTurnCommand`).
 
 #### RAG Pipeline Demo
 
@@ -76,11 +85,67 @@ Displays the local agent's capability card, discovers remote agents via `.well-k
 
 #### Setup User Secrets
 
-Interactive wizard that configures `dotnet user-secrets` for the harness: API endpoint, API key, deployment name, and other required settings.
+Interactive wizard that configures `dotnet user-secrets` for the harness. You pick from eight categories (AI provider, Azure AI Foundry, the GitHub, Jira, Azure DevOps and Slack connectors, observability, and Azure infrastructure), and it runs `dotnet user-secrets set ... --project src/Content/Presentation/Presentation.ConsoleUI`, a path relative to the repository root, so start the console from the repo root.
 
 #### Meta-Harness Optimizer
 
 An advanced demo that uses an agent to analyze and optimize the harness's own configuration, demonstrating self-referential agent capabilities.
+
+#### Magentic Orchestration
+
+Builds a workflow with a manager agent and two participants, runs it through `IMagenticOrchestrator`, and prints the round and reset counts and the completion reason.
+
+#### A2A SRE-to-Workspace
+
+An SRE agent sends a search-tickets request to a Workspace agent over the harness's A2A surface. Both agents run in the same process; the message envelope has the same shape as the cross-process transport.
+
+#### Multi-Source Retrieval
+
+Runs queries through `IMultiSourceOrchestrator`, from a vector-only query to vector, graph and web sources in parallel (you pick the scenario from a menu), and shows retrieval cost tracking (`IRetrievalCostTracker`).
+
+#### Knowledge Graph Memory
+
+The `IKnowledgeMemory` lifecycle: Remember, Recall, Forget and Improve, with the session cache and feedback-weighted learning.
+
+#### Knowledge Graph Compliance
+
+Provenance stamping, knowledge-scope validation, right-to-erasure (`IErasureOrchestrator`) and retention policies. Cross-tenant isolation of the graph store itself is opt-in (`AppConfig:AI:Rag:GraphRag:MultiTenantIsolation`, default `false`).
+
+#### Response Sanitization
+
+Calls the response sanitizers directly on sample output to show credential redaction, prompt-injection scrubbing and exfiltration-URL detection, and how the composite sanitizer combines their findings.
+
+#### Escalation & Approvals
+
+Multi-approval escalations with AnyOf, AllOf and Quorum strategies: creating an approval, submitting decisions, cancelling, and listing pending escalations.
+
+#### Pipeline Behaviors
+
+Prints a hand-written, illustrative list of MediatR pipeline behaviors (it is not read from the registered pipeline and is incomplete), then calls the response sanitizers directly on sample credential leaks, injection and exfiltration.
+
+#### Skills Discovery & Budget
+
+Lists the discovered skills as metadata, previews the full instructions of two of them, and tracks a context budget (`IContextBudgetTracker`).
+
+#### Sandbox Capabilities
+
+Calls `ICapabilityEnforcer` directly to show capability-based tool permissions and permission-profile resolution, where a deny overrides an allow.
+
+#### Drift Detection
+
+EWMA-based quality drift monitoring: a baseline, normal operation, then degradation through the severity levels None, Warn, Alert and Escalate.
+
+#### Learnings Log
+
+Saves learnings, searches them by category, updates feedback weights, soft-deletes entries, and shows the decay tiers.
+
+#### Budget & Health Tracking
+
+Budget tracking states (Clear, Warning, Critical), session health scoring (Green, Yellow, Red), and agent configuration reporting.
+
+#### Skill Training (SkillOpt)
+
+Runs the skill-training loop end to end with deterministic stubs for `IRolloutRunner` and `IPatchProposer`, so no model is called. It validates `TrainSkillCommand` itself before calling the handler directly.
 
 ### Command-Line Interface
 
@@ -98,11 +163,27 @@ dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --exampl
 dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example a2a
 dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example setup-secrets
 dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example optimize
+dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example knowledge-graph-memory
+dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example knowledge-graph-compliance
+dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example governance-sanitization
+dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example escalation-approvals
+dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example skills-discovery
+dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example drift-detection
+dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example learnings-log
+dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example observability-budget
+dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example multi-source-retrieval
+dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example sandbox-capabilities
+dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example pipeline-behaviors
+dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example skill-training
+dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example magentic
+dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example a2a-sre-workspace
 ```
+
+Example names are case-insensitive; an unknown name prints "Unknown example: <name>".
 
 ### Configuration Display
 
-The "Show Configuration" menu option renders a formatted table showing current `AppConfig` values: deployment name, AI Foundry endpoint, MCP server count, A2A status, logging paths, cache type, and OTel sampling state.
+The "Show Configuration" menu option renders a formatted table showing current `AppConfig` values: default deployment, AI Foundry endpoint, A2A enabled, MCP server name, MCP server count, logs path, and cache type.
 
 ## Project Structure
 
@@ -120,7 +201,21 @@ Presentation.ConsoleUI/
 │   ├── PersistentAgentExample.cs        Azure AI Foundry persistent agents
 │   ├── A2AExample.cs                    Agent-to-Agent discovery + delegation
 │   ├── SetupSecretsExample.cs           User secrets configuration wizard
-│   └── OptimizeExample.cs              Meta-harness self-optimization
+│   ├── OptimizeExample.cs               Meta-harness self-optimization
+│   ├── MagenticOrchestrationExample.cs  Magentic manager + participants
+│   ├── A2ASreToWorkspaceExample.cs      In-process A2A SRE → Workspace call
+│   ├── MultiSourceRetrievalExample.cs   Parallel multi-source retrieval + cost
+│   ├── KnowledgeGraphMemoryExample.cs   Remember / Recall / Forget / Improve
+│   ├── KnowledgeGraphComplianceExample.cs Provenance, erasure, retention
+│   ├── GovernanceSanitizationExample.cs Response sanitizers
+│   ├── EscalationApprovalsExample.cs    AnyOf / AllOf / Quorum approvals
+│   ├── PipelineBehaviorsExample.cs      Illustrative behavior list + sanitizers
+│   ├── SkillsDiscoveryExample.cs        Skill metadata + context budget
+│   ├── SandboxCapabilitiesExample.cs    Capability enforcement + profiles
+│   ├── DriftDetectionExample.cs         EWMA drift severity levels
+│   ├── LearningsLogExample.cs           Learnings save / search / decay
+│   ├── ObservabilityBudgetExample.cs    Budget states + session health
+│   └── SkillTrainingExample.cs          Skill-training loop on stubs
 ├── App.cs                               Interactive Spectre.Console menu + config viewer
 ├── Program.cs                           Entry point, DI composition, CLI routing
 ├── appsettings.json                     Default configuration
@@ -155,7 +250,11 @@ Uses the same `appsettings.json` structure as AgentHub. Key settings:
       },
       "Agents": { "BasePath": "agents" },
       "Skills": { "BasePath": "skills" },
-      "McpServers": { "Servers": [] }
+      "McpServers": {
+        "Servers": {
+          "my-server": { "Type": "Http", "Url": "http://localhost:<port>/<path>" }
+        }
+      }
     },
     "Logging": { "PipeName": "AgenticHarnessLogs.ConsoleUI" }
   }
@@ -197,7 +296,7 @@ dotnet run --project src/Content/Presentation/Presentation.LoggerUI
 ### Adding a New Example
 
 1. Create `Examples/MyNewExample.cs` implementing a `RunAsync()` method
-2. Register it in `Program.cs`: `services.AddTransient<MyNewExample>()`
+2. Register it in `Program.AddConsoleServices`: `services.AddTransient<MyNewExample>()` (the composition tests check every example is registered and resolves)
 3. Inject it into `App.cs` constructor
 4. Add menu entry in `MainMenuAsync()` and case in the switch
 5. Add CLI routing in `RunExampleAsync()` and `Program.Main()` docs
@@ -205,9 +304,8 @@ dotnet run --project src/Content/Presentation/Presentation.LoggerUI
 ### Debugging Agent Behavior
 
 1. Run LoggerUI in a second terminal for structured logs
-2. Set `"LogLevel": { "Default": "Debug" }` in `appsettings.Development.json`
-3. Use the Research Agent example -- simplest agent loop with full tracing
-4. Check `traces/executions/` folder for execution manifests (JSON trace output)
+2. Use the Research Agent example -- simplest agent loop with full tracing
+3. Check `traces/executions/` folder for execution manifests (JSON trace output)
 
 ## Dependencies
 
@@ -229,7 +327,7 @@ dotnet test src/AgenticHarness.slnx --filter "FullyQualifiedName~Presentation.Co
 ```
 
 **Coverage areas:**
-- CLI argument parsing (`--example` routing)
-- Example class DI resolution
-- Configuration display formatting
-- Error handling (missing secrets, unreachable endpoints)
+- Composition: the `App` menu and every example are registered and resolve inside the console's session scope
+- The shipped `agents` folder holds the agents the examples use
+- Skill Training example: validates `TrainSkillCommand` before dispatching to the handler
+- Package skew: every cross-assembly call resolves against the version the host loads

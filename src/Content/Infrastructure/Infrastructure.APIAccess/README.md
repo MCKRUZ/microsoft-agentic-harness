@@ -1,17 +1,25 @@
 # Infrastructure.APIAccess
 
-The HTTP pipeline and authorization layer for the Agentic Harness. Every outgoing HTTP call flows through this project's delegating handler chain (correlation, compression, logging, user-agent), and every API endpoint optionally uses its permission-based authorization system. It also provides production-ready server configuration: Kestrel limits, API versioning, Swagger/OpenAPI generation, rate limiting, CORS policies, and Polly resilience pipelines.
+The HTTP pipeline and authorization layer for the Agentic Harness. Every `HttpClient` created through `IHttpClientFactory` runs this project's delegating handler chain (correlation, logging, user-agent), its Polly resilience pipeline and a decompressing primary handler. It also provides a permission-based authorization system that an API endpoint can opt into: the policy provider and handler are registered, but no shipped controller or endpoint carries `[PermissionAuthorize]` yet (search basis). Finally it provides server configuration extensions (Kestrel limits, API versioning, Swagger/OpenAPI generation, a fixed-window rate limiter, CORS policies), which are opt-in: no shipped host calls them.
 
-This project sits in the Infrastructure layer. It references `Application.Common` for configuration DTOs and `Infrastructure.Common` for endpoint filters. It is consumed exclusively by `Presentation.Common`, which wraps its extension methods into a single facade call.
+This project sits in the Infrastructure layer. It references `Application.Common` (which brings in the `Domain.Common` configuration types) and `Infrastructure.Common` for endpoint filters. It is consumed only by `Presentation.Common`. Every engine host (ConsoleUI, AgentHub, ExecutionApi, FoundryHost, EvalRunner) calls `GetServices`, which runs `AddGlobalProjectDependencies`, which calls `AddInfrastructureApiAccessDependencies()`. `Presentation.Common`'s `AddPresentationCommonDependencies` wraps the server configuration extensions, but no shipped host calls it.
 
 ## Architecture Context
 
 ```
-Presentation.AgentHub (Program.cs)
+Engine host (ConsoleUI, AgentHub, ExecutionApi, FoundryHost, EvalRunner)
         |
         v
-Presentation.Common.DependencyInjection
-  calls AddPresentationCommonDependencies(httpConfig)
+Presentation.Common: GetServices -> AddGlobalProjectDependencies
+        |
+        v
+Infrastructure.APIAccess.DependencyInjection.AddInfrastructureApiAccessDependencies()
+  - AddDefaultCorrelationId, AddMemoryCache, ApiEndpointResolverService
+  - AddDefaultHttpClient()  [handler pipeline + resilience]
+  - PermissionPolicyProvider + PermissionAuthHandler
+
+Opt-in, no shipped host caller:
+Presentation.Common.DependencyInjection.AddPresentationCommonDependencies(httpConfig)
         |
         v
 Infrastructure.APIAccess.Common.Extensions.IServiceCollectionExtensions
@@ -20,14 +28,9 @@ Infrastructure.APIAccess.Common.Extensions.IServiceCollectionExtensions
   - AddCustomSwaggerGen(httpConfig)
   - AddCustomRateLimiter()
   - AddCustomCorsPolicy(httpConfig)
-        |
-Infrastructure.APIAccess.DependencyInjection
-  - AddDefaultHttpClient()  [handler pipeline + resilience]
-  - PermissionPolicyProvider + PermissionAuthHandler
-        |
-        v
-Domain.Common.Config.Http  (configuration POCOs)
-Application.Common         (exception types, IIdentityService)
+
+Domain.Common.Config.Http  (configuration POCOs, via Application.Common)
+Application.Common         (exception types)
 Infrastructure.Common      (HttpAuthEndpointFilter, ClaimExtensions)
 ```
 
@@ -63,12 +66,14 @@ builder.RequireAuthenticatedUser();
 
 ### HTTP Client Handler Pipeline
 
-Every `HttpClient` created via `IHttpClientFactory` inherits four delegating handlers in this order:
+Every `HttpClient` created via `IHttpClientFactory` inherits this chain from `AddDefaultHttpClient()` (outermost first):
 
-1. **CorrelationIdDelegatingHandler** -- reads the current request's correlation ID and attaches it to the outgoing request header, enabling distributed tracing across Azure OpenAI, MCP servers, and Content Safety calls.
-2. **LoggingDelegatingHandler** -- logs method + URI at Debug level for troubleshooting without Fiddler.
-3. **UserAgentDelegatingHandler** -- stamps outgoing requests with `{ProductName}/{Version} ({OS})` derived from assembly metadata.
-4. **DefaultHttpClientHandler** -- configures Brotli/Deflate/GZip decompression. In Development, bypasses certificate validation for self-signed localhost certs.
+1. **Correlation ID forwarding** (`AddCorrelationIdForwarding()` from the `CorrelationId` package).
+2. **CorrelationIdDelegatingHandler** -- reads the current request's correlation ID and attaches it to the outgoing request header if it is not already there, enabling distributed tracing across Azure OpenAI, MCP servers, and Content Safety calls.
+3. **LoggingDelegatingHandler** -- logs the whole `HttpRequestMessage` (method, URI, version and headers) at Debug level for troubleshooting without Fiddler.
+4. **UserAgentDelegatingHandler** -- stamps outgoing requests with `{ProductName}/{Version} ({OS})` derived from assembly metadata.
+5. **Resilience pipeline** (`harness-http`, see below) -- the innermost handler, so retries happen inside it and the handlers above run once per logical request, not once per attempt.
+6. **DefaultHttpClientHandler** (primary handler) -- configures Brotli/Deflate/GZip decompression. Default clients never bypass certificate validation. Typed clients registered with the harness's `AddHttpClient<TClient, TImplementation, TClientOptions>()` get a handler built from their `HttpClientConfig`, which accepts every certificate when `HttpClientConfig.Environment` is `"Development"`. That setting defaults to `"Development"` and is unrelated to `ASPNETCORE_ENVIRONMENT`, so set it explicitly for such clients.
 
 ### Polly Resilience Pipeline
 
@@ -79,7 +84,7 @@ not attach it a second time per client, or retries compound multiplicatively):
 
 | Strategy | Behavior | Config Source |
 |----------|----------|---------------|
-| Total Timeout | Bounds the whole operation across all attempts + backoff; `HttpClient.Timeout` is set to infinite so it cannot race the pipeline and truncate the retry budget | `HttpTimeout.TotalTimeout` (computed from the retry budget when unset) |
+| Total Timeout | Bounds the whole operation across all attempts + backoff. For default clients `HttpClient.Timeout` is set to infinite so it cannot race the pipeline and truncate the retry budget; typed clients registered with the harness's 3-type-parameter `AddHttpClient` set `HttpClient.Timeout` to their `HttpClientConfig.Timeout` (default 30s) instead | `HttpTimeout.TotalTimeout` (computed from the retry budget when unset) |
 | Retry | Exponential backoff + jitter for `SocketException`, `HttpRequestException`, `TimeoutRejectedException` — **idempotent methods only (GET/HEAD/OPTIONS)**. POST/PATCH/PUT/DELETE are never retried: a transient failure can surface after the server already processed the request, so a retry would duplicate side effects. Circuit-breaker and rate-limiter rejections are not retried — they come from strategies inside this same pipeline | `HttpRetry.Count`, `HttpRetry.Delay` |
 | Per-Attempt Timeout | Cancels a single slow attempt so the retry strategy can start the next one | `HttpTimeout.Timeout` |
 | Circuit Breaker | Opens after failure ratio exceeds threshold; 30s sampling window | `HttpCircuitBreaker.FailureRatio`, `.DurationOfBreak` |
@@ -91,9 +96,11 @@ restriction above.
 
 ### API Endpoint Resolution
 
-`ApiEndpointResolverService` provides health-check-based service discovery. When `EnableServiceDiscovery` is true in a client config, it tests all endpoints (primary + alternatives) with a `HEAD` request and picks the fastest healthy one. Results are cached per `CacheDuration`.
+`ApiEndpointResolverService` provides health-check-based service discovery. `ResolveEndpoint<T>()` has no production caller (search basis); the typed-client helper calls only `GetClientConfig<T>()`, which throws `ArgumentException` for every section name until you add a case for your client. When a client config has `EnableServiceDiscovery` set to true **and** at least one entry in `AlternativeEndpoints`, `ResolveEndpoint<T>()` sends `HEAD {endpoint}{HealthCheckPath}` (default `/health`, `HealthCheckTimeout` default 10s) to the primary and every alternative endpoint and picks the fastest healthy one, falling back to `BaseAddress`. Results are cached per `CacheDuration`.
 
 ### Server Configuration Extensions
+
+These are opt-in: they run only through `AddPresentationCommonDependencies`, which no shipped host calls. AgentHub uses its own CORS policy (`AgentHubCors`, from `AppConfig:AgentHub:Cors:AllowedOrigins`) and its own rate limiter.
 
 | Method | What It Configures |
 |--------|-------------------|
@@ -125,7 +132,7 @@ Infrastructure.APIAccess/
 │       └── EndpointFilterHelper.cs            Factory: error + auth filter arrays
 ├── Handlers/
 │   ├── CorrelationIdDelegatingHandler.cs      Propagates X-Correlation-Id
-│   ├── DefaultHttpClientHandler.cs            Decompression + dev cert bypass
+│   ├── DefaultHttpClientHandler.cs            Decompression + cert bypass for typed clients when Environment = Development
 │   ├── LoggingDelegatingHandler.cs            Debug-level request logging
 │   └── UserAgentDelegatingHandler.cs          Assembly-derived User-Agent
 ├── Services/
@@ -137,17 +144,17 @@ Infrastructure.APIAccess/
 
 | Type | Purpose | Consumed By |
 |------|---------|-------------|
-| `PermissionAuthorizeAttribute` | Declarative permission enforcement | Any API controller/endpoint |
+| `PermissionAuthorizeAttribute` | Declarative permission enforcement | Any API controller/endpoint (no shipped one uses it yet) |
 | `PermissionPolicyProvider` | Runtime policy creation | ASP.NET Core auth middleware |
 | `PermissionAuthHandler` | Claims-based permission evaluation | ASP.NET Core auth middleware |
-| `ApiEndpointResolverService` | Health-check endpoint resolution | Typed HTTP client registration |
-| `IServiceCollectionExtensions` | Server config (Kestrel, CORS, Swagger, etc.) | `Presentation.Common.DependencyInjection` |
-| `EndpointFilterHelper` | Pre-built auth + error filter arrays | Minimal API endpoint registration |
+| `ApiEndpointResolverService` | Health-check endpoint resolution; typed-client config lookup | Typed HTTP client registration (`GetClientConfig<T>()` only) |
+| `IServiceCollectionExtensions` | Server config (Kestrel, CORS, Swagger, etc.) and the HTTP client defaults | `Presentation.Common.DependencyInjection` (opt-in server config); `AddInfrastructureApiAccessDependencies` (HTTP client defaults) |
+| `EndpointFilterHelper` | Pre-built auth + error filter arrays | Minimal API endpoint registration (no shipped endpoint uses it, search basis) |
 | `DefaultHttpClientHandler` | Primary message handler for all clients | `IHttpClientFactory` pipeline |
 
 ## Configuration
 
-All configuration lives under `AppConfig:Http` in appsettings.json:
+All configuration lives under `AppConfig:Http` in appsettings.json. `Policies` is read by the live resilience pipeline. `CorsAllowedOrigins`, `Authorization` and `HttpSwagger` are read only by opt-in pieces (`AddCustomCorsPolicy`, `DynamicCorsMiddleware`, the endpoint filters, `AddCustomSwaggerGen`) that no shipped host wires; AgentHub's CORS origins come from `AppConfig:AgentHub:Cors:AllowedOrigins`.
 
 ```json
 {
@@ -198,9 +205,9 @@ dotnet run --project src/Content/Presentation/Presentation.AgentHub
 
 ### Adding a New Typed HTTP Client
 
-1. Define a config class in `Domain.Common.Config.Http` extending `HttpClientConfig`
+1. Define a config class in `Domain.Common.Config.Http` extending `HttpClientConfig`. Set its `Environment` explicitly: it defaults to `"Development"`, which turns off certificate validation for the client.
 2. Add a section name constant in `ApiAccessConstants.cs`
-3. Map it in `ApiEndpointResolverService.GetClientConfig<T>()`
+3. Add a case for it in `ApiEndpointResolverService.GetClientConfig<T>()` (required: the method has no cases and throws for every section name)
 4. Register in the consuming project:
 
 ```csharp
@@ -210,7 +217,7 @@ services.AddHttpClient<IMyService, MyService, MyServiceConfig>(
 
 ### Adding a New CORS Policy
 
-Add a new `options.AddPolicy(...)` block in `AddCustomCorsPolicy()` and reference the policy name from `PolicyNameConstants` in Domain.Common.
+Add a new `options.AddPolicy(...)` block in `AddCustomCorsPolicy()` and reference the policy name from `PolicyNameConstants` in Domain.Common. `AddCustomCorsPolicy()` is opt-in (no shipped host calls `AddPresentationCommonDependencies`), and a policy applies only where the host calls `UseCors(name)` or `RequireCors(name)`. To change AgentHub's CORS, set `AppConfig:AgentHub:Cors:AllowedOrigins` instead.
 
 ### Adding a New Permission Level
 
@@ -221,7 +228,7 @@ Add a new `options.AddPolicy(...)` block in `AddCustomCorsPolicy()` and referenc
 ## Dependencies
 
 **Project References:**
-- `Application.Common` -- `HttpConfig`, `HttpClientConfig`, `AuthPermissions` enum, exception types
+- `Application.Common` -- exception types; brings in `Domain.Common`, home of `HttpConfig`, `HttpClientConfig`, `HttpAuthorizationConfig` and the `AuthPermissions` enum
 - `Infrastructure.Common` -- `HttpAuthEndpointFilter`, `HttpErrorEndpointFilter`, `ClaimExtensions`
 
 **NuGet Packages:**

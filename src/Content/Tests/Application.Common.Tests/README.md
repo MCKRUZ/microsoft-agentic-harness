@@ -2,34 +2,38 @@
 
 ## What This Tests
 
-Unit tests for the **Application.Common** project — the shared application layer containing MediatR pipeline behaviors (caching, validation, authorization, timeout, tracing), logging infrastructure (file loggers, ring buffers, structured JSON, named pipes), and utility helpers (YAML frontmatter parsing, embedded resources, cache options). These tests ensure cross-cutting concerns work correctly independent of any AI-specific logic.
+Unit tests for the **Application.Common** project — the shared application layer containing MediatR pipeline behaviors (caching, validation, authorization, idempotency, timeout, tracing), logging infrastructure (file loggers, ring buffers, structured JSON, named pipes, redacting loggers), the Azure credential factory, the unauthenticated-mode startup guard, trace-context propagation, and utility helpers (YAML frontmatter parsing, embedded resources, cache options). These tests ensure cross-cutting concerns work correctly independent of any AI-specific logic.
 
 ## Test Organization
 
-Files are organized by concern area: `MediatRBehaviors/`, `Logging/`, `Helpers/`, `Exceptions/`. Each test class maps 1:1 to a production class. Naming convention: `MethodName_Scenario_ExpectedResult`.
+Files are organized by concern area: `MediatRBehaviors/`, `Logging/`, `Helpers/`, `Exceptions/`, `Extensions/`, `Factories/`, `Hosting/`, and `Services/Telemetry/`. Most test classes map 1:1 to a production class. Naming convention: `MethodName_Scenario_ExpectedResult`.
 
-## All Test Classes
+## Key Test Classes
 
-| Test Class | What It Tests | Approx Test Count | Unit/Integration |
-|------------|---------------|-------------------|------------------|
-| `CachingBehaviorTests` | HybridCache integration: miss/hit, invalidation | 4 | Unit |
-| `AuthorizationBehaviorTests` | Claims-based authorization enforcement | 4 | Unit |
-| `RequestTracingBehaviorTests` | Distributed tracing propagation through pipeline | 3 | Unit |
-| `RequestValidationBehaviorTests` | FluentValidation pipeline integration | 4 | Unit |
-| `TimeoutBehaviorTests` | Request timeout enforcement | 3 | Unit |
-| `CallbackLoggerProviderTests` | Callback-based logger creation and dispatch | 4 | Unit |
-| `ExecutionScopeProviderTests` | Execution scope lifecycle management | 3 | Unit |
-| `FileLoggerProviderTests` | File-based structured log writing | 4 | Unit |
-| `InMemoryRingBufferLoggerProviderTests` | Bounded ring buffer log retention | 4 | Unit |
-| `LogEntryFactoryTests` | LogEntry construction from log events | 3 | Unit |
-| `LoggingHelperTests` | Logging utility methods | 3 | Unit |
-| `NamedPipeLoggerProviderTests` | Named pipe transport for real-time log streaming | 4 | Unit |
-| `StructuredJsonLoggerProviderTests` | JSON-formatted structured logging output | 4 | Unit |
-| `CacheOptionsHelperTests` | Cache entry options factory | 3 | Unit |
-| `EmbeddedResourceHelperTests` | Assembly embedded resource extraction | 3 | Unit |
-| `YamlFrontmatterHelperTests` | YAML frontmatter parsing from markdown | 4 | Unit |
-| `ExceptionTypesTests` | Custom exception hierarchy validation | 4 | Unit |
-| `_SmokeTests` | Assembly load and basic wiring | 2 | Unit |
+| Test Class | What It Tests | Unit/Integration |
+|------------|---------------|------------------|
+| `CachingBehaviorTests` | HybridCache integration: miss/hit, invalidation | Unit |
+| `AuthorizationBehaviorTests` | Claims-based authorization enforcement | Unit |
+| `IdempotencyBehaviorTests` | Per-user idempotency key: replayed requests get the cached response | Unit |
+| `IdempotencySecurityTests` | Keys scoped per user, concurrent duplicates run once, idempotency runs after authorization | Unit |
+| `IdempotencyWiringTests` | Behavior is registered, failures are not cached, ordered after authorization | Unit |
+| `RequestTracingBehaviorTests` | Distributed tracing propagation through pipeline | Unit |
+| `RequestValidationBehaviorTests` | FluentValidation pipeline integration | Unit |
+| `TimeoutBehaviorTests` | Request timeout enforcement | Unit |
+| `CallbackLoggerProviderTests` | Callback-based logger creation and dispatch | Unit |
+| `ExecutionScopeProviderTests` | Execution scope lifecycle management | Unit |
+| `FileLoggerProviderTests` | File-based structured log writing | Unit |
+| `InMemoryRingBufferLoggerProviderTests` | Bounded ring buffer log retention | Unit |
+| `LogEntryFactoryTests` | LogEntry construction from log events | Unit |
+| `LoggingHelperTests` | Logging utility methods | Unit |
+| `NamedPipeLoggerProviderTests` | Named pipe transport for real-time log streaming | Unit |
+| `StructuredJsonLoggerProviderTests` | JSON-formatted structured logging output | Unit |
+| `RedactingLoggerTests` | Message and exception text redacted before reaching local log sinks | Unit |
+| `CacheOptionsHelperTests` | Cache entry options factory | Unit |
+| `EmbeddedResourceHelperTests` | Assembly embedded resource extraction | Unit |
+| `YamlFrontmatterHelperTests` | YAML frontmatter parsing from markdown | Unit |
+| `ExceptionTypesTests` | Custom exception hierarchy validation | Unit |
+| `SmokeTests` (`_SmokeTests.cs`) | Assembly load and basic wiring | Unit |
 
 ## Testing Patterns and Example
 
@@ -76,10 +80,10 @@ dotnet test src/Content/Tests/Application.Common.Tests/Application.Common.Tests.
 dotnet test src/Content/Tests/Application.Common.Tests/Application.Common.Tests.csproj --collect:"XPlat Code Coverage"
 
 # Single class
-dotnet test --filter "FullyQualifiedName~CachingBehaviorTests"
+dotnet test src/Content/Tests/Application.Common.Tests/Application.Common.Tests.csproj --filter "FullyQualifiedName~CachingBehaviorTests"
 
 # Single test
-dotnet test --filter "FullyQualifiedName~CachingBehaviorTests.Handle_CacheableQuery_CacheMiss_CallsHandlerAndStoresResult"
+dotnet test src/Content/Tests/Application.Common.Tests/Application.Common.Tests.csproj --filter "FullyQualifiedName~CachingBehaviorTests.Handle_CacheableQuery_CacheMiss_CallsHandlerAndStoresResult"
 ```
 
 ## How to Add a New Test
@@ -119,7 +123,7 @@ public class NewBehaviorTests
 }
 ```
 
-5. Run tests to verify: `dotnet test --filter "FullyQualifiedName~NewBehaviorTests"`
+5. Run tests to verify: `dotnet test src/Content/Tests/Application.Common.Tests/Application.Common.Tests.csproj --filter "FullyQualifiedName~NewBehaviorTests"`
 
 ## Shared Helpers and Fixtures
 

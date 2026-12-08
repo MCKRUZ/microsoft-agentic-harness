@@ -69,7 +69,7 @@ var final = await mediator.Send(getOrderQuery)
     .ThenBind(order => SaveOrderAsync(order));
 ```
 
-The `ResultFailureType` enum maps failures to HTTP status codes and agent recovery strategies: `Validation` (400), `Unauthorized` (401), `Forbidden` (403), `NotFound` (404), `ContentBlocked`, `PermissionRequired`, `GovernanceBlocked`.
+The `ResultFailureType` enum maps failures to HTTP status codes and agent recovery strategies: `General`, `Validation` (400), `Unauthorized` (401), `Forbidden` (403), `NotFound` (404), `Conflict` (409), `ContentBlocked`, `PermissionRequired`, `GovernanceBlocked`, `PendingApproval`.
 
 ### The Configuration Hierarchy
 
@@ -90,7 +90,7 @@ public class MyService(IOptionsMonitor<AppConfig> config)
 }
 ```
 
-The hierarchy covers: AI (agents, MCP, RAG, permissions, hooks), Azure (Entra, Key Vault, AppInsights), Cache, Connectors (GitHub, Jira, Slack), HTTP (resilience, OpenAPI), Infrastructure (state, content), Observability (sampling, PII, exporters), and MetaHarness (optimization loop).
+The hierarchy has 11 top-level sections: Common, Logging, Agent, Http (resilience, OpenAPI), Infrastructure (state, content, file-system tool paths, data at rest), Connectors (GitHub, Jira, Azure DevOps, Slack), Observability (exporters, PII filtering, rate limiting, LLM pricing), AI (agents, MCP, RAG, permissions, hooks), Azure (Entra, Key Vault, AppInsights), Cache, and MetaHarness (optimization loop).
 
 ### Workflow State Machine
 
@@ -101,12 +101,12 @@ The `IStateManager` interface and its supporting types define a generic workflow
 await stateManager.TransitionAsync("workflow-1", "analysis-node", "completed");
 
 // Evaluate a decision gate:
-var framework = skill.DecisionFramework;
+var framework = new DecisionFramework { PossibleOutcomes = ["go", "conditional_go", "no_go"] };
 if (framework.IsValidOutcome("go"))
     await stateManager.TransitionAsync(workflowId, nodeId, "go");
 ```
 
-The `DecisionFramework` class encapsulates rule-based decisions parsed from SKILL.md files -- conditions map to outcomes (go/conditional_go/no_go) making validation gates fully configurable without code changes.
+The `DecisionFramework` class encapsulates rule-based decisions -- conditions map to outcomes (go/conditional_go/no_go). `SkillDefinition` has a `DecisionFramework` property, but the SKILL.md parser never fills it, so it is always `null` for loaded skills; build a `DecisionFramework` in code if you need a decision gate.
 
 ### Input Security
 
@@ -142,22 +142,27 @@ Domain.Common/
 │   ├── Http/                    # Client configs, OpenAPI, resilience policies (retry, circuit breaker)
 │   ├── Infrastructure/          # State management, content providers
 │   ├── MetaHarness/             # Automated optimization loop config
-│   ├── Observability/           # Exporters, sampling, PII filtering, rate limiting, LLM pricing
-│   └── AppConfig.cs             # Root configuration object
-├── Constants/                   # ClaimConstants, PolicyNameConstants (auth)
+│   ├── Observability/           # Exporters, PII filtering, rate limiting, LLM pricing, budget tracking, SLOs
+│   ├── AppConfig.cs             # Root configuration object
+│   └── RetentionPeriodConfig.cs # How long a store keeps a record before a background sweep deletes it
+├── Compliance/                  # Personal-data erasure and export types (ErasureSubject, PersonalDataExport, store attributes)
+├── Constants/                   # ClaimConstants, PolicyNameConstants (auth); AuditQueryDefaults, ComplianceReportDefaults
 ├── Enums/                       # AuthPermissions
 ├── Extensions/
 │   ├── EnumExtensions.cs        # Display name from attributes
 │   ├── ResultExtensions.cs      # Map, Bind, Ensure, OnSuccess, OnFailure, async variants
 │   └── StringExtensions.cs      # Common string utilities
-├── Helpers/
+├── Helpers/                     # Selected files:
+│   ├── ConfiguredPath.cs              # Normalizes an operator-configured path for path checks
+│   ├── IdentifierSanitizer.cs         # Narrows identifiers to letters, digits, underscore, hyphen
 │   ├── JsonAlphabetizerHelper.cs      # Deterministic JSON key ordering
+│   ├── PathScope.cs                   # Shared "is this path under that directory?" checks
 │   ├── ResultHelper.cs                # Reflection-based Result<T> factory for pipeline behaviors
 │   └── SecureInputValidatorHelper.cs  # Input sanitization (shell injection, path traversal)
 ├── Logging/
 │   ├── ExecutionScope.cs        # Structured context record (traceId, user, agent, step)
 │   └── FileLoggerOptions.cs     # File logger configuration
-├── MetaHarness/                 # Evaluation, regression, snapshot models (12 types)
+├── MetaHarness/                 # Evaluation, regression, snapshot models (14 types)
 ├── Middleware/                  # GlobalErrorHandlerOptions
 ├── Models/
 │   ├── Api/EndpointHealthResult.cs  # Health check response shape
@@ -190,10 +195,10 @@ Domain.Common/
 | **Configuration** | | |
 | `AppConfig` | Root config object | All services via `IOptionsMonitor<AppConfig>` |
 | `AIConfig` | AI subsystem config (MCP, RAG, agents, permissions) | AgentFactory, RAG orchestrator, MCP server |
-| `ObservabilityConfig` | Sampling, PII, exporters | OTel pipeline setup |
+| `ObservabilityConfig` | Exporters, PII filtering, rate limiting | OTel pipeline setup |
 | **Workflow** | | |
-| `IStateManager` | Workflow persistence contract | RunOrchestratedTask handler |
-| `DecisionFramework` | Configurable decision gates | Validation skills |
+| `IStateManager` | Workflow persistence contract | Implemented by CompositeStateManager (the registered IStateManager) and JsonCheckpointStateManager (Infrastructure.AI) |
+| `DecisionFramework` | Configurable decision gates | `SkillDefinition.DecisionFramework` (never filled by the skill loader) |
 | `WorkflowState` | Complete workflow graph | State management implementations |
 | **Security** | | |
 | `SecureInputValidatorHelper` | Input sanitization | Tool execution, file operations |
@@ -254,8 +259,8 @@ public static Result MyNewFailure(string reason) => new(false, [reason], ResultF
 
 | Reference | Why |
 |-----------|-----|
-| `Microsoft.Extensions.Hosting.Abstractions` | `IHostedService` marker for background worker models |
-| `Microsoft.Extensions.Logging.Abstractions` | `ILogger<T>` usage in helpers without pulling the full logging stack |
+| `Microsoft.Extensions.Hosting.Abstractions` | The `Environments` constants (`HttpClientConfig` checks for `Development`) |
+| `Microsoft.Extensions.Logging.Abstractions` | The `LogLevel` type on `LogEntry` without pulling the full logging stack |
 
 No other project references. This is intentional -- Domain.Common is the foundation everything else builds on.
 

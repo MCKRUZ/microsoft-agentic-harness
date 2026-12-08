@@ -9,6 +9,7 @@ Unit and integration tests for the **Presentation.AgentHub** layer — ASP.NET C
 - **FluentAssertions** — assertion library
 - **Microsoft.AspNetCore.Mvc.Testing** — WebApplicationFactory integration tests
 - **Microsoft.AspNetCore.SignalR.Client** — SignalR hub testing
+- **Testcontainers** — real OTel Collector and Prometheus containers for `MetricsE2ETests` (needs Docker)
 - **coverlet** — code coverage
 
 ## Key Test Classes
@@ -25,7 +26,12 @@ Unit and integration tests for the **Presentation.AgentHub** layer — ASP.NET C
 
 ```bash
 dotnet test src/Content/Tests/Presentation.AgentHub.Tests
+
+# Without Docker: skip the Testcontainers-backed MetricsE2ETests (Category=E2E)
+dotnet test src/Content/Tests/Presentation.AgentHub.Tests --filter "Category!=E2E"
 ```
+
+`MetricsE2ETests` (`Telemetry/MetricsE2ETests.cs`) starts real OTel Collector and Prometheus containers through Testcontainers, so it needs Docker running. It carries `[Trait("Category", "E2E")]`; exclude it with the filter above where Docker is not available.
 
 ## Coverage
 

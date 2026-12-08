@@ -57,7 +57,7 @@ Both write to the same Zustand store (`useChatStore`), so the UI is agnostic to 
 | `useAgentsQuery` (TanStack Query) | Server state | Agent list from REST API |
 | `useMcpQuery` (TanStack Query) | Server state | MCP tools/resources/prompts |
 | `useConversationsQuery` (TanStack Query) | Server state | Conversation history list |
-| `useConfigQuery` (TanStack Query) | Server state | Auth mode, available deployments |
+| `useDeploymentsQuery` (TanStack Query, `useConfigQuery.ts`) | Server state | Available deployments (`GET /api/config/deployments`) |
 
 ### Authentication
 
@@ -78,13 +78,13 @@ This eliminates the recurring "Disconnected" bug caused by missing `.env` files.
 **Views** (`src/views/`) -- page-level route components (ChatView, AgentsView, ToolsView, etc.)
 
 **Features** (`src/features/`) -- domain-specific component groups:
-- `chat/` -- ChatPanel, ChatInput, MessageList, MessageItem, TypingIndicator, Markdown, CodeBlock
+- `chat/` -- ChatPanel, ChatInput, MessageList, MessageItem, TypingIndicator, Markdown, CodeBlock; `widgets/` renders agent-sent forms, tables and images
 - `mcp/` -- ToolsBrowser, ToolInvoker, PromptsList, ResourcesList
 - `agents/` -- AgentsList
 - `conversations/` -- ConversationSidebar
 - `commands/` -- CommandPalette
 
-**Layout** (`src/components/layout/`) -- DashboardLayout, Header, PanelView, SidebarSwitcher
+**Layout** (`src/components/layout/`) -- DashboardLayout, Header, PanelView, SidebarSwitcher, AiProviderBanner
 
 **UI primitives** (`src/components/ui/`) -- shadcn/ui components (Button, Card, Badge, Dialog, etc.)
 
@@ -115,10 +115,12 @@ Presentation.WebUI/
 │   │   ├── layout/
 │   │   │   ├── DashboardLayout.tsx   Shell with sidebar + main content
 │   │   │   ├── Header.tsx            Top bar with agent selector
+│   │   │   ├── AiProviderBanner.tsx  Warning banner when the AI provider is not configured
 │   │   │   ├── PanelView.tsx         Split panel container
 │   │   │   └── SidebarSwitcher.tsx   Navigation sidebar
 │   │   ├── theme/
-│   │   │   └── ThemeProvider.tsx     Dark/light mode
+│   │   │   ├── ThemeProvider.tsx     Dark/light mode
+│   │   │   └── themeContext.ts       Theme React context
 │   │   └── ui/                       shadcn/ui primitives (20+ components)
 │   ├── features/
 │   │   ├── agents/
@@ -134,6 +136,9 @@ Presentation.WebUI/
 │   │   │   ├── MentionPicker.tsx     @-mention agent/tool autocomplete
 │   │   │   ├── TypingIndicator.tsx   Animated dots during streaming
 │   │   │   ├── ConversationSettingsDrawer.tsx  Model/temperature/prompt config
+│   │   │   ├── completeStreamingMarkdown.ts   Closes an unfinished code fence while a reply streams
+│   │   │   ├── loadConversationHistory.ts     Loads a saved conversation's messages over REST
+│   │   │   ├── widgets/                       Agent-sent widgets (form, table, image) + registry
 │   │   │   ├── useChatStore.ts       Zustand store (messages, streaming state)
 │   │   │   └── __tests__/            Unit tests for chat components
 │   │   ├── mcp/
@@ -149,10 +154,12 @@ Presentation.WebUI/
 │   │   ├── commands/
 │   │   │   └── CommandPalette.tsx    Cmd+K command palette
 │   │   └── config/
-│   │       └── useConfigQuery.ts     GET /api/config/auth
+│   │       └── useConfigQuery.ts     useDeploymentsQuery: GET /api/config/deployments
 │   ├── hooks/
 │   │   ├── useAgentHub.tsx           SignalR connection + hub methods (provider)
 │   │   ├── useAgentStream.ts         AG-UI SSE streaming hook
+│   │   ├── useAiProviderStatus.ts    GET /api/config/status (drives AiProviderBanner)
+│   │   ├── useSendUserMessage.ts     Shared send: optimistic message + streaming + agent run
 │   │   ├── useAuth.ts               MSAL account + token (dev-aware)
 │   │   └── useTheme.ts              Dark/light mode hook
 │   ├── lib/
@@ -188,6 +195,10 @@ Presentation.WebUI/
 ├── tsconfig.json                    TypeScript config (paths, strict)
 ├── tsconfig.app.json                App-specific TS config
 ├── tsconfig.test.json               Test-specific TS config
+├── tsconfig.node.json               TS config for Node-side config files
+├── vite.config.ts                   Vite config (dev proxy to AgentHub)
+├── vitest.config.ts                 Vitest config
+├── .env.example                     Environment variable template
 ├── eslint.config.js                 ESLint 9 flat config
 ├── index.html                       Vite HTML entry
 └── package.json                     Dependencies + scripts
@@ -212,15 +223,20 @@ Presentation.WebUI/
 Create `.env.local` for local overrides (gitignored):
 
 ```bash
-# Required for Azure AD (omit for dev bypass)
+# Required for Azure AD (omit all three for the dev bypass)
 VITE_AZURE_SPA_CLIENT_ID=your-spa-client-id
 VITE_AZURE_TENANT_ID=your-tenant-id
+VITE_AZURE_API_CLIENT_ID=your-api-client-id   # required whenever VITE_AZURE_SPA_CLIENT_ID is set
 
-# Optional
-VITE_API_BASE_URL=https://localhost:52001  # Only if backend runs on non-default port
+# Leave empty in development so REST calls use the Vite proxy to AgentHub (http://localhost:52000)
+VITE_API_BASE_URL=
 ```
 
-**No `.env` file needed for default development.** When `VITE_AZURE_SPA_CLIENT_ID` is absent, auth is disabled automatically on both client and server.
+When `VITE_AZURE_SPA_CLIENT_ID` is set, `VITE_AZURE_TENANT_ID` and `VITE_AZURE_API_CLIENT_ID` must be set too: `authConfig.ts` reads them with `requireEnv`, which throws before the app mounts if one is missing.
+
+`VITE_API_BASE_URL` moves only the REST (Axios) calls. SignalR (`/hubs`) and AG-UI (`/ag-ui`) always go through the Vite proxy, so pointing it somewhere else splits the app across two backends. If you start from `.env.example`, set `VITE_API_BASE_URL` empty. See `docs/azure-ad-setup.md` for the full Azure AD setup.
+
+**No `.env` file needed for default development.** When `VITE_AZURE_SPA_CLIENT_ID` is absent, auth is disabled in the client. The server is configured separately: run AgentHub in Development with `Auth:Disabled=true` for the development bypass, or its Azure AD JWT check rejects the calls. On connect the client compares the two modes (`GET /api/config/auth`) and logs a console warning when they differ.
 
 ### Vite Proxy Configuration
 
@@ -232,7 +248,7 @@ In development, Vite proxies API and SignalR requests to the AgentHub backend. T
 ## How to Run
 
 ```bash
-# Prerequisites: Node.js 20+, npm
+# Prerequisites: Node.js 20.19+ or 22.12+ (Vite 8's requirement), npm
 
 # Install dependencies
 npm install
@@ -247,10 +263,10 @@ npm run dev:all
 
 # Production build
 npm run build
-# Output: dist/ (served by AgentHub in Release mode)
+# Output: dist/ (AgentHub does not serve it; deploy it behind a static host or CDN)
 
-# Type check only (no emit)
-npx tsc --noEmit
+# Type check only (tsc -b over the project references)
+npm run typecheck
 ```
 
 ### With AgentHub (recommended development flow)
@@ -305,7 +321,7 @@ Components are placed in `src/components/ui/` with Tailwind CSS styling.
 | `@tanstack/react-query` | Server state management |
 | `zustand` | Client state management |
 | `axios` | HTTP client with interceptors |
-| `react-router-dom` 7 | Client-side routing |
+| `react-router` 8 | Client-side routing |
 | `tailwindcss` 4 | Utility-first CSS |
 | `react-markdown` / `rehype-highlight` | Markdown rendering with syntax highlighting |
 | `lucide-react` | Icon library |
@@ -330,8 +346,8 @@ Components are placed in `src/components/ui/` with Tailwind CSS styling.
 ### Unit Tests (Vitest)
 
 ```bash
-npm run test           # Watch mode
-npm run test -- --run  # Single pass (CI)
+npm test               # Single pass (vitest run; CI)
+npm run test:watch     # Watch mode
 npm run test:coverage  # With V8 coverage report
 npm run test:ui        # Vitest UI browser
 ```

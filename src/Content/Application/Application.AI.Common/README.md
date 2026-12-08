@@ -2,7 +2,7 @@
 
 ## What This Is
 
-Application.AI.Common is the brain of the agentic harness. While Application.Common handles generic request plumbing (validation, caching, timeouts), this project handles everything that makes the system an *agent* platform: tool permission enforcement, content safety screening, context budget tracking, prompt composition, hook lifecycle management, governance policy evaluation, and the factories that wire agents together from their manifests. Think of it as the control tower that decides what an agent is allowed to do, how much context it has left, and whether its inputs/outputs are safe.
+Application.AI.Common is the brain of the agentic harness. While Application.Common handles generic request plumbing (validation, caching, timeouts), this project handles everything that makes the system an *agent* platform: tool permission enforcement, content safety screening, context budget tracking, prompt composition, hook lifecycle management, governance policy evaluation, and the factories that wire agents together from their manifests. Think of it as the control tower that decides what an agent is allowed to do, how much context it has left, and whether its inputs are safe.
 
 It solves the problem of scattered agent infrastructure: without a centralized Application layer for AI concerns, every handler would re-implement permission checks, every tool call would skip safety screening, and context budgets would be untracked until the LLM returned a "context too long" error.
 
@@ -16,7 +16,7 @@ This project depends on Application.Common (pipeline behaviors, logging), Domain
                     └────────────┬────────────┘
                                  │
                     ┌────────────▼────────────┐
-                    │     Infrastructure.AI    │  (implements the 58+ interfaces defined here)
+                    │     Infrastructure.AI    │  (implements the 300+ interfaces defined here)
                     └────────────┬────────────┘
                                  │
         ┌────────────────────────┼──────────────────────────┐
@@ -34,33 +34,59 @@ This project depends on Application.Common (pipeline behaviors, logging), Domain
             └───────────────┘  └───────────────┘  └─────────────────┘
 ```
 
-This is an Application layer project, so it defines interfaces (contracts) and orchestration logic but never touches external services directly. It cannot reference HTTP clients, database connections, or AI SDK implementations -- only their abstractions. The 58+ interfaces it defines are implemented by Infrastructure projects.
+This is an Application layer project, so it defines interfaces (contracts) and orchestration logic but never touches external services directly. It cannot reference HTTP clients, database connections, or AI SDK implementations -- only their abstractions. The 300+ interfaces it defines are implemented by Infrastructure projects.
 
 ## Key Concepts
 
 ### The Agent-Specific Pipeline
 
-When a request flows through MediatR, it passes through Application.Common's generic behaviors first, then the AI-specific ones. MediatR runs the first-registered behavior outermost, and the composition root registers Application.Common's first. The main steps (`DependencyInjection.cs` has the full, authoritative list):
+When a request flows through MediatR, it passes through Application.Common's generic behaviors first, then the AI-specific ones. MediatR runs the first-registered behavior outermost, and the composition root registers Application.Common's first. There are 23 MediatR pipeline behaviors: 6 common (validation, authorization, idempotency, caching, tracing, timeout) and 17 AI behaviors, in this order (`DependencyInjection.cs` is the authoritative list):
 
 ```
 Request enters
-  → [Generic behaviors from Application.Common: validation, authorization, idempotency, caching, tracing, timeout]
-    → UnhandledExceptionBehavior     Safety net — logs with agent context, then rethrows
-      → AgentContextPropagation      Sets scoped agent identity (AgentId, ConversationId, TurnNumber)
-        → AuditTrailBehavior         Records who did what, when, and the outcome
-          → PromptInjectionBehavior  Local scan for injection patterns, before any external call
-            → ContentSafetyBehavior  Screens IContentScreenable input with the configured provider
-              → HookBehavior         Fires pre/post lifecycle hooks
-                → RetrievalAuditBehavior  Records RAG retrieval metrics
-                  → ToolOutputCompressionBehavior  Compresses large tool outputs by content type
-                    → Handler
+  → Application.Common (6): validation, authorization, idempotency, caching, tracing, timeout
+  → UnhandledExceptionBehavior          Safety net — logs with agent context, then rethrows
+  → AmbientRequestScopeBehavior         Publishes the request's DI scope for singleton-cached agents' context providers
+  → AgentContextPropagationBehavior     Sets scoped agent identity (AgentId, ConversationId, TurnNumber)
+  → AgentIdentityResolutionBehavior     Stamps the agent's workload identity (no-op unless AI.Identity.Enabled)
+  → AuditTrailBehavior                  Records who did what, when, and the outcome
+  → PromptInjectionBehavior             Local scan for injection patterns, before any external call
+  → ContentSafetyBehavior               Screens IContentScreenable input with the configured provider
+  → TokenBudgetBehavior                 Pre-flight token budget gate for IConsumesTokens requests
+  → HookBehavior                        Fires pre/post lifecycle hooks
+  → RetrievalAuditBehavior              Records RAG retrieval metrics
+  → ResponseSanitizationBehavior        Inert: acts only on IToolRequest, so it never runs
+  → ToolOutputCompressionBehavior       Inert: acts only on IToolRequest, so it never runs
+  → KnowledgeExtractionBehavior         Post-turn: extracts facts into the knowledge graph via IKnowledgeMemory
+  → WorkEpisodeCaptureBehavior          Post-turn: records what the agent did as a work episode (no model call)
+  → SkillEffectivenessTrackingBehavior  Post-turn: records whether the turn succeeded, per skill
+  → SkillEvidenceCaptureBehavior        Post-turn: records skill evidence (SkillEvidenceConfig.Enabled, default false)
+  → PromptUsageTrackingBehavior         Forwards tracked prompt usage to IPromptUsageRecorder
+  → Handler
 ```
 
 > **Tool-call authorization** (permission ACLs, graded-autonomy risk, declarative policy) does **not**
-> run as a MediatR behavior. The agent's autonomous tool calls never produce a MediatR request, so it
-> is enforced on the live tool path by `IToolInvocationGovernor` (via `GovernedAIFunction`). The earlier
+> run as a MediatR behavior. The agent's autonomous tool calls never produce a MediatR request, so
+> per-call tool governance runs on the live tool path in `IToolInvocationGovernor` (via
+> `GovernedAIFunction`), which consults the permission resolver. It runs only when governance
+> enforcement is active: always on Execution API bundle runs (a per-caller capability envelope is in
+> scope, and the run fails closed), and on ordinary agent turns only if
+> `AppConfig:AI:Governance:EnforceToolInvocation` is `true`. It defaults to `false` and no shipped host
+> sets it, so on ordinary turns the governor passes calls through. Plugin/skill allowed- and
+> denied-tool filtering and file-tool folder limits apply regardless. The earlier
 > `ToolPermissionBehavior` / `GovernancePolicyBehavior` were removed because nothing implements
 > `IToolRequest` in production, so they never fired.
+>
+> **Tool output** is handled on the live tool path by `ToolCallAdmissionPipeline`
+> (`Services/Governance/ToolCallAdmissionPipeline.cs`): output over 50,000 characters is cut, and the
+> agent can fetch the remainder with `tool_result_fetch`; output is sanitized (credential redaction,
+> injection scrubbing, exfiltration-URL detection) in `SanitizeOrRedact`. This is on by default: the
+> real sanitizer is registered whenever any governance kernel flag is on (`EnableResponseSanitization`
+> defaults `true`, and shipped hosts also set `EnableMcpSecurity`), so setting
+> `EnableResponseSanitization` to `false` alone does not turn it off; with every flag off, a no-op
+> sanitizer is registered. The
+> `ResponseSanitizationBehavior` and `ToolOutputCompressionBehavior` MediatR behaviors act only on
+> `IToolRequest`, which no production request implements, so they never run.
 
 Requests opt into specific behaviors via marker interfaces:
 
@@ -86,18 +112,17 @@ Two factories handle the complex construction of agent instances:
 **AgentFactory** creates fully-configured `AIAgent` instances from the Microsoft.Agents.AI framework. It:
 1. Validates the requested AI provider is configured
 2. Creates a chat client via `IChatClientFactory`
-3. Builds the middleware pipeline (OpenTelemetry, function invocation, observability, tool diagnostics, distributed cache)
+3. Builds the chat-client pipeline, in builder order: `UseFunctionInvocation` → `ToolCallEvidenceObserver` → `UseOpenTelemetry` → `ObservabilityMiddleware` → `ToolDiagnosticsMiddleware` → the optional `ContextCompactionMiddleware` / `CacheStatsEnrichingChatClient` / `SkillPrerequisiteMiddleware` wrappers (the last enforces multi-skill prerequisites) → `UseDistributedCache` last
 4. Wires tools and context providers
-5. Optionally wires `SkillPrerequisiteMiddleware` for multi-skill prerequisite enforcement
-6. Returns a ready-to-use agent
+5. Returns a ready-to-use agent
 
 ```csharp
 // Creating an agent from a skill:
-var agent = await agentFactory.CreateAgentFromSkillAsync("agents/research");
+var agent = await agentFactory.CreateAgentFromSkillAsync("research-agent");
 
 // Multi-skill agent with merged instructions, tools, and prerequisite ordering:
 var agent = await agentFactory.CreateAgentFromSkillsAsync(
-    new[] { "agents/research", "agents/analysis" });
+    new[] { "research-agent", "orchestrator-agent" }, new SkillAgentOptions());
 
 // Batch creation by category:
 var analysts = await agentFactory.CreateAgentsByCategoryAsync("analysis");
@@ -115,18 +140,18 @@ var (agent, agentId) = await agentFactory.CreatePersistentAgentAsync(context);
 
 ### Context Budget Tracking
 
-The `ContextBudgetTracker` is the agent's accountant. It tracks token allocation across four categories: system prompt, loaded skills, tool schemas, and conversation history. When utilization hits warning thresholds, it signals the need for compaction.
+The `ContextBudgetTracker` is the agent's accountant, and does accounting only. `RecordAllocation(agentName, component, tokens)` records what a component used, `GetRemainingBudget(agentName, totalBudget)` reports what is left, and `EnsureBudget(agentName, additionalTokens, totalBudget)` throws `ContextBudgetExceededException` when the addition would not fit. It logs a warning once utilization passes 80%.
 
 ```csharp
-// Checking budget before loading a skill:
-var budget = contextBudgetTracker.GetBudget(agentId);
-if (budget.RemainingTokens < skill.Level2TokenEstimate)
-    // Fall back to Tier 1 only, or trigger compaction
+// Recording usage and checking budget before adding a skill:
+contextBudgetTracker.RecordAllocation(agentName, "system_prompt", systemPromptTokens);
+var remaining = contextBudgetTracker.GetRemainingBudget(agentName, totalBudget);
+contextBudgetTracker.EnsureBudget(agentName, skillTokens, totalBudget); // throws ContextBudgetExceededException
 ```
 
-Progressive skill loading itself is delegated to the Agent Framework's `AgentSkillsProvider`, wired in `AgentExecutionContextFactory`. It advertises each skill's name and description in the system prompt and exposes `load_skill`, `read_skill_resource`, and `run_skill_script` tools the model calls on demand. The harness supplies a no-op script runner, so `run_skill_script` is inert here by design.
+Progressive skill loading itself is delegated to the Agent Framework's `AgentSkillsProvider`, wired in `AgentExecutionContextFactory`. It advertises each skill's name and description in the system prompt and exposes `load_skill`, `read_skill_resource`, and `run_skill_script` tools the model calls on demand. The harness supplies a no-op script runner, so `run_skill_script` is inert here by design. `read_skill_resource` exists but the loader does not populate Tier-3 resource lists.
 
-> **Known deviation.** `AgentExecutionContextFactory` currently also merges each skill's full `Instructions` body into the static system prompt, so Tier 2 is loaded eagerly rather than on demand, and `ContextBudgetTracker` does not observe content the model pulls through the framework's tools. See `docs/plans/skills-refactor-to-framework.md` §5.
+> **On-demand disclosure.** Skills the framework provider can register are disclosed on demand: the body is kept out of the static system prompt, and its tokens are charged when the model pulls it (`Services/Skills/BudgetChargingSkill`). Skills it cannot register (an id that is not kebab-case, or no description) keep their body inline in the system prompt; `AgentExecutionContextFactory.SkillDisclosure.cs` logs them at Debug.
 
 ### Tool Conversion (ITool to AITool)
 
@@ -144,7 +169,7 @@ public interface ITool
 }
 
 // AIToolConverter transforms this into an AIFunction the LLM sees:
-var aiTools = converter.ConvertTools(resolvedTools);
+var aiTools = resolvedTools.Select(t => converter.Convert(t)).OfType<AITool>().ToList();
 // These go into ChatOptions.Tools for the chat completion call
 ```
 
@@ -159,9 +184,9 @@ if (result.IsBlocked)
     return Result<T>.ContentBlocked(result.BlockReason);
 ```
 
-Output screening happens at the agent orchestration loop level (after the LLM responds), since the pipeline behavior only has access to the typed *request*, not the generic response.
+Content safety screens user input only (requests implementing `IContentScreenable`); model output is not screened.
 
-### The 58+ Interfaces
+### The 300+ Interfaces
 
 The interface surface defines the contracts that Infrastructure must implement:
 
@@ -171,20 +196,20 @@ The interface surface defines the contracts that Infrastructure must implement:
 | **Agents** | `IAgentMailbox`, `ISubagentProfileRegistry`, `ISubagentToolResolver` | Inter-agent messaging, subagent orchestration |
 | **Attestation** | `IAttestationService`, `IAttestationStore` | HMAC-signed execution attestations and audit persistence |
 | **Compaction** | `IContextCompactionService`, `IAutoCompactStateMachine`, `ICompactionStrategyExecutor` | Context window reduction when budget exhausted |
-| **Compression** | `ICompressionStrategy`, `IToolOutputCompressor` | Tool output compression with strategy dispatch |
+| **Compression** | `ICompressionStrategy`, `IToolOutputCompressor` | Tool output compression with strategy dispatch; used only by the inert `ToolOutputCompressionBehavior`, so never run |
 | **Config** | `IConfigDiscoveryService` | Filesystem config file discovery |
 | **Connectors** | `IConnectorClient`, `IConnectorClientFactory`, `ConnectorToolAdapter` | External service integrations as tools |
 | **Context** | `IContextBudgetTracker`, `IToolResultStore` | Token budget accounting and tool-result storage |
 | **Governance** | `IGovernancePolicyEngine`, `IGovernanceAuditService`, `IMcpSecurityScanner`, `IPromptInjectionScanner` | Policy enforcement and threat detection |
 | **Hooks** | `IHookExecutor`, `IHookRegistry` | Lifecycle event interception |
 | **KnowledgeGraph** | `IKnowledgeGraphStore`, `IKnowledgeMemory`, `IFeedbackStore`, `IProvenanceStamper` | Graph-backed cross-session memory |
-| **Memory** | `IAgentHistoryStore` | Agent decision/audit log (tool-call/result/decision events) |
+| **WorkMemory** | `IWorkEpisodeStore`, `IWorkEpisodeSynthesizer` | Work episodes captured per turn and their later synthesis |
 | **MetaHarness** | `IEvaluationService`, `IHarnessProposer`, `ISnapshotBuilder` | Automated harness optimization |
 | **Permissions** | `IDenialTracker`, `IPatternMatcher`, `IPermissionRuleProvider`, `ISafetyGateRegistry` | Tool access control |
 | **Planner** | `IPlanExecutor`, `IPlanValidator`, `IPlanStateStore`, `IPlanProgressNotifier`, `IPlanStepExecutor`, `IPlanGenerator` | DAG-based plan execution, validation, persistence, and generation |
 | **Plugins** | `IPluginLoader`, `IPluginManifestReader`, `IPluginRegistry` | Local plugin loading, manifest reading, and tracking |
 | **Prompts** | `ISystemPromptComposer`, `IPromptSectionProvider`, `IPromptSectionCache`, `IPromptCacheTracker` | System prompt assembly and caching |
-| **RAG** | `IRagOrchestrator`, `IHybridRetriever`, `IVectorStore`, `IReranker`, `ICragEvaluator`, etc. | Full RAG pipeline (14 interfaces) |
+| **RAG** | `IRagOrchestrator`, `IHybridRetriever`, `IVectorStore`, `IReranker`, `ICragEvaluator`, etc. | Full RAG pipeline (32 interfaces) |
 | **Safety** | `ITextContentSafetyService` | Content screening |
 | **Sandbox** | `ISandboxExecutor`, `ICapabilityEnforcer`, `IProcessResourceLimiter` | Sandboxed tool execution with capability-based permissions |
 | **Skills** | `ISkillPrerequisiteResolver`, `ISkillCompletionTracker` | Prerequisite ordering and conversation-scoped completion tracking (SKILL.md content loading is owned by MAF's `AgentSkillsProvider`) |
@@ -193,21 +218,24 @@ The interface surface defines the contracts that Infrastructure must implement:
 
 ### OpenTelemetry Metrics
 
-Eleven metric instruments track agent operations across the system. All use the conventions from Domain.AI:
+23 metric classes track agent operations across the system. All create their instruments on the shared `AppInstrument.Meter` (`Domain.Common/Telemetry`), which `AppTelemetryConfigurator` registers. A selection:
 
 - `ContentSafetyMetrics` -- Evaluations (counter), Blocks (counter by category)
-- `ContextBudgetMetrics` -- Utilization (gauge), Compaction triggers (counter)
-- `LlmUsageMetrics` -- Token consumption (histogram), cost (histogram by model)
-- `OrchestrationMetrics` -- Conversation duration, turns per conversation, tool calls
-- `SessionMetrics` -- Active sessions (up/down counter), session cost
-- `ToolExecutionMetrics` -- Execution duration (histogram), success/failure rate
+- `ContextBudgetMetrics` -- Compactions (counter), token and utilization histograms
+- `LlmUsageMetrics` -- Tokens per turn and cost per turn (histograms), cost counters (estimated, actual, cache savings), cache read/write counters
+- `OrchestrationMetrics` -- Conversation duration, turns per conversation, tool calls, plus turn, error and active-run counters
+- `SessionMetrics` -- Sessions started (counter), session cost (histogram)
+- `ToolExecutionMetrics` -- Execution duration (histogram), invocations, errors and empty results (counters), result size (histogram)
 
 ## Project Structure
 
 ```
 Application.AI.Common/
-├── DependencyInjection.cs             # Registers 12 behaviors, factories, services
-├── Exceptions/                        # 8 agent-specific exceptions
+├── DependencyInjection.cs             # Registers 17 behaviors, factories, services
+├── Categorization/
+├── CQRS/                              # Bundles, Changes, Evaluation, Prompts, Safety, Schedules, SkillTraining, Workflows
+├── Evaluation/                        # Eval runner interfaces, judges, metrics
+├── Exceptions/                        # 20 agent-specific exceptions (plus the IScreeningRefusal interface)
 │   ├── AgentExecutionException.cs     # Agent turn failure
 │   ├── AttackDetectionException.cs    # Prompt injection detected
 │   ├── ContentSafetyException.cs      # Content blocked
@@ -215,7 +243,8 @@ Application.AI.Common/
 │   ├── McpConnectionException.cs      # MCP server unreachable
 │   ├── SkillNotFoundException.cs      # Skill ID not in registry
 │   ├── SkillParsingException.cs       # Malformed SKILL.md
-│   └── ToolExecutionException.cs      # Tool returned error
+│   ├── ToolExecutionException.cs      # Tool returned error
+│   └── ... (12 more)
 ├── Extensions/                        # AgentContext helpers, structured logging
 ├── Factories/
 │   ├── AgentFactory.cs                # Creates AIAgent with full middleware pipeline
@@ -223,7 +252,7 @@ Application.AI.Common/
 ├── Helpers/
 │   ├── PromptTemplateHelper.cs        # Mustache-style {{variable}} substitution
 │   └── TokenEstimationHelper.cs       # Approximate token counting
-├── Interfaces/                        # 160+ contracts across 25+ subdirectories
+├── Interfaces/                        # 300+ contracts across 49 subdirectories
 │   ├── Attestation/
 │   │   ├── IAttestationService.cs     # HMAC sign/verify tool execution attestations
 │   │   └── IAttestationStore.cs       # Persist/retrieve attestations for audit trail
@@ -239,8 +268,8 @@ Application.AI.Common/
 │   │   ├── ICapabilityEnforcer.cs     # Three-phase capability permission resolution
 │   │   └── IProcessResourceLimiter.cs # OS-level process resource limits (Job Objects)
 │   ├── Compression/
-│   │   ├── ICompressionStrategy.cs    # Strategy for content-type-specific compression
-│   │   └── IToolOutputCompressor.cs   # Orchestrates detection + strategy dispatch
+│   │   ├── ICompressionStrategy.cs    # Strategy for content-type-specific compression (inert path)
+│   │   └── IToolOutputCompressor.cs   # Orchestrates detection + strategy dispatch (inert path)
 │   ├── Plugins/
 │   │   ├── IPluginLoader.cs           # Load plugins from local directories
 │   │   ├── IPluginManifestReader.cs   # Read plugin.json manifests
@@ -255,53 +284,70 @@ Application.AI.Common/
 │   │   ├── ILrScheduler.cs            # (step, totalSteps, lrStart, lrMin) → int edits/step
 │   │   ├── IRolloutRunner.cs          # Run candidate skill against an item batch
 │   │   └── ISkillTrainingCheckpointStore.cs   # Save/Get/GetBest/List checkpoints per run
-│   ├── ... (19 other subdirectories)
+│   └── ... (42 other subdirectories)
+├── Json/
 ├── MediatRBehaviors/
 │   ├── AgentContextPropagationBehavior.cs  # Sets scoped agent identity
+│   ├── AgentIdentityResolutionBehavior.cs  # Stamps workload identity (no-op unless AI.Identity.Enabled)
+│   ├── AmbientRequestScopeBehavior.cs # Publishes the request's DI scope as the ambient scope
 │   ├── AuditTrailBehavior.cs          # Records who/what/when/outcome
 │   ├── ContentSafetyBehavior.cs       # Input screening
 │   ├── HookBehavior.cs               # Pre/post lifecycle hooks
+│   ├── KnowledgeExtractionBehavior.cs # Post-turn facts into the knowledge graph
 │   ├── PromptInjectionBehavior.cs     # Injection attack detection
-│   ├── ResponseSanitizationBehavior.cs # Sanitizes response content
+│   ├── PromptUsageTrackingBehavior.cs # Forwards tracked prompt usage to the recorder
+│   ├── ResponseSanitizationBehavior.cs # Inert: acts only on IToolRequest
 │   ├── RetrievalAuditBehavior.cs      # RAG retrieval metrics
-│   ├── TokenBudgetBehavior.cs         # Token budget enforcement
-│   ├── ToolOutputCompressionBehavior.cs # Compresses large tool outputs by content type
-│   └── UnhandledExceptionBehavior.cs  # Outer safety net
+│   ├── SkillEffectivenessTrackingBehavior.cs  # Post-turn per-skill success
+│   ├── SkillEvidenceCaptureBehavior.cs # Post-turn skill evidence (off by default)
+│   ├── TokenBudgetBehavior.cs         # Pre-flight token budget gate (IConsumesTokens)
+│   ├── ToolOutputCompressionBehavior.cs # Inert: acts only on IToolRequest
+│   ├── UnhandledExceptionBehavior.cs  # Outer safety net
+│   └── WorkEpisodeCaptureBehavior.cs  # Post-turn work-episode capture
 ├── Middleware/
+│   ├── CacheStatsEnrichingChatClient.cs # Optional chat-client wrapper
+│   ├── ContextCompactionMiddleware.cs # Optional chat-client wrapper (opt-in compaction)
 │   ├── ObservabilityMiddleware.cs     # Chat client middleware: tracks LLM calls
 │   ├── SkillPrerequisiteMiddleware.cs # Enforces skill prerequisite ordering per-turn
+│   ├── ToolCallEvidenceObserver.cs    # Chat client middleware: observes tool calls
 │   └── ToolDiagnosticsMiddleware.cs   # Chat client middleware: logs tool usage
 ├── Models/
 │   ├── Context/ContextModels.cs       # Token allocation, budget status
 │   ├── SkillPrerequisiteMap.cs        # Prerequisite graph with cycle detection
 │   └── Tools/                         # ToolExecutionProgress, Request, Result
+├── Notifications/                     # Null* notifiers
 ├── OpenTelemetry/
-│   ├── AiTelemetryConfigurator.cs     # Registers AI SDK OTel sources
+│   ├── AiTelemetryConfigurator.cs     # Adds AI framework OTel sources
 │   ├── Instruments/AiSourceNames.cs   # Source name constants
-│   ├── Metrics/                       # 11 metric instrument classes
+│   ├── Metrics/                       # 23 metric classes on the shared AppInstrument.Meter
 │   └── Processors/                    # AgentFramework + Conversation span processors
-└── Services/
-    ├── Agent/
-    │   ├── AgentExecutionContext.cs    # IAgentExecutionContext implementation (scoped)
-    │   └── ToolPermissionFilter.cs    # Filters tools by permission rules
-    ├── Context/
-    │   └── ContextBudgetTracker.cs    # Token budget management
-    ├── LlmUsageCapture.cs             # Per-turn token/cost accumulator
-    ├── Skills/
-    │   └── InMemorySkillCompletionTracker.cs  # In-memory prerequisite completion tracking
-    ├── SkillTraining/                 # SkillOpt-port skill-document training loop (pure components)
-    │   ├── PatchApplier.cs             # Apply ordered edits to markdown; per-edit success/failure report
-    │   ├── GateEvaluator.cs            # Pure gate (Hard/Soft/Mixed projection, finite-checked)
-    │   ├── PatchAggregator.cs          # Dedup edits by (Op, Target, Content), sum SupportCount
-    │   ├── TopKEditSelector.cs         # Stable ranking by support → merge level → insertion order
-    │   ├── RolloutBatchScorer.cs       # Project per-item rollouts to batch (hard, soft) means
-    │   ├── InMemorySkillTrainingCheckpointStore.cs  # Best + latest 64 per run; concurrent-safe
-    │   ├── NotConfiguredPatchProposer.cs    # Fail-fast placeholder; Infrastructure replaces it
-    │   ├── NotConfiguredRolloutRunner.cs    # Fail-fast placeholder; Infrastructure replaces it
-    │   └── Schedulers/                # CosineScheduler, LinearScheduler, ConstantScheduler, SchedulerArgs
-    └── Tools/
-        ├── AIToolConverter.cs         # ITool → AIFunction bridge
-        └── ToolDescriptionBuilder.cs  # Generates LLM-friendly tool descriptions
+├── Pricing/                           # LlmCostCalculator
+├── Prompts/
+├── Services/
+│   ├── Agent/
+│   │   ├── AgentExecutionContext.cs    # IAgentExecutionContext implementation (scoped)
+│   │   └── ToolPermissionFilter.cs    # Filters tools by permission rules
+│   ├── Context/
+│   │   └── ContextBudgetTracker.cs    # Token budget accounting
+│   ├── LlmUsageCapture.cs             # Per-turn token/cost accumulator
+│   ├── Skills/
+│   │   └── InMemorySkillCompletionTracker.cs  # In-memory prerequisite completion tracking
+│   ├── SkillTraining/                 # SkillOpt-port skill-document training loop (pure components)
+│   │   ├── PatchApplier.cs             # Apply ordered edits to markdown; per-edit success/failure report
+│   │   ├── GateEvaluator.cs            # Pure gate (Hard/Soft/Mixed projection, finite-checked)
+│   │   ├── PatchAggregator.cs          # Dedup edits by (Op, Target, Content), sum SupportCount
+│   │   ├── TopKEditSelector.cs         # Stable ranking by support → merge level → insertion order
+│   │   ├── RolloutBatchScorer.cs       # Project per-item rollouts to batch (hard, soft) means
+│   │   ├── InMemorySkillTrainingCheckpointStore.cs  # Best + latest 64 per run; concurrent-safe
+│   │   ├── NotConfiguredPatchProposer.cs    # Fail-fast placeholder; Infrastructure replaces it
+│   │   ├── NotConfiguredRolloutRunner.cs    # Fail-fast placeholder; Infrastructure replaces it
+│   │   └── Schedulers/                # CosineScheduler, LinearScheduler, ConstantScheduler, SchedulerArgs
+│   ├── Tools/
+│   │   ├── AIToolConverter.cs         # ITool → AIFunction bridge
+│   │   └── ToolDescriptionBuilder.cs  # Generates LLM-friendly tool descriptions
+│   └── ... (more)
+├── Skills/                            # EgressManifestValidator
+└── StructuredOutput/
 ```
 
 ### Skill Training CQRS
@@ -314,26 +360,26 @@ The `CQRS/SkillTraining/` subtree wires the SkillOpt-port training loop into the
 | `GateCandidateSkillCommand` | Pure gate decision over pre-computed (hard, soft) scores; returns `GateResult{Action, ...}`. |
 | `ReflectOnFailuresCommand` | Delegates to `IPatchProposer`; converts exceptions to stable scrubbed `Result.Fail` codes (no exception text leaks). |
 | `SlowUpdateCommand` | Paired longitudinal classification (improved/regressed/persistent_fail/stable_success) + guidance synthesis at epoch boundary. |
-| `MetaSkillUpdateCommand` | Persists cross-epoch strategy memory via `IKnowledgeMemory` under `skill-training/meta/{skillId}/{runId}`. |
+| `MetaSkillUpdateCommand` | Distils a cross-epoch lesson via `IExperienceDistiller` and stores it through `IExperienceLibrary` under `skill-training/experience/{domain}/{skillId}/{runId}/{epoch}`. |
 
-All validators enforce score ranges in [0, 1], `MaxSkillLength = 262_144` on every skill string, and cross-field invariants (`BestStep ≤ GlobalStep`, `IncludeSuccesses=false` requires ≥1 failure rollout). DI is auto-wired via `AddSkillTrainingDependencies()` from `Application.AI.Common/Extensions/`; the `NotConfigured*` defaults are fail-fast placeholders that Infrastructure replaces with `AgenticPatchProposer` and `GovernedRolloutRunner`.
+All validators enforce score ranges in [0, 1] and cross-field invariants (`BestStep ≤ GlobalStep`, `IncludeSuccesses=false` requires ≥1 failure rollout); `GateCandidateSkillCommandValidator` also caps skill strings at `MaxSkillLength = 262_144`. DI is auto-wired via `AddSkillTrainingDependencies()` from `Application.AI.Common/Extensions/`; the `NotConfigured*` defaults are fail-fast placeholders that Infrastructure replaces with `AgenticPatchProposer` and `GovernedRolloutRunner`.
 
 ## Key Types Reference
 
 | Type | Purpose | Used By |
 |------|---------|---------|
 | **Factories** | | |
-| `AgentFactory` | Creates AIAgent with middleware pipeline | ExecuteAgentTurnHandler |
+| `AgentFactory` | Creates AIAgent with middleware pipeline | AgentConversationCache (consumed by ExecuteAgentTurnCommandHandler) |
 | `AgentExecutionContextFactory` | SkillDefinition → AgentExecutionContext | AgentFactory |
 | **Behaviors** | | |
 | `ContentSafetyBehavior<,>` | Input screening via ITextContentSafetyService | IContentScreenable requests |
 | `HookBehavior<,>` | Pre/post lifecycle hook dispatch | All requests (checks hook registry) |
-| `IToolInvocationGovernor` | Tool permission + graded-autonomy risk + policy on the live tool path | GovernedAIFunction (agent tool calls) |
+| `IToolInvocationGovernor` | Tool permission + graded-autonomy risk + policy on the live tool path, only when governance enforcement is active | GovernedAIFunction (agent tool calls) |
 | **Services** | | |
-| `ContextBudgetTracker` | Tracks token allocation per agent | AgentExecutionContextFactory, compaction |
+| `ContextBudgetTracker` | Tracks token allocation per agent | AgentExecutionContextFactory, PerTurnBudgetContextProvider, BudgetChargingSkill, SessionStateSectionProvider |
 | `AIToolConverter` | Converts ITool → AIFunction | AgentFactory tool wiring |
 | **Interfaces** | | |
-| `IRagOrchestrator` | Full RAG pipeline entry point | DocumentSearchTool, SearchDocumentsHandler |
+| `IRagOrchestrator` | Full RAG pipeline entry point | DocumentSearchTool, SearchDocumentsQueryHandler |
 | `ITool` | Framework-independent tool contract | All tool implementations |
 | `IGovernancePolicyEngine` | Policy evaluation | IToolInvocationGovernor |
 | **Planner** | | |
@@ -351,9 +397,9 @@ All validators enforce score ranges in [0, 1], `MaxSkillLength = 262_144` on eve
 | `IAttestationService` | HMAC sign/verify execution results | Sandbox executors, ToolUseStepExecutor |
 | `IAttestationStore` | Attestation audit trail persistence | PlanExecutor, audit queries |
 | **Compression** | | |
-| `ToolOutputCompressionBehavior<,>` | Compresses large tool outputs by content type | All agent-scoped requests |
-| `ICompressionStrategy` | Content-type-specific compression strategy | ToolOutputCompressor |
-| `IToolOutputCompressor` | Orchestrates content detection + strategy dispatch | ToolOutputCompressionBehavior |
+| `ToolOutputCompressionBehavior<,>` | Compresses large tool outputs by content type (inert: acts only on `IToolRequest`, which no production request implements) | None in production |
+| `ICompressionStrategy` | Content-type-specific compression strategy (inert path) | ToolOutputCompressor |
+| `IToolOutputCompressor` | Orchestrates content detection + strategy dispatch (inert path) | ToolOutputCompressionBehavior |
 | **Plugins** | | |
 | `IPluginRegistry` | Track and lookup loaded plugins | AgentExecutionContextFactory |
 | `IPluginLoader` | Load plugins from local directories | Startup, plugin discovery |
@@ -410,20 +456,18 @@ public interface IMyFeatureService
 
 ### How to Add a New Metric
 
-1. Create a static class in `OpenTelemetry/Metrics/`:
+1. Create a static class in `OpenTelemetry/Metrics/` that creates its instruments on the shared `AppInstrument.Meter`:
 
 ```csharp
 public static class MyFeatureMetrics
 {
-    private static readonly Meter Meter = new("AgenticHarness.MyFeature", "1.0.0");
-
-    public static readonly Counter<long> Operations = Meter.CreateCounter<long>(
+    public static readonly Counter<long> Operations = AppInstrument.Meter.CreateCounter<long>(
         "harness.my_feature.operations",
         description: "Number of my feature operations");
 }
 ```
 
-2. Register the meter source in `AiTelemetryConfigurator.cs`
+2. No extra registration is needed: `AppTelemetryConfigurator` already adds the `AgenticHarness` meter that `AppInstrument.Meter` uses. (`AiTelemetryConfigurator` only adds framework sources: Microsoft.Agents.AI, Microsoft.Extensions.AI, SemanticKernel.)
 
 ## Dependencies
 
@@ -440,10 +484,11 @@ public static class MyFeatureMetrics
 
 Tests live in `Application.AI.Common.Tests`. Key test strategies:
 
-- **Pipeline behaviors**: Mock the service interfaces (`ITextContentSafetyService`, `IToolPermissionService`), verify short-circuit on block/deny, verify metrics increment.
+- **Pipeline behaviors**: Mock the service interfaces (`ITextContentSafetyService` in `ContentSafetyBehaviorTests`, `IPromptInjectionScanner` in `PromptInjectionBehaviorTests`), verify short-circuit on block, verify metrics increment.
+- **Tool permission**: Tested at the governor, in `Governance/ToolInvocationGovernorTests.cs`.
 - **AgentFactory**: Mock `IChatClientFactory`, verify middleware pipeline is constructed correctly, verify error messages on missing providers.
-- **ContextBudgetTracker**: Test allocation, warning thresholds, exhaustion detection.
-- **AIToolConverter**: Verify JSON schema generation from `ITool` implementations.
+- **ContextBudgetTracker** (`ContextBudgetTrackerTests`): Test allocation, the 80% warning, exhaustion detection.
+- **AIToolConverter** (`AIToolConverterTests`): Verify JSON schema generation from `ITool` implementations.
 
 ```bash
 dotnet test src/AgenticHarness.slnx --filter "FullyQualifiedName~Application.AI.Common"

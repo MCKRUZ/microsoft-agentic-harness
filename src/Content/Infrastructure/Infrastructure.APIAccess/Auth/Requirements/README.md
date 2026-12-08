@@ -85,11 +85,12 @@ builder.Services.AddAuthorization(options =>
 
 ### Using with PermissionAuthorizeAttribute
 
-The `PermissionAuthorizeAttribute` creates these requirements internally:
+The `PermissionAuthorizeAttribute` only encodes the permissions into a policy name; `PermissionPolicyProvider` creates the requirements when ASP.NET Core asks for that policy:
 
 ```csharp
-// This attribute internally creates:
-// new PermissionRequirement(AuthPermissions.Admin)
+// The attribute sets Policy = "Permission2".
+// PermissionPolicyProvider turns "Permission2" into
+// new PermissionRequirement(AuthPermissions.Admin) + RequireAuthenticatedUser()
 [PermissionAuthorize(AuthPermissions.Admin)]
 public class AdminController : ControllerBase
 {
@@ -100,28 +101,23 @@ public class AdminController : ControllerBase
 ## Integration with Authorization Flow
 
 ### Complete Flow
-1. **Requirement Creation**: `PermissionRequirement` is instantiated with specific permission
-2. **Policy Registration**: Requirement is added to an authorization policy
-3. **Attribute Application**: `PermissionAuthorizeAttribute` references the policy by name
-4. **Handler Evaluation**: `PermissionAuthHandler` receives the requirement and evaluates it
-5. **Authorization Decision**: Handler determines if the requirement is satisfied
+1. **Attribute Application**: `PermissionAuthorizeAttribute` sets a policy name such as `"Permission2"`
+2. **Policy Creation**: `PermissionPolicyProvider` answers every name that starts with `Permission`, creating one `PermissionRequirement` per encoded permission plus `RequireAuthenticatedUser()`. No policy registration is needed, and the provider never reads registered policies with that prefix
+3. **Handler Evaluation**: `PermissionAuthHandler` receives each requirement and evaluates it
+4. **Authorization Decision**: Every requirement must succeed (AND logic)
+
+`PermissionPolicyProvider` and `PermissionAuthHandler` are both registered by `AddInfrastructureApiAccessDependencies` (called by every engine host through `GetServices`). Don't register the handler again (each requirement would be evaluated twice).
 
 ### Example Integration
 
 ```csharp
-// 1. Define the policy with requirement
-builder.Services.AddAuthorization(options =>
-{
-    options.AddPolicy("Permission2", policy =>
-        policy.AddRequirements(new PermissionRequirement(AuthPermissions.Admin)));
-});
-
-// 2. Apply the policy via attribute
-[PermissionAuthorize(AuthPermissions.Admin)] // Creates "Permission2" policy
+// No AddPolicy call: the provider builds "Permission2" on demand
+[PermissionAuthorize(AuthPermissions.Admin)] // Sets Policy = "Permission2"
 public class AdminController : ControllerBase
 {
-    // 3. Handler evaluates the requirement
-    // 4. Access is granted or denied based on evaluation
+    // 1. PermissionPolicyProvider creates PermissionRequirement(Admin)
+    // 2. PermissionAuthHandler evaluates the requirement
+    // 3. Access is granted or denied based on evaluation
 }
 ```
 
@@ -135,7 +131,8 @@ using Microsoft.AspNetCore.Authorization;
 
 ### Related Classes
 - **PermissionAuthHandler**: Evaluates this requirement
-- **PermissionAuthorizeAttribute**: Creates requirements via policy generation
+- **PermissionAuthorizeAttribute**: Encodes permissions into a policy name
+- **PermissionPolicyProvider**: Creates requirements from that policy name
 - **AuthPermissions enum**: Defines available permission values (`Domain.Common.Enums`)
 
 ## Benefits of This Design
@@ -177,8 +174,9 @@ var adminRequirement = new PermissionRequirement(AuthPermissions.Admin);
 options.AddPolicy("AdminAccess", policy =>
     policy.AddRequirements(new PermissionRequirement(AuthPermissions.Admin)));
 
-// Consistent with PermissionAuthorizeAttribute naming:
-// "Permission2" for Admin permission
+// Avoid: names starting with "Permission" (e.g. "Permission2").
+// PermissionPolicyProvider answers every such name itself and never
+// reads registered policies, so this registration would be ignored.
 ```
 
 ### 3. Handler Integration

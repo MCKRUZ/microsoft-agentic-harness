@@ -2,21 +2,29 @@
 
 ## What This Tests
 
-Unit tests for the **Infrastructure.AI.Governance** project — adapter implementations that bridge the external AgentGovernance (AGT) library into the harness domain model. Tests validate policy engine evaluation, audit chain integrity, prompt injection detection accuracy, MCP tool security scanning (tool poisoning, hidden instructions, description injection), and API surface discovery for the AGT library.
+Unit tests for the **Infrastructure.AI.Governance** project — adapter implementations that bridge the external AgentGovernance (AGT) library into the harness domain model. Tests validate policy engine evaluation, prompt injection detection accuracy, MCP tool security scanning (tool poisoning, hidden instructions, description injection), tool-output sanitization (credential redaction, injection scrubbing, exfiltration-URL detection), content redaction, data classification (Purview), governance DI composition, and API surface discovery for the AGT library.
 
 ## Test Organization
 
-Files are organized into `Adapters/` (one test class per adapter) and root-level discovery tests. Each adapter test class verifies the thin adapter layer between the AGT library types and the harness `Domain.AI.Governance` contracts. Naming convention: `MethodName_Scenario_ExpectedResult`.
+Files are organized into `Adapters/` (one or more test classes per adapter), `Classification/`, `Composition/`, `Policies/`, `Redaction/`, and root-level discovery tests. Each adapter test class verifies the thin adapter layer between the AGT library types and the harness `Domain.AI.Governance` contracts. Naming convention: `MethodName_Scenario_ExpectedResult`.
 
-## All Test Classes
+## Key Test Classes
 
-| Test Class | What It Tests | Approx Test Count | Unit/Integration |
-|------------|---------------|-------------------|------------------|
-| `AgtPolicyEngineAdapterTests` | Policy engine: load YAML, evaluate tool calls, allow/deny | 6 | Unit |
-| `AgtPromptInjectionAdapterTests` | Injection detection: benign pass, override detect, confidence | 3 | Unit |
-| `McpSecurityScannerAdapterTests` | MCP security: tool poisoning, hidden chars, description injection, base64, batch | 8 | Unit |
-| `ApiDiscoveryTests` | Reflection-based AGT public API surface dump (diagnostic) | 5 | Unit |
-| `AllToolsCapabilityCoverageTests` | Every registered `ITool` declares capabilities deliberately (#406) | 1 | Unit |
+| Test Class | What It Tests | Unit/Integration |
+|------------|---------------|------------------|
+| `AgtPolicyEngineAdapterTests` | Policy engine: load YAML, evaluate tool calls, allow/deny | Unit |
+| `AgtPromptInjectionAdapterTests` | Injection detection: benign pass, override detect, confidence | Unit |
+| `McpSecurityScannerAdapterTests` | MCP security: tool poisoning, hidden chars, description injection, base64, batch | Unit |
+| `ApiDiscoveryTests` | Reflection-based AGT public API surface dump (diagnostic) | Unit |
+| `CompositeResponseSanitizerTests` | Tool-output sanitizer composition | Unit |
+| `CredentialRedactorTests` | Credential redaction in tool output | Unit |
+| `ResponseInjectionScrubberTests` | Injection scrubbing in tool output | Unit |
+| `ExfiltrationUrlDetectorTests` | Exfiltration-URL detection in tool output | Unit |
+| `NumberRedactionTests` | Number rules of the content redaction filter: personal-data numbers removed, ordinary numbers kept | Unit |
+| `RoutingDataClassificationProviderTests` | Classification router dispatches each asset kind to the right Purview provider | Unit |
+| `PurviewDataMapClientTests` | Purview Data Map client against a stubbed catalog endpoint | Unit |
+| `GovernanceDependencyInjectionTests` | `AddGovernanceDependencies` composition, including the optional prompt-injection detector | Unit |
+| `AllToolsCapabilityCoverageTests` | Every registered `ITool` declares capabilities deliberately (#406) | Unit |
 
 Audit logging is no longer an AGT adapter (#407) — it moved to `JsonlGovernanceAuditWriter`
 (`Infrastructure.AI/Audit/`), tested by `JsonlGovernanceAuditWriterTests` in
@@ -62,10 +70,10 @@ dotnet test src/Content/Tests/Infrastructure.AI.Governance.Tests/Infrastructure.
 dotnet test src/Content/Tests/Infrastructure.AI.Governance.Tests/Infrastructure.AI.Governance.Tests.csproj --collect:"XPlat Code Coverage"
 
 # Single class
-dotnet test --filter "FullyQualifiedName~AgtPolicyEngineAdapterTests"
+dotnet test src/Content/Tests/Infrastructure.AI.Governance.Tests/Infrastructure.AI.Governance.Tests.csproj --filter "FullyQualifiedName~AgtPolicyEngineAdapterTests"
 
 # Single test
-dotnet test --filter "FullyQualifiedName~AgtPolicyEngineAdapterTests.EvaluateToolCall_DenyPolicy_ReturnsDenied"
+dotnet test src/Content/Tests/Infrastructure.AI.Governance.Tests/Infrastructure.AI.Governance.Tests.csproj --filter "FullyQualifiedName~AgtPolicyEngineAdapterTests.EvaluateToolCall_DenyPolicy_ReturnsDenied"
 ```
 
 ## How to Add a New Test
@@ -108,7 +116,7 @@ public sealed class NewAdapterTests
 }
 ```
 
-5. Run: `dotnet test --filter "FullyQualifiedName~NewAdapterTests"`
+5. Run: `dotnet test src/Content/Tests/Infrastructure.AI.Governance.Tests/Infrastructure.AI.Governance.Tests.csproj --filter "FullyQualifiedName~NewAdapterTests"`
 
 ## Shared Helpers and Fixtures
 
@@ -119,6 +127,7 @@ None — each test class creates its own AGT library instances in the constructo
 | Package | Purpose |
 |---------|---------|
 | xunit | Test framework |
+| FluentAssertions | Fluent assertion syntax |
 | Moq | Mocking (available but unused — real AGT instances used) |
 | coverlet.collector | Code coverage |
 | Microsoft.NET.Test.Sdk | VS Test platform |

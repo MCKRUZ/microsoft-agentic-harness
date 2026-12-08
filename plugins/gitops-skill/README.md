@@ -29,19 +29,26 @@ ChangeProposal-gated remediation for **Flux** and **Argo CD** clusters.
 
 ## Configuration
 
-Bind under `AppConfig:AI:GitOps`:
+Declare the plugin under `AppConfig:AI:Plugins:Packages` (no shipped host declares it) and bind its settings under `AppConfig:AI:GitOps`:
 
 ```json
 {
-  "AI": {
-    "GitOps": {
-      "Enabled": true,
-      "ActiveController": "flux",
-      "K8sGptMcpServerName": "k8sgpt",
-      "FluxApiBaseUrl": "https://flux.example.com",
-      "ArgoCdApiBaseUrl": "",
-      "RemediationRepoUrl": "https://github.com/acme/cluster-config",
-      "RemediationBranch": "main"
+  "AppConfig": {
+    "AI": {
+      "Plugins": {
+        "Packages": [
+          { "Name": "gitops-skill", "Path": "plugins/gitops-skill", "Enabled": true }
+        ]
+      },
+      "GitOps": {
+        "Enabled": true,
+        "ActiveController": "flux",
+        "K8sGptMcpServerName": "k8sgpt",
+        "FluxApiBaseUrl": "https://flux.example.com",
+        "ArgoCdApiBaseUrl": "",
+        "RemediationRepoUrl": "https://github.com/acme/cluster-config",
+        "RemediationBranch": "main"
+      }
     }
   }
 }

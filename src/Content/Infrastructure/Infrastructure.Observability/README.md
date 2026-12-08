@@ -1,6 +1,6 @@
 # Infrastructure.Observability
 
-LLM-powered agents are notoriously hard to debug. A single conversation can generate hundreds of spans across tool calls, sub-agents, and LLM invocations -- and a trace that goes sideways is invisible from the outside. This project makes the invisible visible by providing the finalization stage of the OpenTelemetry pipeline: PII scrubbing, rate limiting, LLM cost tracking, tool effectiveness measurement, and multi-backend export (OTLP, Azure Monitor, Prometheus).
+LLM-powered agents are notoriously hard to debug. A single conversation can generate hundreds of spans across tool calls, sub-agents, and LLM invocations -- and a trace that goes sideways is invisible from the outside. This project makes the invisible visible by providing the finalization stage of the OpenTelemetry pipeline: PII scrubbing, rate limiting, LLM cost tracking, tool effectiveness measurement, and Azure Monitor export. The OTLP and Prometheus exporters are wired by `Presentation.Common`, not here.
 
 > **Trace sampling is a Collector-tier concern, not an in-app one.** The SDK exports every span; the OpenTelemetry Collector's `tail_sampling` processor decides what to keep. A prior in-app tail sampler was removed because an OTel `BaseProcessor.OnEnd` no-op cannot prevent the OTLP / Azure Monitor exporters from having already enqueued the span — it exported 100% regardless of the configured rate. See the observability architecture guide for the concrete collector `tail_sampling` config.
 
@@ -12,12 +12,18 @@ By the time a trace reaches this layer, it has already been instrumented by `App
                     OpenTelemetry Pipeline (ordered by ITelemetryConfigurator.Order)
                     ═══════════════════════════════════════════════════════════════
 
-Order 100: Application.AI.Common.AiTelemetryConfigurator
+Order 100: Application.Common.AppTelemetryConfigurator
+
+Order 150: Application.AI.Common.AiTelemetryConfigurator
            → Registers AI activity sources, custom metrics (session, orchestration, safety, RAG)
 
 Order 300: Infrastructure.Observability.ObservabilityTelemetryConfigurator  ← THIS PROJECT
-           → Adds processors (PII → Rate Limit → Token Track → Tool Effectiveness → Causal)
-           → Configures exporters (OTLP, Azure Monitor)
+           → Adds Npgsql instrumentation
+           → Adds processors (PII → Rate Limit → Token Track → Tool Effectiveness → Tool Usefulness → Causal)
+           → Configures the Azure Monitor exporter only (when enabled + connection string)
+
+Presentation.Common (OpenTelemetryServiceCollectionExtensions)
+           → OTLP exporters for traces, metrics, logs; Prometheus exporter; log-record redaction
 
                          ┌──────────────────────────────┐
         Activity Span    │  PiiFilteringProcessor       │  Scrub sensitive attributes
@@ -29,6 +35,7 @@ Order 300: Infrastructure.Observability.ObservabilityTelemetryConfigurator  ← 
              │           └──────────────────────────────┘
              ▼
         [Exporters]  →  OTLP (OTel Collector → Tempo) | Azure Monitor | Prometheus
+                        (only Azure Monitor is added by this project)
              │
              ▼
         [Collector]  →  tail_sampling processor decides keep/drop (see architecture guide)
@@ -48,7 +55,7 @@ The six processors execute in strict sequence. PII scrubbing runs first (sensiti
 
 #### 1. PII Filtering Processor
 
-Scans span attributes for sensitive patterns (auth headers, emails, user IDs) and replaces them with SHA-256 hashes or removes them entirely. Case-insensitive matching handles SDK variation (`Authorization` vs `authorization` vs `auth_header`).
+Deletes the span attributes named in `PiiFiltering.DeleteAttributes` and pseudonymizes the string attributes named in `PiiFiltering.HashAttributes` (attribute names match case-insensitively, so `Authorization` and `authorization` are treated alike). Pseudonyms are keyed HMAC-SHA256 values from `ITelemetryPseudonymizer`, keyed by `PiiFiltering.HmacKey` (base64). When `HmacKey` is not set, a random key is made for each process and a warning is logged, so pseudonyms do not match across restarts.
 
 ```csharp
 // Config: AppConfig.Observability.PiiFiltering.Enabled = true
@@ -92,13 +99,13 @@ A previous in-app `TailBasedSamplingProcessor` was removed: an OTel `BaseProcess
 
 ### Export Targets
 
-The `ObservabilityTelemetryConfigurator` configures conditional export:
+The `ObservabilityTelemetryConfigurator` adds only the Azure Monitor exporter; the others are configured in `Presentation.Common`:
 
 | Target | Protocol | When Active |
 |--------|----------|-------------|
-| OTLP (OTel Collector → Tempo) | gRPC | `Exporters.Otlp.Enabled = true` + endpoint configured |
-| Azure Monitor | Application Insights SDK | `Exporters.AzureMonitor.Enabled = true` + connection string |
-| Prometheus | HTTP scrape endpoint (`/metrics`) | Always (configured in Presentation.Common) |
+| OTLP (OTel Collector → Tempo) | gRPC | `Exporters.Otlp.Enabled` (defaults to `true`) + endpoint (default `http://localhost:4317`); configured in Presentation.Common |
+| Azure Monitor | Application Insights SDK | `Exporters.AzureMonitor.Enabled = true` + connection string; configured by this project |
+| Prometheus | HTTP scrape endpoint (`/metrics`) | Exporter always added (Presentation.Common); only AgentHub maps `/metrics`, and it requires authorization |
 
 ### Budget Tracking Service
 
@@ -112,23 +119,37 @@ A state machine that aggregates LLM costs across all agent turns and exposes the
 
 ```
 Infrastructure.Observability/
+├── Agent365/
+│   ├── Agent365StartupValidator.cs               Refuses to boot if Agent 365 export is on but can't be wired
+│   └── Agent365TelemetryAttribution.cs           Publishes the agent's Agent 365 identity for each turn
 ├── Exporters/
 │   └── ObservabilityTelemetryConfigurator.cs     Pipeline orchestrator (Order 300)
+├── Logging/
+│   └── ContentFilterLocalLogRedactor.cs          ILocalLogRedactor using the OTel log bridge's content filter
+├── Migrations/
+│   └── 001_baseline_schema.sql ... 009_*.sql     PostgreSQL schema migrations
 ├── Persistence/
 │   ├── PostgresObservabilityStore.cs             Session/message/tool persistence
+│   ├── PostgresObservabilityStore.*.cs           Partials: Context, Erasure, Export, LoadedBodies,
+│   │                                             Read, Retention, Write
+│   ├── ObservabilityMigrations.cs                Migration set (ledger + scripts) for the schema
 │   └── NullObservabilityStore.cs                 No-op fallback (logs warning)
 ├── Processors/
-│   ├── PiiFilteringProcessor.cs                  SHA-256 hashing of sensitive attributes
+│   ├── PiiFilteringProcessor.cs                  Delete or HMAC-pseudonymize configured attributes
 │   ├── RateLimitingProcessor.cs                  Token bucket span throttling
 │   ├── LlmTokenTrackingProcessor.cs             Cost estimation + cache hit tracking
 │   ├── ToolEffectivenessProcessor.cs            Result quality enrichment + metrics
 │   ├── ToolUsefulnessProcessor.cs               Composite 0-1 usefulness score
-│   └── CausalSpanAttributionProcessor.cs        Cross-span attribute bridging
+│   ├── CausalSpanAttributionProcessor.cs        Cross-span attribute bridging
+│   ├── LogRecordRedactionProcessor.cs           Log-record redaction (added in Presentation.Common)
+│   ├── RedactedLogException.cs                  Stands in for an exception redacted before OTLP export
+│   └── RedactionCategoryParser.cs               Parses LogsConfig.RedactionCategories (fail-safe fallback)
 ├── Services/
 │   ├── AgentConfigInfoService.cs                Agent config as metric labels
 │   ├── BudgetTrackingService.cs                 Cost state machine + ObservableGauge
 │   ├── NullBudgetTrackingService.cs             No-op when budget tracking disabled
 │   └── SessionHealthService.cs                  Per-agent health score gauge
+├── BaggageEgressStartupValidator.cs             Startup check of the baggage-egress policy (PropagateBaggage)
 └── DependencyInjection.cs                       AddInfrastructureObservabilityDependencies()
 ```
 
@@ -184,7 +205,7 @@ This is a class library consumed by Presentation hosts. To see observability in 
 dotnet run --project src/Content/Presentation/Presentation.AgentHub
 
 # View traces: http://localhost:3000 (Grafana, Explore > Tempo)
-# View metrics: http://localhost:52000/metrics (Prometheus scrape endpoint)
+# View metrics: http://localhost:52000/metrics (Prometheus scrape endpoint; AgentHub only, requires authorization)
 ```
 
 ## Common Tasks
@@ -199,7 +220,7 @@ dotnet run --project src/Content/Presentation/Presentation.AgentHub
 ### Adding a New Export Target
 
 1. Add config section in `Domain.Common.Config.Observability`
-2. Add conditional exporter registration in `ObservabilityTelemetryConfigurator.ConfigureTracing()` and/or `ConfigureMetrics()`
+2. Add conditional exporter registration in `ObservabilityTelemetryConfigurator.ConfigureTracing()` and/or `ConfigureMetrics()` (where Azure Monitor is registered), or next to the OTLP exporters in `Presentation.Common`'s `OpenTelemetryServiceCollectionExtensions`
 
 ### Debugging Missing Spans
 
@@ -213,6 +234,8 @@ dotnet run --project src/Content/Presentation/Presentation.AgentHub
 - `Application.Common` -- `ITelemetryConfigurator` interface, `IObservabilityStore`
 - `Application.AI.Common` -- `IBudgetTrackingService`, AI metric types
 - `Domain.AI` -- Telemetry convention constants (`AgentConventions`, `GenAiSystem*`)
+- `Infrastructure.AI`
+- `Infrastructure.Postgres`
 
 **NuGet Packages:**
 - `OpenTelemetry` -- Base SDK (`BaseProcessor<Activity>`)
@@ -220,6 +243,8 @@ dotnet run --project src/Content/Presentation/Presentation.AgentHub
 - `Azure.Monitor.OpenTelemetry.Exporter` -- Application Insights traces + metrics
 - `OpenTelemetry.Exporter.Prometheus.AspNetCore` -- Prometheus scraping
 - `Npgsql` -- PostgreSQL persistence
+- `Npgsql.OpenTelemetry` -- Npgsql tracing instrumentation
+- `Microsoft.OpenTelemetry`
 - `Microsoft.Extensions.Options` / `Microsoft.Extensions.Logging`
 
 ## Testing

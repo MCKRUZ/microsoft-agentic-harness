@@ -83,7 +83,7 @@ Derived classes implement four things:
 
 **What it is:** A runtime lookup service that resolves connectors by tool name.
 
-**Why it exists:** The agent harness discovers tools by name at runtime. When the LLM requests `github_issues.create`, the harness needs to find the right connector without compile-time coupling.
+**Why it exists:** The agent harness discovers tools by name at runtime. When the LLM requests `github_issues.create_issue`, the harness needs to find the right connector without compile-time coupling.
 
 **How it works:** At construction, it builds a dictionary from all `IConnectorClient` instances registered in DI, keyed by `ToolName`. Three methods:
 - `GetClient(toolName)` -- single lookup, returns null if not found
@@ -105,11 +105,13 @@ This means the agent sees `github_repos`, `jira_issues`, etc. in its tool list a
 
 | Connector | Tool Name | Operations | External Service |
 |-----------|-----------|-----------|-----------------|
-| `GitHubReposConnector` | `github_repos` | list, get, search | GitHub REST API |
-| `GitHubIssuesConnector` | `github_issues` | list, get, create, update | GitHub REST API |
-| `JiraIssuesConnector` | `jira_issues` | list, get, create, transition | Jira Cloud REST API |
-| `AzureDevOpsWorkItemsConnector` | `azure_devops_work_items` | list, get, create, update | Azure DevOps REST API |
-| `SlackNotificationsConnector` | `slack_notifications` | send, send_blocks | Slack Web API |
+| `GitHubReposConnector` | `github_repos` | create_repository, configure_settings, add_collaborator, list_repositories | GitHub REST API |
+| `GitHubIssuesConnector` | `github_issues` | list_issues, create_issue, update_issue, close_issue | GitHub REST API |
+| `JiraIssuesConnector` | `jira_issues` | list_issues, create_issue, update_issue, transition_issue | Jira Cloud REST API |
+| `AzureDevOpsWorkItemsConnector` | `azure_devops_work_items` | list_work_items, create_work_item, update_work_item, create_sprint | Azure DevOps REST API |
+| `SlackNotificationsConnector` | `slack_notifications` | send_message, upload_file | Slack Web API |
+
+Operation names must match exactly. `ConnectorClientBase` rejects any other name as an unsupported operation before the connector runs.
 
 ## Data Flow
 
@@ -126,7 +128,7 @@ Agent requests tool: "github_issues"
 [ConnectorClientFactory.GetClient("github_issues")]
        |
        v
-[GitHubIssuesConnector.ExecuteAsync("create", {...})]
+[GitHubIssuesConnector.ExecuteAsync("create_issue", {...})]
        |
        v
 [ConnectorClientBase pipeline:]
@@ -149,12 +151,12 @@ Infrastructure.AI.Connectors/
 ├── AzureDevOps/
 │   └── AzureDevOpsWorkItemsConnector.cs   Azure DevOps work item operations
 ├── GitHub/
-│   ├── GitHubReposConnector.cs      Repository listing, search, metadata
-│   └── GitHubIssuesConnector.cs     Issue CRUD operations
+│   ├── GitHubReposConnector.cs      Repository creation, settings, collaborators, listing
+│   └── GitHubIssuesConnector.cs     Issue list, create, update, close
 ├── Jira/
 │   └── JiraIssuesConnector.cs       Jira issue operations with transitions
 ├── Slack/
-│   └── SlackNotificationsConnector.cs  Message sending (text + Block Kit)
+│   └── SlackNotificationsConnector.cs  Message sending (text + Block Kit) and file upload
 ├── DependencyInjection.cs           Registers all connectors + factory + tool bridges
 └── Infrastructure.AI.Connectors.csproj
 ```
@@ -180,28 +182,33 @@ Each connector reads credentials from `AppConfig.Connectors`:
   "AppConfig": {
     "Connectors": {
       "GitHub": {
-        "PersonalAccessToken": "ghp_...",    // Required for GitHub connectors
+        "AccessToken": "ghp_...",            // Required for GitHub connectors
         "BaseUrl": "https://api.github.com", // Optional override for GitHub Enterprise
-        "DefaultOrg": "my-org"               // Optional default organization
+        "DefaultOwner": "my-org"             // Optional default owner/organization
       },
       "Jira": {
         "BaseUrl": "https://mycompany.atlassian.net",
         "Email": "bot@company.com",          // Jira Cloud basic auth
-        "ApiToken": "ATATT3..."              // Jira API token
+        "ApiToken": "ATATT3...",             // Jira API token
+        "DefaultProject": "PROJ"             // Optional default project key
       },
       "AzureDevOps": {
         "OrganizationUrl": "https://dev.azure.com/myorg",
         "PersonalAccessToken": "...",
-        "DefaultProject": "MyProject"
+        "DefaultProject": "MyProject",
+        "ApiVersion": "7.1-preview.3"        // Optional; this is the default
       },
       "Slack": {
         "BotToken": "xoxb-...",              // Slack Bot User OAuth Token
-        "DefaultChannel": "#agent-notifications"
+        "DefaultChannel": "#agent-notifications",
+        "WebhookUrl": "https://hooks.slack.com/services/..." // Alternative to BotToken; messages only, no file upload
       }
     }
   }
 }
 ```
+
+Every connector section also accepts `TimeoutSeconds` (default 30), the HTTP request timeout.
 
 When credentials are missing, `IsAvailable` returns false and the connector gracefully reports "not configured" instead of throwing.
 
@@ -253,9 +260,9 @@ RegisterConnectorAsTool(services, "my_service");
 
 ### How to Debug a Connector Failure
 
-1. Check structured logs for `"Connector '{ToolName}' is not available"` -- indicates missing config.
+1. Check structured logs for `"Connector '{ToolName}' is not available (not configured)"` -- indicates missing config.
 2. Check for `"Parameter validation failed"` -- indicates the agent sent wrong parameters.
-3. Check for `"Connector operation failed"` -- indicates an HTTP error from the external service.
+3. Check for `"Connector operation failed: {ToolName}.{Operation}"` -- indicates an exception the connector did not handle itself, such as a request timeout. Network errors are caught inside each connector and logged with their own message instead (for example `"HTTP error creating issue"`).
 4. The `ConnectorOperationResult` includes HTTP status codes for error responses, making it easy to distinguish auth failures (401/403) from not-found (404) from server errors (500+).
 
 ## Dependencies

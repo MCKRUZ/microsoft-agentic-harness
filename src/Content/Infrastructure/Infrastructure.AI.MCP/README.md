@@ -23,7 +23,10 @@ External MCP Servers                Application.AI.Common
 |  McpConnectionManager (lifecycle management)   |
 |       |                                        |
 |       v                                        |
-|  McpToolProvider (tool discovery + caching)     |
+|  IMcpToolProvider = CachingMcpToolProvider     |
+|    -> BehaviorRecordingMcpToolProvider         |
+|    -> ScanningMcpToolProvider                  |
+|    -> McpToolProvider (tool discovery)         |
 |  TraceResourceProvider (trace:// resources)    |
 +-----------------------------------------------+
          ^
@@ -32,15 +35,14 @@ External MCP Servers                Application.AI.Common
 ```
 
 The connection manager handles three transport types:
-- **Stdio:** Spawns a child process and communicates via stdin/stdout (local tools like `npx @tool/server`)
-- **HTTP:** Connects to a remote HTTP endpoint using the Streamable HTTP transport
-- **SSE (Server-Sent Events):** Legacy SSE-based transport for older MCP servers
+- **Stdio:** Spawns a child process and communicates via stdin/stdout (local tools like `npx @tool/server`). Stdio servers owned by an Execution API bundle run inside the harness sandbox instead (`SandboxedStdioClientTransport`)
+- **HTTP** and **SSE:** Both build the same `HttpClientTransport` against the configured `Url`, using the MCP SDK's default transport mode; the code does not treat the two values differently
 
 ## Key Concepts
 
 ### McpConnectionManager
 
-**What it is:** A singleton that manages the complete lifecycle of MCP client connections -- creation, caching, health checking, and disposal.
+**What it is:** A singleton that manages the complete lifecycle of MCP client connections -- creation, caching, reconnection, and disposal.
 
 **Why it exists:** MCP connections are expensive to establish (process spawn, handshake, capability negotiation). Connections must be reused across multiple tool invocations within a session, and cleaned up when the application shuts down. The manager handles thread-safe lazy initialization and graceful teardown.
 
@@ -53,7 +55,9 @@ The connection manager handles three transport types:
 6. Returns the cached client on subsequent calls. The shared caches are keyed by server name only, so every caller in the process shares one session per server; that is safe only because no credential attached to a cached session is per-caller. Adding per-caller MCP credentials means widening the cache key first (see the `McpConnectionManager` entry in the root `CLAUDE.md`).
 7. Implements `IAsyncDisposable` to close all connections on shutdown.
 
-**Error handling:** Failed connections throw `McpConnectionException` with the server name and transport type, enabling structured error reporting. Disabled servers are explicitly rejected.
+**Error handling:** Failed connections throw `McpConnectionException` with the server name and transport type, enabling structured error reporting. Disabled servers are explicitly rejected, and so is a server whose auth type is set but whose credential fields are incomplete.
+
+**Stale connections:** `GetClientAsync` has no health check, so a cached client whose remote has restarted still looks fine. When tool discovery fails on a client that was already obtained, `McpToolProvider` calls `McpConnectionManager.ReconnectAsync`, which evicts the stale client and connects once more.
 
 ```csharp
 // Internal usage by McpToolProvider:
@@ -63,7 +67,7 @@ var tools = await client.ListToolsAsync(ct);
 
 ### McpToolProvider
 
-**What it is:** The public-facing service that agents use to discover and invoke MCP tools.
+**What it is:** The innermost tool provider: it talks to the servers. Consumers resolve `IMcpToolProvider`, which is `CachingMcpToolProvider` wrapping `BehaviorRecordingMcpToolProvider` wrapping `ScanningMcpToolProvider` wrapping this class (see [Key Types Reference](#key-types-reference)).
 
 **Why it exists:** The connection manager deals in raw MCP clients. The tool provider translates MCP's tool list into `AITool` instances that the Microsoft.Extensions.AI framework understands, handles failures gracefully (skipping unavailable servers rather than crashing), and provides convenience methods for multi-server discovery.
 
@@ -71,7 +75,7 @@ var tools = await client.ListToolsAsync(ct);
 1. `GetToolsAsync(serverName)` -- connects to one server, lists its tools, returns as `IList<AITool>`.
 2. `GetAllToolsAsync()` -- connects to ALL configured/enabled servers in parallel, returns a dictionary of server name to tool list. Unavailable servers are logged and skipped.
 3. `GetToolByNameAsync(name)` -- searches all servers for a specific tool by name (used for on-demand resolution).
-4. `IsServerAvailableAsync(serverName)` -- health check (can we connect?).
+4. `IsServerAvailableAsync(serverName)` -- can we get a client? (It does not use the reconnect path, so a stale cached client still reports available.)
 
 **Observability:** Every tool discovery operation records OpenTelemetry metrics via `McpServerMetrics`:
 - `McpServerMetrics.Requests` (counter with server name, operation, status tags)
@@ -101,10 +105,19 @@ var allTools = await _mcpToolProvider.GetAllToolsAsync(ct);
 Agent orchestration requests MCP tools
        |
        v
-[McpToolProvider.GetAllToolsAsync()]
+[IMcpToolProvider.GetAllToolsAsync()]
        |
        v
-[For each configured server (parallel):]
+[CachingMcpToolProvider] -- already fetched in this request? --> return cached result
+       |
+       v
+[BehaviorRecordingMcpToolProvider] -- records each surviving tool's declared behaviour
+       |
+       v
+[ScanningMcpToolProvider] -- scans each tool definition; withholds any with a finding
+       |                     at or above McpToolBlockThreshold (default High)
+       v
+[McpToolProvider: for each configured server (parallel):]
   |
   v
 [McpConnectionManager.GetClientAsync(serverName)]
@@ -136,8 +149,17 @@ Agent sees all MCP tools alongside built-in tools
 ```
 Infrastructure.AI.MCP/
 ├── Services/
-│   ├── McpConnectionManager.cs      Connection lifecycle (create, cache, dispose)
-│   └── McpToolProvider.cs           Tool discovery and resolution
+│   ├── McpConnectionManager.cs      Connection lifecycle (create, cache, reconnect, dispose)
+│   ├── McpToolProvider.cs           Tool discovery and resolution
+│   ├── CachingMcpToolProvider.cs    Per-request cache (outermost decorator)
+│   ├── BehaviorRecordingMcpToolProvider.cs  Records declared tool behaviour
+│   ├── ScanningMcpToolProvider.cs   Screens tool definitions, withholds poisoned ones
+│   ├── BundleMcpServerRegistrar.cs  Registers Execution API bundle MCP servers
+│   ├── SandboxedStdioClientTransport.cs  Runs bundle stdio servers in the sandbox
+│   ├── ScopedSandboxSession.cs
+│   └── SlotReleasingSandboxSession.cs
+├── Egress/
+│   └── BundleMcpEgressAttributionHandler.cs  Attributes bundle MCP egress
 ├── Resources/
 │   └── TraceResourceProvider.cs     trace:// URI resource exposure
 ├── DependencyInjection.cs           Registers manager, provider, resources
@@ -149,8 +171,10 @@ Infrastructure.AI.MCP/
 | Type | Purpose | Implements | Lifetime |
 |------|---------|-----------|----------|
 | `McpConnectionManager` | Connection lifecycle management | `IAsyncDisposable` | Singleton |
-| `McpToolProvider` | Tool discovery across MCP servers | `IMcpToolProvider` (concrete type only) | Singleton |
-| `ScanningMcpToolProvider` | Screens discovered tool definitions, withholding poisoned ones | `IMcpToolProvider` (what consumers resolve) | Singleton |
+| `CachingMcpToolProvider` | Outermost decorator: caches discovery results within one request | `IMcpToolProvider` (what consumers resolve) | Singleton |
+| `BehaviorRecordingMcpToolProvider` | Records each discovered tool's declared behaviour into `IToolBehaviorRegistry` | `IMcpToolProvider` (inner layer) | Singleton |
+| `ScanningMcpToolProvider` | Screens discovered tool definitions, withholding poisoned ones | `IMcpToolProvider` (inner layer) | Singleton |
+| `McpToolProvider` | Tool discovery across MCP servers | `IMcpToolProvider` (concrete type only, innermost) | Singleton |
 | `TraceResourceProvider` | trace:// resource exposure | `IMcpResourceProvider` | Singleton |
 
 ## Configuration
@@ -177,7 +201,7 @@ MCP servers are defined in `AppConfig.AI.McpServers.Servers`:
             "Type": "Http",
             "Url": "https://mcp.example.com/mcp",
             "Auth": {
-              "Type": "Bearer",                  // None | ApiKey | Bearer
+              "Type": "Bearer",                  // None | ApiKey | Bearer | Entra
               "BearerToken": "eyJ...",           // For Bearer auth
               "ApiKey": null,                    // For ApiKey auth
               "ApiKeyHeader": "X-API-Key"        // Header name for ApiKey
@@ -198,6 +222,9 @@ MCP servers are defined in `AppConfig.AI.McpServers.Servers`:
 | `None` | (no auth) | -- |
 | `Bearer` | `Authorization: Bearer {token}` | `Auth.BearerToken` |
 | `ApiKey` | `{ApiKeyHeader}: {value}` | `Auth.ApiKey` + `Auth.ApiKeyHeader` |
+| `Entra` | `Authorization: Bearer {token minted by the harness}` | `Auth.Scopes` (required) plus either managed identity (optionally `Auth.ClientId` for a user-assigned identity) or `Auth.TenantId` + `Auth.ClientId` + `Auth.ClientSecret` or `Auth.CertificatePath` |
+
+If the auth type is set but its required fields are missing, the connection fails with `McpConnectionException` rather than connecting without a credential.
 
 ## Common Tasks
 
@@ -227,12 +254,14 @@ No code changes required. The connection manager will discover and connect on fi
 
 ### How to Test Without Real MCP Servers
 
-The `McpToolProvider` gracefully returns empty tool lists when servers are unavailable. For unit tests, mock `McpConnectionManager` to return a pre-configured `McpClient`. For integration tests without real servers, set all servers to `"Enabled": false`.
+The `McpToolProvider` gracefully returns empty tool lists when servers are unavailable. `McpConnectionManager` is a sealed class, so it cannot be mocked; for unit tests of code that consumes MCP tools, use a fake `IMcpToolProvider`. For integration tests without real servers, set all servers to `"Enabled": false`.
 
 ## Dependencies
 
 **Project References:**
-- `Application.AI.Common` -- `IMcpToolProvider`, `IMcpResourceProvider`, `McpConnectionException`, `McpServerMetrics`, `McpConventions`
+- `Application.AI.Common` -- `IMcpToolProvider`, `IMcpResourceProvider`, `McpConnectionException`, `McpServerMetrics`
+- `Infrastructure.AI` -- the SSRF guard (`AntiSsrfHandlerFactory`) every HTTP MCP connection is built on, plus egress, identity (Entra credentials), bundle and skill services
+- `McpConventions` (telemetry attribute names) lives in `Domain.AI` (`Domain.AI/Telemetry/Conventions/`)
 
 **NuGet Packages:**
 - `ModelContextProtocol` -- The official .NET MCP client SDK (transport, protocol, client API)
@@ -244,4 +273,4 @@ The `McpToolProvider` gracefully returns empty tool lists when servers are unava
 
 - **Test project:** `Infrastructure.AI.MCP.Tests`
 - **Run:** `dotnet test --filter "FullyQualifiedName~Infrastructure.AI.MCP.Tests"`
-- **Mock guidance:** Mock `McpConnectionManager` for unit tests of `McpToolProvider`. For integration tests, use a simple Stdio MCP server (the `@modelcontextprotocol/server-everything` package provides a test server). The `TraceResourceProvider` can be tested with a temp directory and crafted `McpRequestContext` objects.
+- **Mock guidance:** `McpConnectionManager` is sealed and cannot be mocked; test consumers against a fake `IMcpToolProvider`. For integration tests, use a simple Stdio MCP server (the `@modelcontextprotocol/server-everything` package provides a test server). The `TraceResourceProvider` can be tested with a temp directory and crafted `McpRequestContext` objects.

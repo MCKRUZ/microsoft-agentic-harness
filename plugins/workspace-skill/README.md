@@ -18,9 +18,17 @@ sandbox-injected working copy and propose changes through the harness's
 
 - `denied-tools` blocks `shell_exec` and `raw_filesystem` for this skill — even
   if those tools are loaded for other skills, they are unreachable here.
-- `sandbox-required: true` ensures the tools only run within a sandbox-managed
-  invocation.
-- `egress.allowlist: []` is deny-all. The skill has no outbound network surface.
+- `sandbox-required: true` in the skill manifest is declarative; the skill loader
+  does not enforce it. The guarantee comes from the tools themselves: each of the
+  five refuses to run when no workspace scope is active.
+- `egress.allowlist: []` in the skill manifest is declarative and is not a
+  deny-all switch: a skill's egress allowlist only adds hosts to the harness-wide
+  `AppConfig:AI:Egress:DefaultAllowlist`, and that check covers only traffic sent
+  through the named `egress` HttpClient (`AI:Egress:Enabled` defaults to
+  `false`). The five tools make no HTTP calls themselves. `run_tests` and
+  `run_lint` do not request network access from the sandbox, so under
+  `Container` isolation the container gets no network; under the default
+  `Process` isolation the test or lint command has no network restriction.
 - `write_file` cannot mutate disk directly — by construction it dispatches a
   `SubmitChangeProposalCommand` and returns the resulting proposal id. The
   mutation only happens after gates pass and an approver signs off.

@@ -3,7 +3,9 @@
 Packages the full agentic harness as an **Azure AI Foundry hosted agent** — a container Foundry
 Agent Service starts, scales, and exposes over the OpenAI-compatible `/responses` protocol. Unlike a
 Foundry *prompt agent* (where the platform owns the loop), a hosted agent runs *your* code, so
-skills, tool governance, tool-output compression, prerequisite gating and telemetry all run here.
+skills, tool admission (plugin allowed/denied-tool filtering, output sanitization, and a
+50,000-character output cut whose remainder the agent can fetch with `tool_result_fetch`),
+prerequisite gating and telemetry all run here.
 Foundry's runtime calls the agent directly rather than sending a turn request, so the steps that
 hang off a turn request need this host's help (see the capability notes below).
 
@@ -35,7 +37,7 @@ Foundry runs each conversation in its own **session** — a VM-isolated sandbox 
   matched), the erasure journal (`erasure/`; without it an erasure that failed part-way cannot be
   finished), the conversation, document-ledger and schedule databases, workflow state
   (`workflows/`), execution traces (`traces/`), offloaded tool results, subagent delegation
-  records and mailbox, the embedded (Kuzu) graph database, and file logs. Stores that are off by
+  records and mailbox, the embedded GraphRAG graph database (a SQLite file), and file logs. Stores that are off by
   default are rooted too, so turning one on lands it here. Four are not: durable governance state,
   whose database must stay inside the application directory (`GovernanceStatePaths` refuses any
   other); prompt usage, configured by a whole connection string an override would replace (point
@@ -91,7 +93,7 @@ per-conversation memory via `$HOME`); supply a variable and that subsystem goes 
 |---|---|---|
 | `GRAPH_PROVIDER` (`neo4j`\|`postgresql`) **and** `GRAPH_CONNECTION_STRING` | Knowledge graph + cross-session memory; also enables GraphRAG retrieval | Both required. `GRAPH_PROVIDER` is validated (a value other than `neo4j`/`postgresql` fails at startup with a clear message rather than an opaque DI error). |
 | `AZURE_SEARCH_ENDPOINT` | RAG vector + BM25 store → Azure AI Search | Without it, RAG uses the in-process FAISS/FTS5 store (per-session, rebuilt from ingested docs). |
-| `AZURE_SEARCH_API_KEY` | — | Optional; omit to use the agent's managed identity (preferred). |
+| `AZURE_SEARCH_API_KEY` | — | Required whenever `AZURE_SEARCH_ENDPOINT` is set. The Azure AI Search clients authenticate with an API key only; without one they send a placeholder key and the service rejects every call. |
 | `AZURE_SEARCH_INDEX` | — | Optional; defaults to the harness's configured index name. |
 | `REDIS_ENDPOINT` | `IDistributedCache` → Redis | Shared cache across sessions/replicas. |
 | `REDIS_SECRET` | — | Optional Redis password. |
