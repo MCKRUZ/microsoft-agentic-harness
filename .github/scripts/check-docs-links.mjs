@@ -159,9 +159,34 @@ function checkSidebarConsistency() {
     }
 }
 
+/**
+ * The link check skips the course's module fragments and relies on index.html covering them,
+ * which holds only while index.html is exactly what build.sh would produce from them now.
+ */
+function checkCourseBuildIsCurrent() {
+    const course = join(docsRoot, 'agentic-harness-course');
+    const modulesDir = join(course, 'modules');
+    if (!existsSync(modulesDir)) return;
+    const read = (p) => readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
+    const modules = readdirSync(modulesDir).filter((f) => f.endsWith('.html')).sort();
+    const expected = [
+        read(join(course, '_base.html')),
+        ...modules.map((f) => read(join(modulesDir, f))),
+        read(join(course, '_footer.html')),
+    ].join('');
+    if (read(join(course, 'index.html')) !== expected) {
+        fail(
+            'stale-build',
+            'documentation/agentic-harness-course/index.html',
+            'does not match _base.html + modules/*.html + _footer.html; run `bash build.sh` in that folder',
+        );
+    }
+}
+
 const deployedFiles = buildDeployedFileSet();
 checkLinksAndAnchors(deployedFiles);
 checkSidebarConsistency();
+checkCourseBuildIsCurrent();
 
 if (problems.length === 0) {
     console.log(`✅ documentation structure OK — ${deployedFiles.size} published files, no dead links, anchors, or sidebar drift`);
