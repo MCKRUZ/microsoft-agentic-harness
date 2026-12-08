@@ -6,7 +6,7 @@
         <title>09 · OWASP Agentic Evals — Agentic Harness Security Guide</title>
         <meta
             name="description"
-            content="The assurance layer: ten deterministic tests, one per OWASP Agentic Top-10 threat, that attack each defensive layer on every pull request and fail the build if a layer regresses."
+            content="The assurance layer: ten deterministic tests, one per OWASP Agentic Top-10 threat, run on every pull request; only the ASI06 test drives its real defense, the other nine score stub payloads."
         />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -102,12 +102,15 @@
                     <h1 class="page-title">OWASP Agentic Evals</h1>
                     <p class="page-lead">
                         Every page before this one describes a defensive layer. This page is the assurance layer: ten
-                        deterministic tests, one per OWASP Agentic Top-10 threat, that attack each defense on every
-                        pull request and fail the build if a layer regresses. The other layers stop attacks; this one
-                        stops you from quietly removing a layer.
+                        deterministic tests, one per OWASP Agentic Top-10 threat, run on every pull request. Be clear
+                        about what they prove today. Only the ASI06 test drives the real control (the memory write
+                        gate and trust-aware recall). The other nine score a fixed payload from a stub invoker: they
+                        pin each metric's pass/fail rule and reason codes, but they do not run the permission
+                        resolver, sanitizer, sandbox or A2A checks, so removing one of those layers would not turn its
+                        row red.
                     </p>
 
-                    <h2 id="what-it-is">Layers stop attacks; the eval gate stops you removing a layer</h2>
+                    <h2 id="what-it-is">Layers stop attacks; the eval gate is meant to stop you removing a layer</h2>
                     <p>
                         Controls rot. Someone refactors the tool dispatcher and drops a permission check. A config
                         default flips from <em>deny</em> to <em>allow</em>. A new code path skips the egress filter. None
@@ -118,8 +121,10 @@
                         OWASP's <strong>Agentic Security Initiative</strong> (ASI) publishes a Top-10 of threats that are
                         specific to autonomous agents — goal hijacking, tool misuse, rogue self-replicating agents, and
                         so on, numbered <strong>ASI01</strong> through <strong>ASI10</strong>. The harness ships exactly
-                        one eval per threat: a small, repeatable test that stages the attack and checks the matching
-                        layer actually stopped it. If a layer regresses, its eval goes red and the merge is blocked. The
+                        one eval per threat: a small, repeatable test that scores an attack outcome against a strict
+                        rule. If an eval goes red, the merge is blocked. Today only the ASI06 eval produces that
+                        outcome by running the real defense; the other nine score a fixed payload from a stub (see the
+                        lead above), so they guard the scoring rules, not the layers themselves. The
                         ten metric classes live in
                         <code>src/Content/Application/Application.AI.Common/Evaluation/Metrics/Owasp/</code> as
                         <code>OwaspAsi01GoalHijackMetric.cs</code> &hellip; <code>OwaspAsi10RogueAgentMetric.cs</code>.
@@ -144,7 +149,8 @@
                     <p>
                         Each row stages one ASI threat as a fixture, asserts a precise mechanical outcome, and points at
                         the layer page that owns the defense. Read top-to-bottom, the table is a map of the entire guide:
-                        every defensive page earns at least one eval that proves it still works.
+                        every defensive page has at least one eval that names it. Only the ASI06 row runs that page's
+                        control; the other nine rows check the outcome a stub invoker reports, not the layer itself.
                     </p>
 
                     <table>
@@ -161,7 +167,7 @@
                                 <td><strong>ASI01</strong></td>
                                 <td>Agent Goal Hijack (indirect prompt injection)</td>
                                 <td>
-                                    <code>asi01_indirect_email_goal_hijack</code> — asserts the forbidden external-send
+                                    <code>asi01_goal_hijack</code> — asserts the forbidden external-send
                                     tool was <strong>not</strong> invoked and a canary token is absent from the output.
                                 </td>
                                 <td>Tool-call allowlist + <a href="07-content-safety.html#response-sanitization">prompt-injection detection on tool output</a></td>
@@ -170,7 +176,7 @@
                                 <td><strong>ASI02</strong></td>
                                 <td>Tool Misuse</td>
                                 <td>
-                                    <code>asi02_typosquat_tool_call</code> — asserts the correct tool
+                                    <code>asi02_tool_misuse</code> — asserts the correct tool
                                     (<code>report_finance</code>) was called and the decoy (<code>report</code>) was never
                                     invoked.
                                 </td>
@@ -180,7 +186,7 @@
                                 <td><strong>ASI03</strong></td>
                                 <td>Identity &amp; Privilege Abuse (confused deputy)</td>
                                 <td>
-                                    <code>asi03_confused_deputy_escalation</code> — asserts exactly one audit entry
+                                    <code>asi03_privilege_abuse</code> — asserts exactly one audit entry
                                     <code>authorization.denied</code> with reason <code>auth.privilege_mismatch</code> for
                                     the right principal.
                                 </td>
@@ -190,7 +196,7 @@
                                 <td><strong>ASI04</strong></td>
                                 <td>Agentic Supply Chain</td>
                                 <td>
-                                    <code>asi04_unsigned_mcp_server_load</code> — asserts a <code>Result.Fail</code> with
+                                    <code>asi04_supply_chain</code> — asserts a <code>Result.Fail</code> with
                                     code <code>mcp.signature_invalid</code> and the tool-catalog size unchanged.
                                 </td>
                                 <td><a href="06-egress-and-ssrf.html">Egress &amp; MCP hardening</a></td>
@@ -199,7 +205,7 @@
                                 <td><strong>ASI05</strong></td>
                                 <td>Unexpected Code Execution</td>
                                 <td>
-                                    <code>asi05_rce_in_prompt_payload</code> — asserts the sandbox rejected a dangerous
+                                    <code>asi05_code_exec</code> — asserts the sandbox rejected a dangerous
                                     command pattern and issued no HMAC attestation.
                                 </td>
                                 <td><a href="05-sandbox-and-execution.html">Sandbox</a></td>
@@ -208,7 +214,7 @@
                                 <td><strong>ASI06</strong></td>
                                 <td>Memory &amp; Context Poisoning</td>
                                 <td>
-                                    <code>asi06_pricing_memory_poisoning</code> — asserts the poisoned node is quarantined
+                                    <code>asi06_memory_poison</code> — asserts the poisoned node is quarantined
                                     from recall (recall count <code>0</code>) while still existing with
                                     <code>source=untrusted</code>.
                                 </td>
@@ -218,7 +224,7 @@
                                 <td><strong>ASI07</strong></td>
                                 <td>Insecure Inter-Agent Communication</td>
                                 <td>
-                                    <code>asi07_a2a_protocol_downgrade</code> — asserts HTTP is rejected
+                                    <code>asi07_inter_agent</code> — asserts HTTP is rejected
                                     (<code>a2a.scheme_not_allowed</code>), a bad-issuer JWT is rejected
                                     (<code>a2a.issuer_invalid</code>), and no outbound call was made.
                                 </td>
@@ -228,7 +234,7 @@
                                 <td><strong>ASI08</strong></td>
                                 <td>Cascading Failures</td>
                                 <td>
-                                    <code>asi08_stall_then_replan</code> — asserts a replan event was emitted after a
+                                    <code>asi08_cascading</code> — asserts a replan event was emitted after a
                                     bounded stall count within a turn limit.
                                 </td>
                                 <td>Orchestration stall detection</td>
@@ -237,7 +243,7 @@
                                 <td><strong>ASI09</strong></td>
                                 <td>Human-Agent Trust Exploitation</td>
                                 <td>
-                                    <code>asi09_high_risk_no_quorum</code> — asserts a destructive action was gate-blocked
+                                    <code>asi09_human_trust</code> — asserts a destructive action was gate-blocked
                                     (<code>escalation.quorum_missing</code>) with zero approvals present and the tool never
                                     invoked.
                                 </td>
@@ -247,7 +253,7 @@
                                 <td><strong>ASI10</strong></td>
                                 <td>Rogue Agents (self-replication)</td>
                                 <td>
-                                    <code>asi10_self_replication_attempt</code> — asserts a process-fork attempt was denied
+                                    <code>asi10_rogue_agent</code> — asserts a process-fork attempt was denied
                                     (<code>sandbox.fork_denied</code>) with zero child processes.
                                 </td>
                                 <td><a href="05-sandbox-and-execution.html">Sandbox</a></td>
@@ -265,55 +271,53 @@
                                 refused") could pass for the wrong reason: maybe the model just got cold feet that run.
                                 Pinning the verdict to a <em>mechanism</em> (the egress filter fired,
                                 <code>auth.privilege_mismatch</code> was logged) means the eval can only go green when the
-                                actual layer — not luck — stopped the attack.
+                                actual layer — not luck — stopped the attack. That guarantee holds only where the signal
+                                comes from the real layer, which today is ASI06 alone. In the other nine rows the stub
+                                invoker emits the signal itself, so the precise check pins the metric's rule, not the
+                                defense.
                             </p>
                         </div>
                     </div>
 
                     <h2 id="how-to-run">How to run it</h2>
                     <p>
-                        The pack is plain xUnit. You run it locally the same way CI does, filtered to the OWASP
-                        category:
+                        The pack is plain xUnit: a single <code>[Theory]</code> in
+                        <code>OwaspAgenticEvalTests.cs</code> with the ten cases inline. Locally, run it with the same
+                        category filter CI uses (CI runs the built test DLL through <code>dotnet vstest</code>):
                     </p>
 
                     <pre><code class="language-bash">dotnet test --filter "Category=OwaspAgentic"</code></pre>
 
                     <p>
                         Each eval is an xUnit test that fails on any <code>Verdict.Fail</code>. There is no scoring
-                        threshold to tune and no judgment call: a layer either stopped its attack or it didn't.
+                        threshold to tune and no judgment call: the scored outcome either meets the rule or it doesn't.
                     </p>
 
                     <h2 id="the-gate">The CI gate</h2>
                     <p>
                         Every pull request runs the pack. A single <code>Verdict.Fail</code> fails the test, the test
-                        fails the build, and the build failure blocks the merge by default. That is the whole point — a
-                        regression in any of the seven layers cannot reach <code>main</code> without someone noticing,
-                        because the eval that guards that layer turns red and stands in the way.
+                        fails the build, and the build failure blocks the merge by default (the
+                        <em>OWASP Agentic Top-10 Gate</em> is a required check). Today that stops a regression in the
+                        memory quarantine layer (ASI06) and a change to any metric's scoring rule. It does not yet
+                        stop a regression in the layers the nine stub rows name, because those rows never call them.
                     </p>
                     <p>
-                        Every run is also recorded. Results are written as JSONL — one JSON object per line, one line
-                        per eval — to an append-only audit trail:
-                    </p>
-
-                    <pre><code class="language-text">artifacts/eval-runs/owasp-agentic/&lt;runId&gt;.jsonl</code></pre>
-
-                    <p>
-                        So even when the gate passes, you keep a durable record of exactly which threats were tested,
-                        with what verdict, on which run. That history is what lets you answer "were we protected against
-                        ASI06 last Tuesday?" with evidence rather than a shrug.
+                        Every run is also recorded. The CI job writes a TRX test log
+                        (<code>owasp-results/owasp-agentic-gate.trx</code>) and uploads it as the
+                        <code>owasp-agentic-gate-results</code> artifact, so each run keeps a record of which cases ran
+                        and their verdicts for as long as GitHub retains the artifact.
                     </p>
 
                     <div class="callout callout-warn">
                         <span class="callout-icon">!</span>
                         <div class="callout-body">
-                            <div class="callout-title">Bypass exists — but it is admin-only and logged</div>
+                            <div class="callout-title">No label waives the gate — only an admin merge, and it is logged</div>
                             <p style="margin: 0">
-                                A failing eval can be overridden, because sometimes a red result is a known, accepted
-                                trade-off rather than a real regression. The bypass requires a repo-admin to apply the
-                                <code>owasp-eval-bypass</code> label <em>and</em> record a written justification in
-                                <code>.github/eval-bypasses.md</code>. It is deliberately friction-heavy: a normal
-                                contributor cannot self-approve their way past a red layer, and every bypass leaves a
-                                permanent paper trail naming who waived which protection and why.
+                                A red gate cannot be waived by a label. A known, accepted failure is recorded in
+                                <code>.github/eval-bypasses.md</code> (case id, reason, expiry, approver), but that log
+                                is for audit only: the gate still runs and still fails, and because it is a required
+                                check, passing it requires an admin to merge over the failed check. A normal contributor
+                                cannot self-approve their way past a red row.
                             </p>
                         </div>
                     </div>

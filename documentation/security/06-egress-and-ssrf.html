@@ -103,10 +103,12 @@
                     <p class="page-lead">
                         This is layer 5: <strong>where on the network the agent may reach.</strong> Once an agent can
                         run code and make HTTP calls, the network itself becomes an attack surface — and the agent
-                        chooses its own URLs from untrusted content. A two-ring wall stops it from being tricked into
-                        hitting internal services or stealing cloud credentials: an outer ring that allowlists the
-                        <em>names</em> it may talk to, and an inner ring that blocklists the <em>addresses</em> nobody
-                        may talk to.
+                        chooses its own URLs from untrusted content. A two-ring wall stands between the agent and being
+                        tricked into hitting internal services or stealing cloud credentials: an outer ring that
+                        allowlists the <em>names</em> it may talk to, and an inner ring that blocklists the
+                        <em>addresses</em> nobody may talk to. The wall covers only the outbound paths built on it: both
+                        rings on the harness's <code>egress</code> HttpClient, the inner ring on MCP connections, and
+                        neither ring on the other outbound clients (<a href="#two-ring-model">which calls get which</a>).
                     </p>
 
                     <div class="callout callout-jargon">
@@ -147,17 +149,39 @@
                             <p style="margin-bottom: 0">
                                 No code was injected and no credential was phished. The agent was simply
                                 <em>helpful</em> with an address it should never have been allowed to reach. The
-                                two-ring wall below makes that fetch impossible at two independent points.
+                                two-ring wall below stops that fetch at two independent points — when the fetch goes out
+                                through the harness's <code>egress</code> HttpClient. A tool that builds its own HttpClient
+                                meets neither ring, so a fetch tool you add is protected only if it creates its client from
+                                <code>egress</code> (Ring 1 then refuses any request without an agent identity; see
+                                <a href="#ring-1">No identity, no egress</a>).
                             </p>
                         </div>
                     </div>
 
                     <h2 id="two-ring-model">The two-ring model</h2>
                     <p>
-                        Every outbound HTTP request from agent or tool code passes through
-                        <strong>two independent rings</strong>. They check different things, in different places, and
-                        neither trusts the other. Defeating one still leaves the other standing.
+                        Where both apply, an outbound request passes through <strong>two independent rings</strong>.
+                        They check different things, in different places, and neither trusts the other. Defeating one
+                        still leaves the other standing. They do not sit in front of every outbound call, though: which
+                        rings a call meets depends on the HttpClient that makes it.
                     </p>
+                    <ul>
+                        <li>
+                            <strong>Both rings:</strong> requests on the harness's named <code>egress</code> HttpClient.
+                            Today only the GitOps Argo CD and Flux clients use it.
+                        </li>
+                        <li>
+                            <strong>Ring 2 only:</strong> outbound MCP connections. Servers a bundle declares also pass
+                            Ring 1 (see <a href="#mcp-hardening">MCP client hardening</a>).
+                        </li>
+                        <li>
+                            <strong>Neither ring:</strong> the other outbound clients, including connector tools, Bing
+                            web search, A2A, remote memory and the LLM providers. Hook webhooks also bypass both rings,
+                            but refuse private and link-local addresses through their own check. If you need SSRF
+                            protection on any of these, create its client from the <code>egress</code> client (and
+                            make sure an agent identity is on the ambient scope, or Ring 1 refuses the request).
+                        </li>
+                    </ul>
 
                     <table>
                         <thead>
@@ -213,7 +237,8 @@
                     <h2 id="ring-1">Ring 1 — the application allowlist</h2>
                     <p>
                         The outer ring is a <code>DelegatingHandler</code> that sits in the HTTP pipeline and inspects
-                        every request before it leaves —
+                        every request on the clients it is attached to (the <code>egress</code> client and
+                        bundle-declared MCP servers) before it leaves —
                         <code>src/Content/Infrastructure/Infrastructure.AI/Egress/EgressPolicyDelegatingHandler.cs</code>.
                         For each outbound call it:
                     </p>
@@ -229,7 +254,7 @@
                         </li>
                         <li>
                             <strong>denies any request that has no agent identity attached</strong> — there are no
-                            unauthenticated background calls; if nothing is on the ambient scope, the request is
+                            unauthenticated background calls through Ring 1; if nothing is on the ambient scope, the request is
                             refused rather than allowed through anonymously;
                         </li>
                         <li>
@@ -248,9 +273,10 @@
                             <div class="callout-title">No identity, no egress</div>
                             <p style="margin: 0">
                                 The deny-on-missing-identity rule is deliberate and easy to overlook. A background job
-                                or a stray code path that fires an HTTP request <em>without</em> establishing an agent
+                                or a stray code path that fires an HTTP request through Ring 1 <em>without</em> establishing an agent
                                 identity on the ambient scope is denied — not given a permissive fallback. This closes
-                                the gap where an unattended call could quietly bypass the per-identity policy.
+                                the gap where an unattended call could quietly bypass the per-identity policy. It cannot
+                                catch a call made on an HttpClient that Ring 1 is not attached to.
                             </p>
                         </div>
                     </div>
@@ -363,7 +389,7 @@
                             <p style="margin: 0">
                                 If a host isn't on the allowlist — and matched on scheme and port — the request is
                                 refused. There is no implicit "the rest of the internet is fine." That is why an
-                                unconfigured harness is safe but restrictive, and why adding your real external hosts is
+                                unconfigured <code>egress</code> client is safe but restrictive, and why adding your real external hosts is
                                 a deliberate step (see the operator note at the end).
                             </p>
                         </div>
@@ -392,7 +418,10 @@
                             <code>EntraTokenAuthHandler</code> layered on when managed-identity auth is configured). MCP
                             servers are admin-configured and often connected <em>outside</em> an agent turn, so they ride
                             the SSRF ring (Ring 2) rather than the per-skill allowlist (Ring 1) — there's no agent
-                            identity on the scope to resolve a per-skill policy against;
+                            identity on the scope to resolve a per-skill policy against. The exception is a server a
+                            bundle declares: its client also carries Ring 1, with
+                            <code>BundleMcpEgressAttributionHandler</code> giving every request the bundle's own
+                            identity, so Ring 1's allowlist and audit apply to those requests too;
                         </li>
                         <li>
                             <strong>applies a connection/initialization timeout</strong>
@@ -410,12 +439,17 @@
                         <div class="callout-body">
                             <div class="callout-title">Operator note: default-deny means you must list your real hosts</div>
                             <p style="margin: 0">
-                                Because Ring 1 is default-deny, a freshly cloned harness can reach almost nothing
-                                outbound — that's the safe starting state. Before your agents can call the external APIs
+                                Because Ring 1 is default-deny, a request on the <code>egress</code> client reaches only the hosts
+                                you have allowlisted — that's the safe starting state. It holds whether or not
+                                <code>AppConfig:AI:Egress:Enabled</code> is set: that flag defaults to <code>false</code> and is
+                                read only by the startup check that validates the allowlist; the handler ignores it. Default-deny
+                                does not close the whole harness, though: the clients listed under
+                                <a href="#two-ring-model">the two-ring model</a> as meeting neither ring reach the network
+                                without consulting this allowlist. Before your agents can call the external APIs
                                 they actually need, add those hosts to the allowlist (the frozen default for everyone,
                                 or <code>egress.allowlist</code> in a skill manifest for skill-specific reach). The
-                                metadata endpoint and the private ranges stay blocked regardless: Ring 2 isn't something
-                                you open up.
+                                metadata endpoint and the private ranges stay blocked on every path that carries Ring 2:
+                                it isn't something you open up.
                             </p>
                         </div>
                     </div>

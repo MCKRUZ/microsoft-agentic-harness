@@ -1166,7 +1166,7 @@
                         <li>the planner, conversation, document-ledger, schedule and erasure-journal databases;</li>
                         <li>workflow state, execution traces, offloaded tool results, and subagent delegations and
                             mailbox;</li>
-                        <li>the embedded Kuzu graph, file logs and the audit trails, all under
+                        <li>the GraphRAG graph (an embedded SQLite file, <code>graph.db</code>), file logs and the audit trails, all under
                             <code>$HOME/agent-state</code>.</li>
                     </ul>
                     <p>
@@ -1226,7 +1226,7 @@
                         <li>
                             A store promoted to an external service is shared by every session: an external knowledge
                             graph (<code>GRAPH_PROVIDER</code>, or <code>AppConfig:AI:Rag:GraphRag:GraphProvider</code>), a
-                            graph database other than the embedded Kuzu, any document index other than the in-process FAISS
+                            graph database other than the embedded SQLite one (<code>KuzuGraphBackend</code>), any document index other than the in-process FAISS
                             one (Azure AI Search through <code>AZURE_SEARCH_ENDPOINT</code>, say), Redis
                             (<code>REDIS_ENDPOINT</code>), or the observability database
                             (<code>AppConfig:Observability:PostgresConnectionString</code>). Deleting a session leaves
@@ -1286,8 +1286,8 @@
                         <li><strong>Document index</strong> (Azure AI Search). A document ingested during a request is
                             stamped with that caller. Owner erasure deletes its chunks, and export copies them. The index is
                             still kept by design as business content, as for every other host.</li>
-                        <li><strong>A provider the template does not ship</strong>: a graph database other than Kuzu (Kuzu
-                            is the only backend shipped), or a knowledge graph or document index added by you. Not promised.
+                        <li><strong>A provider the template does not ship</strong>: a graph database other than the embedded SQLite
+                            one (<code>KuzuGraphBackend</code>, named for a planned Kuzu integration, is the only backend shipped), or a knowledge graph or document index added by you. Not promised.
                             FoundryHost cannot tell whether it writes an owner, so it warns about it at startup. Check your
                             provider stamps the knowledge scope's owner before relying on per-person erasure there.</li>
                         <li><strong>Observability database.</strong> Not reached. Its rows name only a conversation, and the
@@ -1729,7 +1729,7 @@
                         Isolation and retention govern <em>where</em> data lives; data-loss prevention governs
                         <em>whether a tool call may move it at all</em> based on its sensitivity. The harness ships a
                         Microsoft Purview classification gate, <code>IToolClassificationGate</code>, that runs on the
-                        live tool-execution path — one of the three ambient gates inside <code>GovernedAIFunction</code>
+                        live tool-execution path — one of the six admission stages inside <code>GovernedAIFunction</code>
                         (see <a href="04-tools-and-permissions.html">Tools &amp; Permissions</a>). It classifies the
                         data a tool touches against Purview sensitivity labels and acts on the verdict.
                     </p>
@@ -1745,15 +1745,14 @@
                             a model-facing message instead of running the tool; a <strong>RedactOutput</strong> verdict
                             lets the tool run, then scrubs the result through <code>ICompositeResponseSanitizer</code>
                             and additionally through <code>IContentRedactionFilter</code>'s known-secret-pattern scrub —
-                            strictly more than the unconditional sanitize every other tool result already gets — before
+                            strictly more than the default sanitize every other tool result already gets (on whenever any governance kernel flag is on) — before
                             it re-enters the model's context.
                         </li>
                     </ul>
                     <p>
                         The gate fails <em>open on ambiguity by design</em>: an <code>Unknown</code> classification maps
                         to <strong>Allow</strong>, and the whole subsystem stays dormant unless both a mode other than
-                        <code>Off</code> and a classification provider are configured. This keeps the closed-by-default
-                        posture on capabilities while avoiding false positives that would block legitimate work in
+                        <code>Off</code> and a classification provider are configured. This avoids false positives that would block legitimate work in
                         deployments that have not adopted Purview labelling.
                     </p>
 
@@ -1973,14 +1972,15 @@
                                 at the middleware before any retrieval runs.
                             </p>
                             <p style="margin-bottom: 0">
-                                When retrieval reaches the graph, every candidate record passes through
+                                When <code>MultiTenantIsolation</code> is on and retrieval reaches the graph, every candidate record passes through
                                 <code>TenantIsolatedGraphStore</code>'s per-record check. Tenant <em>B</em>'s nodes have
                                 <code>TenantId</code> = <em>B</em>, which does not match the caller's tenant — the tenant
                                 check fails and those nodes are filtered out before they ever reach the model's context.
                                 The query returns nothing across the wall. Even the namespaced memory id
                                 (<code>memory:B:&hellip;</code>) can't be reached, because the caller's scope is
                                 <em>A</em> and the id space is partitioned by scope. No leak, no error message that
-                                confirms the record exists — just an empty, scoped result.
+                                confirms the record exists — just an empty, scoped result. With isolation off (the default),
+                                the graph store does not filter by tenant; only the namespaced memory ids stay scoped.
                             </p>
                         </div>
                     </div>

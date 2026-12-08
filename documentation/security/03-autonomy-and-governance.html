@@ -275,8 +275,10 @@
                         </li>
                         <li>
                             <strong><code>IToolInvocationGovernor</code></strong> — authorization
-                            (<code>Services/Governance/ToolInvocationGovernor.cs</code>). Opt-in via
-                            <code>GovernanceConfig.EnforceToolInvocation</code>. It chains the per-tool permission
+                            (<code>Services/Governance/ToolInvocationGovernor.cs</code>). Always armed on Execution API
+                            bundle runs (a per-caller capability envelope is in scope, and the run fails closed); on ordinary
+                            agent turns only when <code>GovernanceConfig.EnforceToolInvocation</code> is <code>true</code>
+                            (default <code>false</code>, set by no shipped host); otherwise it passes calls through. It chains the per-tool permission
                             resolver, a graded-autonomy risk gate, capability enforcement, and the YAML policy engine
                             (rate limits, approval workflows). If a policy says the action <strong>requires
                             approval</strong>, the governor records a <code>PendingApproval</code> and blocks
@@ -457,7 +459,10 @@
                                 fat-fingered to <code>0</code>.
                             </p>
                             <p style="margin-bottom: 0">
-                                Both fail. The <code>IToolInvocationGovernor</code> fails closed, so a request it
+                                Both fail wherever the governor is armed: always on Execution API bundle runs, and on
+                                ordinary turns when <code>EnforceToolInvocation</code> is <code>true</code> (it defaults
+                                to <code>false</code>, and ordinary turns then pass tool calls through without this
+                                check). Armed, the <code>IToolInvocationGovernor</code> fails closed, so a request it
                                 cannot affirmatively approve is denied. <code>QuorumApprovalStrategy</code> returns
                                 <strong>denied</strong> on a threshold of <code>&le; 0</code> rather than auto-approving.
                                 And if approvers are simply unreachable, the <code>DenyAndEscalate</code> timeout action
@@ -481,8 +486,11 @@
                             allow/deny lists combine into the final decision for a specific tool.
                         </li>
                         <li>
-                            Separately, a <code>ResponseSanitizationBehavior</code> inspects the agent's output for
-                            leaked secrets and injection payloads before it leaves the system. That belongs to
+                            Separately, <code>ToolCallAdmissionPipeline</code> sanitizes tool output (credential
+                            redaction, injection scrubbing, exfiltration-URL detection) before it re-enters the model's
+                            context; the <code>ResponseSanitizationBehavior</code> MediatR behavior acts only on
+                            <code>IToolRequest</code>, which no production request implements, so it never runs. Model
+                            output itself is not screened. That belongs to
                             <a href="07-content-safety.html">Content Safety &amp; Injection</a> — covered there, not
                             duplicated here.
                         </li>

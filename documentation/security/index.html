@@ -127,8 +127,8 @@
                     <p>
                         So the harness is built on one uncomfortable assumption:
                         <strong>everything the model reads or produces is untrusted until proven otherwise.</strong>
-                        User input, tool results, model output, retrieved knowledge — all of it passes through
-                        checks before it is allowed to cause an effect. That assumption shapes every protocol in
+                        User input is screened and tool results are sanitized before they can cause an effect;
+                        model output and retrieved documents are not screened, so a deployment that needs that adds it. That assumption shapes every protocol in
                         this guide.
                     </p>
 
@@ -159,8 +159,9 @@
                         <div class="arch-layer arch-layer-present">
                             <div class="arch-layer-name"><span class="pill pill-present">1 · Identity</span></div>
                             <div class="arch-layer-projects">
-                                Who is calling? JWT/Entra on the MCP server, mTLS + JWT for agent-to-agent, role and
-                                permission checks, CORS, security headers, rate limiting.
+                                Who is calling? Fail-closed auth on the MCP server (API key, shared bearer token or
+                                Entra ID), role-gated AgentHub endpoints, security headers, and AgentHub's own CORS
+                                policy and rate limiter. Agent-to-agent mTLS + JWT ships as building blocks you wire.
                                 <a href="02-identity-and-access.html">→ Identity &amp; Access</a>
                             </div>
                         </div>
@@ -175,8 +176,8 @@
                         <div class="arch-layer arch-layer-app">
                             <div class="arch-layer-name"><span class="pill pill-app">3 · Tool Permissions</span></div>
                             <div class="arch-layer-projects">
-                                Which specific tools may it touch? Keyed-DI registration, the three-phase
-                                Deny→Ask→Allow resolver, and bypass-immune plugin <code>DeniedTools</code>.
+                                Which specific tools may it touch? Keyed-DI registration, the ordered
+                                Deny→Ask→Allow resolver (nothing matched means Ask), and plugin <code>DeniedTools</code>.
                                 <a href="04-tools-and-permissions.html">→ Tools &amp; Permissions</a>
                             </div>
                         </div>
@@ -184,7 +185,8 @@
                             <div class="arch-layer-name"><span class="pill pill-neutral">4 · Execution</span></div>
                             <div class="arch-layer-projects">
                                 When a tool actually runs code, it is boxed in. Windows Job Objects / Docker
-                                sandboxes, a closed-by-default capability model, and HMAC attestation of results.
+                                sandboxes, a capability model that seals undeclared tools at the container tier, and
+                                HMAC attestation of results.
                                 <a href="05-sandbox-and-execution.html">→ Sandbox &amp; Execution</a>
                             </div>
                         </div>
@@ -207,7 +209,7 @@
                         <div class="arch-layer arch-layer-domain">
                             <div class="arch-layer-name"><span class="pill pill-domain">7 · Data &amp; Privacy</span></div>
                             <div class="arch-layer-projects">
-                                What can it see and keep? Per-tenant / per-owner knowledge isolation, provenance
+                                What can it see and keep? Opt-in per-tenant / per-owner knowledge isolation, provenance
                                 stamping, retention/compliance, and right-to-erasure receipts.
                                 <a href="08-data-protection.html">→ Data Protection &amp; Privacy</a>
                             </div>
@@ -232,16 +234,18 @@
                         <div class="def-term">1. Untrusted by default</div>
                         <div class="def-desc">
                             Model output, tool results, retrieved documents, and user input are all treated as
-                            potentially hostile. They are screened, sanitized, or sandboxed before they are allowed
-                            to influence a decision or reach the LLM's context.
+                            potentially hostile. User input is screened, tool results are sanitized, and code-running
+                            tools can be sandboxed; model output and retrieved documents are not screened by default.
                         </div>
                     </div>
                     <div class="def">
-                        <div class="def-term">2. Closed by default</div>
+                        <div class="def-term">2. Closed where armed</div>
                         <div class="def-desc">
-                            A capability the agent was not explicitly granted is denied. Sandboxes start with no file,
-                            network, or subprocess access; the egress wall blocks any host not on an allowlist; tools
-                            resolve to <code>Ask</code> unless a rule says <code>Allow</code>.
+                            Where a control is armed, what was not granted is refused: a Container-tier sandbox gives an
+                            undeclared tool no network and a read-only workspace; the egress wall blocks any host not on
+                            an allowlist for calls through the <code>egress</code> client and MCP; and when per-call
+                            governance is enforcing, unmatched tools resolve to <code>Ask</code>. Not every control is
+                            armed by default; each layer's page says which.
                         </div>
                     </div>
                     <div class="def">
@@ -282,8 +286,9 @@
                             <span class="card-num">02</span>
                             <div class="card-title">Identity &amp; Access</div>
                             <p class="card-desc">
-                                JWT/Entra auth on the MCP server, agent-to-agent mTLS + token validation, role and
-                                permission gating, CORS, HTTP security headers, and per-user rate limiting.
+                                Fail-closed auth on the MCP server, role-gated endpoints, the agent-to-agent auth
+                                building blocks (consumer wiring required), AgentHub's CORS policy and rate limiter, and
+                                HTTP security headers.
                             </p>
                         </a>
                         <a class="card" href="03-autonomy-and-governance.html">
@@ -298,7 +303,7 @@
                             <span class="card-num">04</span>
                             <div class="card-title">Tools &amp; Permissions</div>
                             <p class="card-desc">
-                                Keyed-DI tool registration, the three-phase Deny→Ask→Allow permission resolver, and
+                                Keyed-DI tool registration, the ordered Deny→Ask→Allow permission resolver, and
                                 why a plugin's <code>DeniedTools</code> can never be auto-approved away.
                             </p>
                         </a>
@@ -306,7 +311,7 @@
                             <span class="card-num">05</span>
                             <div class="card-title">Sandbox &amp; Execution</div>
                             <p class="card-desc">
-                                Windows Job Object and Docker sandboxes, the closed-by-default capability model,
+                                Windows Job Object and Docker sandboxes, the capability model,
                                 resource limits, argument-injection prevention, and HMAC attestation of results.
                             </p>
                         </a>
@@ -330,7 +335,7 @@
                             <span class="card-num">08</span>
                             <div class="card-title">Data Protection &amp; Privacy</div>
                             <p class="card-desc">
-                                Per-tenant and per-owner knowledge isolation, provenance stamping, retention and
+                                Opt-in per-tenant and per-owner knowledge isolation, provenance stamping, retention and
                                 compliance, right-to-erasure receipts, and secrets handling via Key Vault.
                             </p>
                         </a>

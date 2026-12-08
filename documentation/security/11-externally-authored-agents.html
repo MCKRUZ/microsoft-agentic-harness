@@ -144,13 +144,15 @@
                     <div class="callout callout-info">
                         <span class="callout-icon">i</span>
                         <div class="callout-body">
-                            <div class="callout-title">Off by default</div>
+                            <div class="callout-title">Off in code, on in the shipped Execution API</div>
                             <p style="margin: 0">
                                 The whole subsystem is gated on
                                 <code>AppConfig:AI:BundleExecution:Enabled</code>, which defaults to
-                                <code>false</code>. While it is off, every endpoint answers <code>403</code>. If you
-                                have not deliberately turned this on, none of the surface below exists in your
-                                deployment.
+                                <code>false</code> in code. While it is off, every endpoint answers <code>403</code>. The
+                                Execution API's shipped <code>appsettings.json</code> turns it on, though: it sets both
+                                <code>BundleExecution:Enabled</code> and <code>WorkflowSubmission:Enabled</code> to
+                                <code>true</code>. If you run that host as cloned, the surface below exists in your
+                                deployment until you set them to <code>false</code>.
                             </p>
                         </div>
                     </div>
@@ -207,12 +209,13 @@
                     <div class="callout callout-warn">
                         <span class="callout-icon">!</span>
                         <div class="callout-body">
-                            <div class="callout-title">A non-<code>Autonomous</code> ceiling suspends tool use rather than queuing approvals</div>
+                            <div class="callout-title">By default, a non-<code>Autonomous</code> ceiling suspends tool use rather than queuing approvals</div>
                             <p style="margin: 0">
-                                Live mid-tool-call approval routing is deferred, so the governor treats "this action
-                                requires human sign-off" as a fail-closed <em>block</em>. In practice a
+                                Routing a tool call to a person is off by default (it needs both
+                                <code>Governance:ToolApproval:Enabled</code> and <code>Escalation:Enabled</code>), so the governor
+                                treats "this action requires human sign-off" as a fail-closed <em>block</em>. In practice a
                                 <code>Restricted</code> or <code>Supervised</code> ceiling stops the bundle using tools
-                                at all, rather than gating each call. A bundle that must do real work therefore runs
+                                at all unless both switches are on. A bundle that must do real work therefore runs
                                 with an <code>Autonomous</code> ceiling and is confined by <code>AllowedTools</code> /
                                 <code>AllowedMcpServers</code> plus the host's own risk and capability gates. This is
                                 consistent with how plugin and tier baselines behave today (see
@@ -495,9 +498,11 @@
                         </li>
                     </ul>
                     <p>
-                        Two further properties are worth knowing when you assess this surface. Output and error text are
-                        run through the response sanitizers unconditionally, because a tool's failure message is the
-                        likeliest place a filesystem path or connection string escapes; and tool-output
+                        Two further properties are worth knowing when you assess this surface. Output and error text
+                        always pass through the admission pipeline's sanitize step (credential redaction, injection
+                        scrubbing, exfiltration-URL detection), because a tool's failure message is the likeliest place
+                        a filesystem path or connection string escapes. That step is the real sanitizer by default; it
+                        becomes a no-op only if every governance kernel flag is turned off. Tool-output
                         <em>compression</em> is deliberately not applied, since it substitutes pointers only an
                         in-process agent can expand. A caller receives a bounded, truncation-flagged prefix instead.
                     </p>
@@ -524,8 +529,9 @@
                         </li>
                         <li>
                             <strong>Prompt injection inside a bundle's own skills is not solved here.</strong> A bundle
-                            author can write whatever instructions they like; content safety and injection defense apply
-                            as they do everywhere else (<a href="07-content-safety.html">Content Safety</a>). The
+                            author can write whatever instructions they like. Content safety screens user input only
+                            (requests implementing <code>IContentScreenable</code>), so a bundle's own skill text is not
+                            screened by it (<a href="07-content-safety.html">Content Safety</a>). The
                             envelope bounds the <em>blast radius</em> of a successful injection rather than preventing
                             it.
                         </li>
@@ -543,9 +549,10 @@
                     </ul>
 
                     <p>
-                        The assurance layer that tests these claims — including the OWASP Agentic Top-10 eval pack that
-                        gates every pull request — is the next page:
-                        <a href="09-owasp-evals.html">OWASP Agentic Evals</a>.
+                        The assurance layer is the next page: <a href="09-owasp-evals.html">OWASP Agentic Evals</a>.
+                        Its OWASP Agentic Top-10 eval pack gates every pull request, but nine of its ten cases run stub
+                        invokers with fixed payloads and only the ASI06 case drives production code, so it is not yet
+                        an end-to-end test of the controls on this page.
                     </p>
 
                     <!-- Footer nav -->

@@ -6,7 +6,7 @@
         <title>02 · Identity &amp; Access — Agentic Harness Security Guide</title>
         <meta
             name="description"
-            content="Layer 1 of the harness: proving who is calling before anything else runs. JWT-authenticated MCP clients, mutually-authenticated agent-to-agent peers, role and permission authorization, SignalR token-in-query auth, CORS, security headers, and rate limiting."
+            content="Layer 1 of the harness: proving who is calling before anything else runs. MCP clients on API key, shared token or Entra JWT, agent-to-agent authentication you wire up, caller identity scoping, role and permission authorization, SignalR token-in-query auth, CORS, security headers, and rate limiting."
         />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -128,7 +128,8 @@
                         <div class="def-term">External MCP clients</div>
                         <div class="def-desc">
                             Other systems (or other agents) connecting <em>into</em> this harness's MCP server to use
-                            the tools it exposes. They authenticate with a JWT bearer token validated against Entra ID.
+                            the tools it exposes. They authenticate with whichever mode you configure: a shared API key,
+                            a shared bearer token, or an Entra ID JWT. The stock server refuses to start until you choose.
                             See <a href="#mcp-jwt">MCP server authentication</a>.
                         </div>
                     </div>
@@ -136,8 +137,9 @@
                         <div class="def-term">Peer agents (A2A)</div>
                         <div class="def-desc">
                             Other agents calling this agent — agent-to-agent, or <strong>A2A</strong>. In-process peers
-                            are trusted by execution context; cross-process peers must present a client certificate
-                            <em>and</em> a JWT. See <a href="#a2a">Agent-to-agent authentication</a>.
+                            are trusted by execution context. Cross-process peer authentication is a design you finish
+                            wiring: the transport defaults to in-process, and you supply the token handling before any
+                            cross-process call is authenticated. See <a href="#a2a">Agent-to-agent authentication</a>.
                         </div>
                     </div>
                     <div class="def">
@@ -149,7 +151,11 @@
                             host-side configuration keyed by your identity — not to be confused with the A2A
                             <em>message</em> envelope in <a href="#a2a">Agent-to-agent authentication</a> below, which
                             is untrusted caller-supplied data.) This
-                            surface is off by default and fails closed when half-configured. See
+                            surface's switches default to off in code, but the Execution API's shipped
+                            <code>appsettings.json</code> turns two of them on
+                            (<code>AppConfig:AI:BundleExecution:Enabled</code> and
+                            <code>AppConfig:AI:WorkflowSubmission:Enabled</code> are <code>true</code>). It fails
+                            closed when half-configured. See
                             <a href="../17-bundle-api.html">Onboarding&nbsp;&middot;&nbsp;Ch.&nbsp;17 Execution API</a> and
                             <a href="03-autonomy-and-governance.html">Autonomy &amp; Governance</a>.
                         </div>
@@ -175,12 +181,13 @@
                         <strong>The attack this stops:</strong> an unauthenticated or forged client connecting to your
                         MCP server and driving its tools as if it were a trusted agent. The harness's MCP server
                         exposes real capability — file access, network calls, agent invocation — so its front door is
-                        JWT bearer authentication against Microsoft Entra ID, wired in
+                        authentication configured under <code>AppConfig:AI:MCP:Auth</code> and wired in
                         <code>src/Content/Infrastructure/Infrastructure.AI.MCPServer/Extensions/McpServerExtensions.cs</code>.
                     </p>
                     <p>
-                        The mechanism is strict token validation. Every connecting client must present a JWT, and the
-                        harness checks all four of the claims that matter:
+                        In the production-grade mode, <code>Entra</code>, the mechanism is strict token validation:
+                        every connecting client must present a JWT, and the harness checks all four of the claims that
+                        matter. (The other modes, described below, check a shared secret instead.)
                     </p>
 
                     <table>
@@ -225,7 +232,7 @@
                     <p>
                         That last row is the one most systems get wrong. The default clock-skew allowance in most JWT
                         libraries is <strong>five minutes</strong> — a token is honored for up to five minutes past its
-                        stated expiry to paper over clock drift between servers. The harness sets
+                        stated expiry to paper over clock drift between servers. In Entra mode the harness sets
                         <code>ClockSkew</code> to zero: expiry means expiry.
                     </p>
 
@@ -240,58 +247,72 @@
                                 three-and-a-half-minute replay window on a credential that was supposed to be dead.
                             </p>
                             <p style="margin-bottom: 0">
-                                Against <code>ClockSkew = TimeSpan.Zero</code>, the replay is rejected outright. The
-                                same setting defeats hand-forged tokens with a future-dated <code>exp</code> but a bad
-                                signature, because signature validation fails first. Strict expiry shrinks the replay
-                                window from minutes to zero.
+                                Against <code>ClockSkew = TimeSpan.Zero</code> (Entra mode), the replay is rejected
+                                outright. A hand-forged token with a future-dated <code>exp</code> never gets that far:
+                                it fails signature validation. Strict expiry shrinks the replay window from minutes to
+                                zero.
                             </p>
                         </div>
                     </div>
 
                     <p>
-                        The MCP server supports three auth modes, selected by <code>McpServerAuthConfig</code>, so a
-                        consumer can match the credential model their callers already have:
+                        The MCP server's authentication lives under <code>AppConfig:AI:MCP:Auth</code>
+                        (<code>McpServerAuthConfig</code>). Its <code>Type</code> key selects one of three modes, so
+                        a consumer can match the credential model their callers already have. The fourth value,
+                        <code>None</code>, is the default and is accepted only with an explicit
+                        <code>AllowAnonymous</code> opt-in (see the callout below).
                     </p>
 
                     <div class="def">
                         <div class="def-term">ApiKey</div>
                         <div class="def-desc">
-                            A custom header (default <code>X-API-Key</code>) carrying a shared secret. Simplest; fine
-                            for trusted internal callers, weakest for anything internet-facing.
+                            A custom header (<code>ApiKeyHeader</code>, default <code>X-API-Key</code>) carrying the
+                            shared secret configured in <code>ApiKey</code>. Simplest; fine for trusted internal
+                            callers, weakest for anything internet-facing.
                         </div>
                     </div>
                     <div class="def">
                         <div class="def-term">Bearer</div>
                         <div class="def-desc">
-                            A token in the standard <code>Authorization</code> header. The middle ground.
+                            A static shared token in the standard <code>Authorization: Bearer</code> header, compared
+                            with the configured <code>BearerToken</code>. It is not a JWT: nothing is decoded and no
+                            claims are checked. The middle ground.
                         </div>
                     </div>
                     <div class="def">
                         <div class="def-term">Entra</div>
                         <div class="def-desc">
-                            Full OAuth 2.0 client-credentials flow against Microsoft Entra ID — the production-grade
-                            mode, with all four claim checks above.
+                            JWT validation against Microsoft Entra ID — the production-grade mode, with all four
+                            claim checks above. The server only validates tokens; your callers obtain them from
+                            Entra themselves (for example through the client-credentials flow).
                         </div>
                     </div>
 
                     <p>
-                        The deployment-side configuration surface lives under <code>AppConfig</code> at
-                        <code>MCP.Server.Authentication</code>, with <code>Authority</code>, <code>Audience</code>, and
-                        <code>ValidIssuers</code>:
+                        In both shared-secret modes the comparison is constant-time, and every caller who presents
+                        the secret signs in as the same identity (<code>mcp-shared-key-client</code>), so the server
+                        cannot tell one caller from another. Choose <code>Entra</code> when you need per-caller
+                        identity.
+                    </p>
+
+                    <p>
+                        Entra mode needs two values. The harness derives the authority
+                        (<code>https://login.microsoftonline.com/{TenantId}/v2.0</code>), the audience
+                        (<code>api://{ClientId}</code>) and both accepted issuer forms from them; there are no
+                        separate authority, audience or issuer settings:
                     </p>
 
                     <div class="code-block">
                         <div class="code-block-header"><span class="code-block-lang">json</span></div>
                         <pre><code>{
-  "MCP": {
-    "Server": {
-      "Authentication": {
-        "Authority": "https://login.microsoftonline.com/{tenantId}/v2.0",
-        "Audience": "api://{clientId}",
-        "ValidIssuers": [
-          "https://sts.windows.net/{tenantId}/",
-          "https://login.microsoftonline.com/{tenantId}/v2.0"
-        ]
+  "AppConfig": {
+    "AI": {
+      "MCP": {
+        "Auth": {
+          "Type": "Entra",
+          "TenantId": "{tenantId}",
+          "ClientId": "{clientId}"
+        }
       }
     }
   }
@@ -301,13 +322,24 @@
                     <div class="callout callout-warn">
                         <span class="callout-icon">!</span>
                         <div class="callout-body">
-                            <div class="callout-title">Development disables auth — production must not</div>
-                            <p style="margin: 0">
-                                In <code>Development</code> the MCP server requires no auth so you can iterate without
-                                wiring up Entra. In production the harness enforces Entra (or another configured mode)
-                                and <strong>throws <code>InvalidOperationException</code> at startup</strong> if it
-                                isn't configured — fail-loud, not fail-open. A misconfigured production deployment
-                                refuses to boot rather than silently accepting anonymous callers.
+                            <div class="callout-title">Authentication is fail-closed in every environment</div>
+                            <p>
+                                The MCP server applies the same startup rules in every environment,
+                                <code>Development</code> included. With <code>Type</code> left at <code>None</code>
+                                and no <code>AllowAnonymous</code> opt-in, it <strong>throws
+                                <code>InvalidOperationException</code> and refuses to start</strong>. It also refuses
+                                to start when <code>AllowAnonymous=true</code> is combined with a configured
+                                <code>Type</code> (a contradiction), or when the chosen <code>Type</code> is missing
+                                its credential values. The shipped <code>appsettings.json</code> sets <code>Type</code>
+                                to <code>None</code> with <code>AllowAnonymous</code> off, so the stock MCP server does
+                                not boot until you configure it.
+                            </p>
+                            <p style="margin-bottom: 0">
+                                Anonymous mode is a deliberate opt-in: <code>AllowAnonymous=true</code> boots the server
+                                open with a startup warning, and outside <code>Development</code> it also needs
+                                <code>AllowAnonymousOutsideDevelopment=true</code>. Once authentication is configured,
+                                every endpoint with no authorization attribute of its own falls back to a policy that
+                                requires an authenticated caller.
                             </p>
                         </div>
                     </div>
@@ -393,8 +425,26 @@
                         <strong>Cross-process</strong> calls cross a real network boundary, so they earn no trust by
                         default. The provider at
                         <code>src/Content/Infrastructure/Infrastructure.AI/A2A/CrossProcessA2AAuthenticationProvider.cs</code>
-                        requires a peer to clear four checks:
+                        is designed to make a peer clear four checks. It is not active in a stock deployment:
                     </p>
+
+                    <div class="callout callout-warn">
+                        <span class="callout-icon">!</span>
+                        <div class="callout-body">
+                            <div class="callout-title">Consumer wiring required</div>
+                            <p style="margin: 0">
+                                Cross-process A2A is off by default. <code>AppConfig:AI:A2A:Surface:Transport</code>
+                                defaults to <code>InProcess</code>; the harness selects
+                                <code>CrossProcessA2AAuthenticationProvider</code> only when it is set to
+                                <code>Http</code>, and you must then register your own <code>IA2ATokenAcquirer</code>
+                                and <code>IA2ATokenValidator</code>. The template ships no implementation of either
+                                outside its tests. No shipped host maps an inbound A2A endpoint (the template carries
+                                only outbound client URLs), and no host configures Kestrel to require client
+                                certificates. The four checks below are the provider's design once you have wired
+                                those pieces; until then, none of them runs.
+                            </p>
+                        </div>
+                    </div>
 
                     <div class="callout callout-jargon">
                         <span class="callout-icon">¶</span>
@@ -403,9 +453,10 @@
                             <p style="margin: 0">
                                 Ordinary HTTPS proves the <em>server's</em> identity to the client. Mutual TLS also
                                 makes the <em>client</em> present a certificate, so both ends prove who they are before
-                                any application data flows. In the harness this happens at the Kestrel listener — the
-                                web server — <em>before</em> the harness code even runs. A peer with no valid client
-                                certificate never reaches the agent.
+                                any application data flows. In the provider's design this happens at the Kestrel
+                                listener — the web server — <em>before</em> the harness code even runs, so a peer with
+                                no valid client certificate never reaches the agent. The template does not configure
+                                this; requiring client certificates is part of the wiring above.
                             </p>
                         </div>
                     </div>
@@ -423,14 +474,17 @@
                                 <td>1</td>
                                 <td><strong>mTLS peer certificate</strong></td>
                                 <td>
-                                    Validated at the Kestrel listener before the harness runs — the caller is a known
-                                    machine on the network
+                                    Meant to be enforced at the Kestrel listener before the harness runs (your
+                                    configuration; the template ships none) — the caller is a known machine on the network
                                 </td>
                             </tr>
                             <tr>
                                 <td>2</td>
                                 <td><strong>JWT validation</strong></td>
-                                <td>Signature, issuer, audience, and expiry all check out — the caller's claims are genuine</td>
+                                <td>
+                                    Your <code>IA2ATokenValidator</code> confirms signature, issuer, audience, and expiry —
+                                    the caller's claims are genuine
+                                </td>
                             </tr>
                             <tr>
                                 <td>3</td>
@@ -455,17 +509,18 @@
                         Checks 3 and 4 are the anti-spoofing core, and they're worth pausing on. A message envelope is
                         <em>data the caller controls</em> — an agent can write any <code>callerAgentId</code> it likes
                         into the body. The JWT <code>sub</code> claim is <em>cryptographically signed by the
-                        issuer</em> and cannot be forged. So the harness never trusts the envelope's claimed identity:
+                        issuer</em>, so as long as your validator checks the signature it cannot be forged. So the provider never trusts the envelope's claimed identity:
                         it takes the signed <code>sub</code> as the real id, then demands the envelope agree with it.
                         An agent that signs in as <code>worker-7</code> but stamps <code>admin-agent</code> in the
                         envelope is rejected — the signed claim wins, and the contradiction is treated as an attack.
                     </p>
 
                     <p>
-                        The JWT checks themselves are performed by <code>IA2ATokenValidator</code> against
-                        <code>A2ASurfaceConfig</code>: <code>iss</code> against <code>ExpectedIssuer</code>,
-                        <code>aud</code> against <code>ExpectedAudience</code>, <code>exp</code> with
-                        <code>ClockSkewSeconds</code>, plus a revocation check if one is configured.
+                        The JWT checks themselves belong to the <code>IA2ATokenValidator</code> you supply. Its
+                        contract asks it to check <code>iss</code> against <code>ExpectedIssuer</code>,
+                        <code>aud</code> against <code>ExpectedAudience</code> and <code>exp</code> with
+                        <code>ClockSkewSeconds</code> (all under <code>AppConfig:AI:A2A:Surface</code>), plus
+                        revocation status if your implementation keeps a revocation list.
                     </p>
 
                     <h2 id="authorization">Authorization: roles vs permissions</h2>
@@ -473,22 +528,36 @@
                         Authentication answered "who are you?". <strong>Authorization</strong> answers "are you allowed
                         to do <em>this</em>?". The harness has two complementary models, and the distinction matters:
                         <em>roles</em> are about who you are ("Admin", "Manager"); <em>permissions</em> are about what
-                        specific capability you hold ("Access", "Admin"). Most commands gate on roles; finer-grained
-                        API surfaces gate on permissions.
+                        specific capability you hold ("Access", "Admin"). As shipped, the gates that protect the
+                        hosts are ASP.NET Core <code>[Authorize]</code> attributes on controllers and hubs; the
+                        permission model is ready to use but no shipped endpoint uses it yet.
                     </p>
 
                     <h3 id="role-authorization">Role-based authorization</h3>
                     <p>
-                        Commands carry an attribute like
-                        <code>[Authorize(Roles = "Admin,Manager", Policy = "…")]</code>, defined in
-                        <code>src/Content/Application/Application.Common/Attributes/SecurityAttributes/AuthorizeAttribute.cs</code>
-                        and enforced as a MediatR pipeline behavior in
-                        <code>src/Content/Application/Application.Common/MediatRBehaviors/AuthorizationBehavior.cs</code>.
-                        Enforcing it in the pipeline means <em>every</em> command passes through the same gate — there's
-                        no way to call a handler and skip the check.
+                        The gates that protect the shipped hosts are ASP.NET Core's own <code>[Authorize]</code>
+                        attributes on controllers and SignalR hubs. A bare <code>[Authorize]</code> requires only a
+                        signed-in caller; that is how <code>AgentsController</code>, <code>MetricsController</code> and
+                        <code>DocumentsController</code> are protected. Role-gated surfaces name a role, for example
+                        <code>AgentHub.Traces.ReadAll</code> (<code>SessionsController</code>,
+                        <code>EvalController</code>, <code>AgentTelemetryHub</code>),
+                        <code>Harness.Learnings.Read</code> (<code>LearningsController</code>),
+                        <code>Harness.Approvals.Decide</code> (<code>EscalationsController</code>) and
+                        <code>Harness.Agents.Operate</code> (<code>AgentRegistryController</code>).
                     </p>
                     <p>
-                        The combining logic has a precise shape that's easy to get backwards, so here it is explicitly:
+                        The template also ships a command-level attribute,
+                        <code>[Authorize(Roles = "Admin,Manager", Policy = "…")]</code>, defined in
+                        <code>src/Content/Application/Application.Common/Attributes/SecurityAttributes/AuthorizeAttribute.cs</code>
+                        and enforced by the MediatR pipeline behavior in
+                        <code>src/Content/Application/Application.Common/MediatRBehaviors/AuthorizationBehavior.cs</code>.
+                        That behavior runs on every request but enforces only what the attribute declares, and no
+                        shipped request carries the attribute, so today it gates nothing. It is there for the
+                        commands you add.
+                    </p>
+                    <p>
+                        Both attributes combine their lists the same way, and the shape is easy to get backwards, so
+                        here it is explicitly:
                     </p>
 
                     <table>
@@ -521,21 +590,24 @@
                     <p>
                         So <code>[Authorize(Roles = "Admin,Manager")]</code> on its own means "Admin <em>or</em>
                         Manager." Stacking a second <code>[Authorize(Roles = "Auditor")]</code> on top tightens it to
-                        "(Admin or Manager) <em>and</em> Auditor." Concrete endpoints behind this gate include
-                        <code>AgentsController</code>, <code>MetricsController</code>, and
-                        <code>DocumentsController</code> — and notably the Prometheus scraping endpoint requires
-                        authorization too, so your metrics aren't an unauthenticated information leak.
+                        "(Admin or Manager) <em>and</em> Auditor." AgentHub's Prometheus scraping endpoint also
+                        requires a signed-in caller (<code>MapPrometheusScrapingEndpoint().RequireAuthorization()</code>),
+                        so your metrics aren't an unauthenticated information leak.
                     </p>
 
                     <h3 id="permission-authorization">Permission-based authorization</h3>
                     <p>
                         For API surfaces that need capability-level control, the attribute at
                         <code>src/Content/Infrastructure/Infrastructure.APIAccess/Auth/Attributes/PermissionAuthorizeAttribute.cs</code>
-                        encodes permission enums as a policy name that ASP.NET Core's auth middleware parses and
-                        enforces. Written as
-                        <code>[PermissionAuthorize(AuthPermissions.Access, AuthPermissions.Admin)]</code>, it requires
-                        the caller to hold <em>all</em> listed permissions — the combining rule here is
-                        <strong>AND</strong>, not OR.
+                        encodes permission enums as a policy name. The template's <code>PermissionPolicyProvider</code>
+                        turns that name back into requirements and <code>PermissionAuthHandler</code> checks them; both
+                        are registered automatically. Written as
+                        <code>[PermissionAuthorize(AuthPermissions.Admin, AuthPermissions.TermsAgreement)]</code>, it
+                        requires the caller to hold <em>all</em> listed permissions — the combining rule here is
+                        <strong>AND</strong>, not OR, because each listed permission becomes a separate requirement
+                        on one policy, and ASP.NET Core passes a policy only when every requirement succeeds. Note
+                        that <code>AuthPermissions.Access</code> passes for any signed-in caller. No shipped endpoint
+                        uses this attribute yet; it is ready for the surfaces you add.
                     </p>
 
                     <div class="callout callout-warn">
@@ -583,6 +655,34 @@
                         </div>
                     </div>
 
+                    <h2 id="caller-identity">From token to caller identity</h2>
+                    <p>
+                        Authentication proves a token is genuine; the harness still has to decide <em>whose</em>
+                        data the request may touch. <code>KnowledgeScopeMiddleware</code>
+                        (<code>src/Content/Presentation/Presentation.Common/Scoping/</code>) does that in AgentHub
+                        and the Execution API. It runs right after <code>UseAuthentication()</code> and before
+                        <code>UseAuthorization()</code>, and sets the caller's user and tenant scope for the rest of
+                        the request.
+                    </p>
+                    <p>
+                        The user id comes from <code>ClaimsPrincipalExtensions.GetUserIdOrNull</code>, which reads
+                        the <code>oid</code> claim first and falls back to <code>sub</code>. If the claims at one
+                        step disagree (more than one distinct value), the answer is "no usable identity"; it does
+                        not fall through to the next step. The tenant comes from <code>tid</code> (or the
+                        namespaced <code>tenantid</code> claim) and falls back to the configured default tenant.
+                    </p>
+                    <p>
+                        A request with no signed-in caller passes through unscoped, and the authorization policy
+                        decides whether it may proceed. A caller who <em>is</em> signed in but carries no usable
+                        identity is rejected with <strong>401</strong>. That rejection matters: a scope with no
+                        owner reads as GLOBAL, so letting such a caller through would hand them the shared scope
+                        instead of their own. SignalR connections get the same treatment from
+                        <code>KnowledgeScopeHubFilter</code>, which shares the logic
+                        (<code>KnowledgeScopeInitializer.TryApply</code>). FoundryHost builds its caller from
+                        Foundry's verified user id and runs the same middleware; a named user it cannot resolve
+                        also gets a 401.
+                    </p>
+
                     <h2 id="cors">CORS: which origins may even ask</h2>
                     <p>
                         <strong>What CORS stops:</strong> a malicious website your user happens to also have open from
@@ -595,20 +695,23 @@
                     <div class="code-block">
                         <div class="code-block-header"><span class="code-block-lang">json</span></div>
                         <pre><code>{
-  "AgentHub": {
-    "Cors": {
-      "AllowedOrigins": [
-        "https://app.example.com",
-        "https://admin.example.com"
-      ]
+  "AppConfig": {
+    "AgentHub": {
+      "Cors": {
+        "AllowedOrigins": [
+          "https://app.example.com",
+          "https://admin.example.com"
+        ]
+      }
     }
   }
 }</code></pre>
                     </div>
 
                     <p>
-                        Allowed origins come from <code>AgentHub:Cors:AllowedOrigins</code> — an explicit allowlist,
-                        never a wildcard in production. <code>AllowAnyMethod()</code> and <code>AllowAnyHeader()</code>
+                        Allowed origins come from <code>AppConfig:AgentHub:Cors:AllowedOrigins</code> — an explicit
+                        allowlist. The code does not refuse a <code>*</code> entry, so keep wildcards out of it in
+                        production yourself. <code>AllowAnyMethod()</code> and <code>AllowAnyHeader()</code>
                         are set, but <code>AllowCredentials()</code> is <strong>deliberately omitted</strong>. That's a
                         considered choice, not an oversight: the harness authenticates with bearer tokens, not cookies,
                         so there are no ambient credentials for the browser to attach. Enabling
@@ -627,7 +730,8 @@
                         sniffing, downgrade to HTTP, cross-site scripting. The
                         <code>SecurityHeadersMiddleware</code> (referenced at
                         <code>Infrastructure.Common/Middleware/Security/SecurityHeadersMiddleware.cs</code>) sets the same
-                        defensive headers on <em>every</em> response, so there's no endpoint that forgets them.
+                        defensive headers on <em>every</em> response from the two hosts that mount it, AgentHub and
+                        the Execution API, so no endpoint on either host forgets them.
                     </p>
 
                     <table>
@@ -650,32 +754,43 @@
                                 <td>MIME sniffing — the browser guessing a file is executable script</td>
                             </tr>
                             <tr>
+                                <td><code>X-XSS-Protection</code></td>
+                                <td><code>1; mode=block</code></td>
+                                <td>Legacy reflected-XSS filter in older browsers; modern browsers ignore it, and the
+                                    Content-Security-Policy does the real work</td>
+                            </tr>
+                            <tr>
                                 <td><code>Strict-Transport-Security</code></td>
-                                <td><code>max-age=31536000; includeSubDomains</code></td>
+                                <td><code>max-age=31536000; includeSubDomains; preload</code></td>
                                 <td>Protocol downgrade — forces HTTPS for a year, subdomains included</td>
                             </tr>
                             <tr>
                                 <td><code>Content-Security-Policy</code></td>
-                                <td>restrictive <code>default-src 'self'</code></td>
-                                <td>XSS — only same-origin resources may load by default</td>
+                                <td><code>default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:;
+                                    font-src 'self'; connect-src 'self'</code></td>
+                                <td>XSS — only same-origin scripts, styles, fonts and connections; images may also come
+                                    from <code>data:</code> URLs</td>
                             </tr>
                             <tr>
                                 <td><code>Referrer-Policy</code></td>
-                                <td><code>strict-origin-when-cross-origin</code></td>
-                                <td>Leaking full URLs (and any tokens in them) to other sites</td>
+                                <td><code>no-referrer</code></td>
+                                <td>Leaking URLs (and any tokens in them) to other sites — no referrer is sent at all</td>
                             </tr>
                             <tr>
                                 <td><code>Permissions-Policy</code></td>
-                                <td>camera / microphone / geolocation disabled</td>
+                                <td><code>geolocation=(), microphone=(), camera=()</code> — all three disabled</td>
                                 <td>Silent abuse of device hardware</td>
                             </tr>
                         </tbody>
                     </table>
 
                     <p>
-                        <code>Strict-Transport-Security</code> is enabled in production via <code>app.UseHsts()</code>
-                        and skipped in <code>Development</code>, where you're typically on plain
-                        <code>http://localhost</code>. For the deployment-side view of these controls — TLS
+                        The middleware stamps <code>Strict-Transport-Security</code> on every response,
+                        <code>Development</code> included (browsers ignore that header on plain-HTTP responses).
+                        Outside <code>Development</code> both hosts
+                        also call <code>app.UseHsts()</code> and <code>app.UseHttpsRedirection()</code>. The template
+                        sets no HSTS options of its own, so check the header your production deployment actually
+                        returns. For the deployment-side view of these controls — TLS
                         termination, private networking, the WAF — see the Architecture guide's
                         <a href="../architecture/04-networking-and-security.html">Networking &amp; Security</a> page.
                     </p>
@@ -723,14 +838,16 @@
                     <div class="callout callout-warn">
                         <span class="callout-icon">!</span>
                         <div class="callout-body">
-                            <div class="callout-title">The dev auth bypass is double-gated — production is not open</div>
+                            <div class="callout-title">The sign-in bypass never opens silently</div>
                             <p style="margin: 0">
-                                It's tempting to read "auth is disabled in development" and worry the harness ships
-                                open. It doesn't. Auth is bypassed only when <strong>both</strong> conditions hold at
-                                once: <code>IsDevelopment()</code> is true <em>and</em> the <code>Auth:Disabled</code>
-                                config flag is true. Either one being false — which is the case in any non-development
-                                environment — and authentication is fully enforced. There is no single switch that
-                                opens production.
+                                AgentHub has three authentication modes: Azure AD JWT (the default); a development bypass
+                                (<code>Auth:Disabled=true</code> in <code>Development</code>, <code>DevAuthHandler</code>,
+                                which grants admin and operator roles); and a self-hosted mode
+                                (<code>Auth:Disabled=true</code> plus <code>Auth:AllowOutsideDevelopment=true</code> outside
+                                <code>Development</code>, <code>SelfHostedAuthHandler</code>, a synthetic caller with no
+                                elevated roles). With <code>Auth:Disabled=true</code> outside <code>Development</code> and
+                                no allow flag, the host refuses to start. So opening a non-development deployment takes two
+                                deliberate settings, and even then the caller gets no elevated roles.
                             </p>
                         </div>
                     </div>

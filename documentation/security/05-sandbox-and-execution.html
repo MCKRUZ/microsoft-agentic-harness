@@ -6,7 +6,7 @@
         <title>05 · Sandbox &amp; Execution — Agentic Harness Security Guide</title>
         <meta
             name="description"
-            content="Layer 4 of the harness: when an allowed tool actually runs code, it runs inside an isolated box with no capabilities it wasn't granted — Windows Job Objects, Docker containers, long-lived sandboxed MCP sessions, a closed-by-default capability model, argument-injection prevention, and HMAC-signed execution attestation."
+            content="Layer 4 of the harness: when an allowed tool actually runs code, it runs inside an isolated box with no capabilities it wasn't granted — Windows Job Objects, Docker containers, long-lived sandboxed MCP sessions, a capability model that seals undeclared tools at the container tier, argument-injection prevention, and HMAC-signed execution attestation."
         />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -120,6 +120,10 @@
                         <div class="def-desc">
                             <code>ProcessSandboxExecutor</code> runs the tool as an isolated Windows subprocess, caged by
                             a kernel-level Job Object (covered next). Lighter weight; no container runtime required.
+                            <strong>Windows only.</strong> On any other OS the harness registers a no-op limiter, and the process
+                            sandbox kills the started process and throws <code>PlatformNotSupportedException</code> rather
+                            than run it unbounded. Linux and macOS hosts (including a host running in a Linux container)
+                            must use the Docker sandbox.
                             File:
                             <code>src/Content/Infrastructure/Infrastructure.AI/Sandbox/ProcessSandboxExecutor.cs</code>.
                         </div>
@@ -182,27 +186,27 @@
                         <tbody>
                             <tr>
                                 <td><strong>Memory</strong></td>
-                                <td>256 MB</td>
+                                <td>256 MB per process</td>
                                 <td><code>ResourceLimits.MemoryLimitBytes</code></td>
                                 <td>Memory-exhaustion / OOM attacks on the host</td>
                             </tr>
                             <tr>
                                 <td><strong>CPU time</strong></td>
-                                <td>30 s</td>
+                                <td>30 s of user-mode CPU per process</td>
                                 <td><code>JOB_OBJECT_LIMIT_PROCESS_TIME</code></td>
                                 <td>CPU-burning loops, cryptomining</td>
                             </tr>
                             <tr>
-                                <td><strong>Child processes</strong></td>
-                                <td>max 5</td>
+                                <td><strong>Active processes</strong></td>
+                                <td>5 in the job, the tool itself included (so at most 4 children)</td>
                                 <td><code>JOB_OBJECT_LIMIT_ACTIVE_PROCESS</code></td>
                                 <td>Fork bombs, self-replication</td>
                             </tr>
                             <tr>
                                 <td><strong>Disk quota</strong></td>
                                 <td>100 MB</td>
-                                <td><code>ResourceLimits.DiskQuotaBytes</code></td>
-                                <td>Disk-filling denial of service</td>
+                                <td>Not the Job Object: <code>ResourceLimits.DiskQuotaBytes</code> only sizes the Docker sandbox's <code>/tmp</code> tmpfs</td>
+                                <td>Disk-filling denial of service, in the Docker sandbox only; the process sandbox has no disk limit</td>
                             </tr>
                             <tr>
                                 <td><strong>Wall-clock timeout</strong></td>
@@ -238,14 +242,14 @@
                             </p>
                             <p style="margin-bottom: 0">
                                 Inside the Job Object it gets nowhere. <code>JOB_OBJECT_LIMIT_ACTIVE_PROCESS</code> caps
-                                the job at 5 processes, so the 6th spawn fails immediately. The bomb can't replicate.
+                                the job at 5 processes, the tool itself included, so the fifth child spawn fails immediately. The bomb can't replicate.
                                 When the tool's turn ends, <code>JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE</code> reaps whatever
                                 is left. The host never sees the pressure.
                             </p>
                         </div>
                     </div>
 
-                    <h2 id="capability-model">The closed-by-default capability model</h2>
+                    <h2 id="capability-model">The capability model</h2>
                     <p>
                         Resource limits stop a tool from <em>overwhelming</em> the host. Capabilities stop it from
                         <em>reaching</em> things it has no business reaching. A capability is a named permission for a
@@ -291,29 +295,35 @@
                         <div class="def-desc">
                             At run time,
                             <code>src/Content/Application/Application.AI.Common/Services/Sandbox/CapabilityEnforcer.cs</code>
-                            checks each requested effect against what was granted. A capability that wasn't granted
-                            yields <code>Result.Forbidden()</code> — the effect simply does not happen.
+                            checks the tool's declared capabilities against what was granted. A declared capability that
+                            wasn't granted yields <code>Result.Forbidden()</code> and the tool does not run. The enforcer
+                            is live only where the tool governor is armed: on Execution API bundle runs, or when
+                            <code>AppConfig:AI:Governance:EnforceToolInvocation</code> is <code>true</code> (default
+                            <code>false</code>).
                         </div>
                     </div>
                     <div class="def">
-                        <div class="def-term">3. Default to nothing</div>
+                        <div class="def-term">3. Declare narrowly; confinement at the Container tier</div>
                         <div class="def-desc">
-                            The default grant is <strong>NONE</strong>. A tool with no declared capability can read no
-                            files, touch no network, and spawn no process. You don't lock a tool down — it arrives
-                            locked, and you open exactly the doors it proves it needs.
+                            A tool's own declaration defaults to <code>None</code>, and the operator grant
+                            (<code>SandboxConfig.DefaultGrantedCapabilities</code>) ships as every capability except
+                            <code>EnvRead</code>. A tool whose declaration exceeds the grant is refused. A tool that
+                            declares nothing passes the check. Its declaration becomes an actual confinement only at the
+                            Container tier, where an undeclared tool gets <code>NetworkMode = "none"</code> and a
+                            read-only workspace (see the callout below).
                         </div>
                     </div>
 
                     <div class="callout callout-tip">
                         <span class="callout-icon">✓</span>
                         <div class="callout-body">
-                            <div class="callout-title">Closed-by-default is the whole point</div>
+                            <div class="callout-title">At the Container tier, closed-by-default is the point</div>
                             <p style="margin: 0">
-                                An allowlist that defaults to "deny everything" cannot be defeated by forgetting to add a
-                                rule — forgetting just keeps the door shut. A blocklist that defaults to "allow
-                                everything" fails open the moment you miss a case. The capability model is the former: a
-                                new tool, a refactored tool, or a tool whose author forgot to declare a capability all
-                                fail safe, not silently broad.
+                                At the Container tier, an allowlist that defaults to "deny everything" cannot be defeated
+                                by forgetting to add a rule — forgetting just keeps the door shut. A blocklist that defaults to "allow
+                                everything" fails open the moment you miss a case. The capability model is the former for container-tier
+                                provisioning: a new tool, a refactored tool, or a tool whose author forgot to declare a
+                                capability all get a sealed container, not a silently broad one.
                             </p>
                         </div>
                     </div>
@@ -619,11 +629,11 @@ var cmd = $"grep {userInput}";           // a shell now interprets metacharacter
                     <p>The signature covers a fixed payload. On a successful run:</p>
 
                     <div class="annotated">
-                        <pre><code class="lang-csharp">// Success payload that gets HMAC-signed:
+                        <pre><code class="lang-csharp">// Success payload that gets HMAC-signed (the egress segment only when an egress digest exists):
 {toolName}|{inputHash}|{outputHash}|{timestamp:O}|egress:{egressDigest}
 
-// Failure payload (no output to hash, so the failure reason is hashed instead):
-{toolName}|{inputHash}|null|{failureHash}|{timestamp:O}</code></pre>
+// Failure payload (the failure reason is hashed; outputHash is "null" when there is no output):
+{toolName}|{inputHash}|{outputHash or null}|{failureHash}|{timestamp:O}|egress:{egressDigest}</code></pre>
                         <div class="annotated-note">
                             <code>inputHash</code> and <code>outputHash</code> are SHA-256 hashes of the input and the
                             output. On failure there is no output, so a hash of the failure reason takes its place. The
@@ -663,12 +673,16 @@ var cmd = $"grep {userInput}";           // a shell now interprets metacharacter
                         An HMAC is only as trustworthy as the secrecy of its key, so the key handling is deliberate. Keys
                         come from <code>IOptionsMonitor&lt;AttestationKeyOptions&gt;</code> —
                         <code>src/Content/Infrastructure/Infrastructure.AI/Attestation/AttestationKeyOptions.cs</code> —
-                        sourced from User Secrets in development and Azure Key Vault in production. They are
-                        <strong>never</strong> read from <code>appsettings.json</code>.
+                        intended to be sourced from User Secrets in development and Azure Key Vault in production, and
+                        never from <code>appsettings.json</code>. <strong>No shipped host binds these options</strong>:
+                        a host that signs attestations must call
+                        <code>services.Configure&lt;AttestationKeyOptions&gt;(configuration.GetSection(AttestationKeyOptions.SectionName))</code>
+                        itself. Without that, keys placed in User Secrets or Key Vault are never read, and signing fails
+                        because no key is found.
                     </p>
                     <ul>
                         <li>
-                            <code>CurrentKeyVersion</code> supports rotation: the signed payload carries the key version,
+                            <code>CurrentKeyVersion</code> supports rotation: the key version is stored alongside the signed payload (not inside it),
                             so keys can be rolled forward without invalidating the ability to identify which key signed
                             an older attestation.
                         </li>
