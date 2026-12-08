@@ -83,14 +83,15 @@
                     <p>
                         Domain → Application → Infrastructure → Presentation with strict inward-only dependencies.
                         Domain types are pure C# records; Application defines interfaces and CQRS handlers; Infrastructure
-                        implements interfaces against EF Core / Azure / graph backends; Presentation hosts the API,
-                        SignalR hub, console UI, and the React dashboard.
+                        implements interfaces against EF Core / Azure / graph backends; Presentation holds the hosts —
+                        the AgentHub API and SignalR hub, the Execution API, the Foundry host, the eval runner, the audit
+                        archiver, the console and logger UIs — and the two React apps (Dashboard and WebUI).
                     </p>
                     <ul>
                         <li><code>src/Content/Domain/</code> — entities, value objects, domain rules</li>
                         <li><code>src/Content/Application/</code> — interfaces, CQRS, MediatR behaviours</li>
                         <li><code>src/Content/Infrastructure/</code> — EF Core, AI clients, graph backends, observability</li>
-                        <li><code>src/Content/Presentation/</code> — AgentHub (ASP.NET Core), Dashboard (React), ConsoleUI, LoggerUI</li>
+                        <li><code>src/Content/Presentation/</code> — AgentHub (ASP.NET Core + SignalR), ExecutionApi (bundle and workflow execution — see the Developer Guide's <a href="../17-bundle-api.html">Execution API</a> chapter), FoundryHost, EvalRunner, AuditArchiver, ConsoleUI, LoggerUI, Dashboard (React), WebUI (React)</li>
                     </ul>
 
                     <h3 id="cqrs-mediatr">CQRS with MediatR (marquee pattern · 1 of 12)</h3>
@@ -137,25 +138,26 @@
                         <li><code>AgentContextPropagationBehavior</code> — copies agent/conversation IDs into ambient OTel baggage</li>
                         <li><code>AgentIdentityResolutionBehavior</code> — resolves the acting agent identity</li>
                         <li><code>AuditTrailBehavior</code> — JSONL audit log of every command</li>
-                        <li><code>ContentSafetyBehavior</code> — screens request input with the configured provider (Azure AI Content Safety, or allow-all); model output is not screened</li>
                         <li><code>PromptInjectionBehavior</code> — guards against user-prompted system-prompt overrides</li>
+                        <li><code>ContentSafetyBehavior</code> — screens request input with the configured provider (Azure AI Content Safety, or allow-all); model output is not screened</li>
                         <li><code>TokenBudgetBehavior</code> — enforces per-conversation token spend</li>
                         <li><code>HookBehavior</code> — fires pre/post hooks declared by plugins</li>
                         <li><code>RetrievalAuditBehavior</code> — captures RAG retrievals for evaluation replay</li>
-                        <li><code>ResponseSanitizationBehavior</code> — masks PII/secrets before returning to client (post-execution)</li>
-                        <li><code>ToolOutputCompressionBehavior</code> — compresses large tool outputs by content type (post-execution)</li>
+                        <li><code>ResponseSanitizationBehavior</code> — acts only on <code>IToolRequest</code>, which no production request implements, so it never runs; live tool-output sanitization is in <code>ToolCallAdmissionPipeline</code> (see <a href="#response-sanitizers">Response sanitisers</a>)</li>
+                        <li><code>ToolOutputCompressionBehavior</code> — same <code>IToolRequest</code> gate, so it never runs; the live output ceiling is in <code>ToolCallAdmissionPipeline</code> (see <a href="#tool-output-compression">Tool output ceiling</a>)</li>
                         <li><code>KnowledgeExtractionBehavior</code> — extracts facts from conversation into the knowledge graph (post-turn, fire-and-forget)</li>
                         <li><code>WorkEpisodeCaptureBehavior</code> — captures work episodes for self-improving memory (post-turn, fire-and-forget)</li>
                         <li><code>SkillEffectivenessTrackingBehavior</code> — records per-skill success/failure for procedural memory (post-turn, fire-and-forget)</li>
+                        <li><code>SkillEvidenceCaptureBehavior</code> — records how each turn's skills performed as <code>SkillTurnEvidence</code>, the evidence base for proposing skill edits (post-turn, no model call)</li>
                         <li><code>PromptUsageTrackingBehavior</code> — records prompt cache hit/miss for cost analysis</li>
                     </ol>
                     <p>All behaviour files live under <code>src/Content/Application/Application.AI.Common/MediatRBehaviors/</code>.</p>
                     <p>
                         <strong>Note:</strong> tool <em>authorization</em> and <em>governance</em> are <em>not</em> MediatR
                         behaviours. They run on the live tool-execution path — every agent tool is wrapped by
-                        <code>GovernedAIFunction</code>, whose <code>InvokeCoreAsync</code> runs three ambient gates
-                        (<code>IToolInvocationGovernor</code> → <code>IToolClassificationGate</code> →
-                        <code>IProgressEvaluator</code>) before the tool runs. Two earlier behaviours,
+                        <code>GovernedAIFunction</code>, whose <code>InvokeCoreAsync</code> runs the six-stage tool admission chain
+                        (<code>IAgentToolAuthorizationGate</code> → <code>IToolInvocationGovernor</code> → <code>IToolClassificationGate</code> →
+                        <code>IToolCallObserverChain</code> → <code>IProgressEvaluator</code> → <code>ICallOnceGate</code>) before the tool runs. Two earlier behaviours,
                         <code>GovernancePolicyBehavior</code> and <code>ToolPermissionBehavior</code>, were removed as
                         dead code because they keyed on a request marker nothing in production implemented.
                     </p>
@@ -236,27 +238,25 @@
 
                     <div class="code-block">
                         <div class="code-block-header"><span class="code-block-lang">C# · keyed registration &amp; resolution</span></div>
-                        <pre><code>// registration (DependencyInjection.cs)
-services.AddKeyedSingleton&lt;IReranker, AzureSemanticReranker&gt;("AzureSemantic");
-services.AddKeyedSingleton&lt;IReranker, CrossEncoderReranker&gt;("CrossEncoder");
-services.AddKeyedSingleton&lt;IReranker, NoOpReranker&gt;("NoOp");
+                        <pre><code>// registration (Infrastructure.AI.RAG/DependencyInjection.Retrieval.cs)
+services.AddKeyedSingleton&lt;IReranker&gt;("azure_semantic", (sp, _) =&gt; new AzureSemanticReranker(/* ... */));
+services.AddKeyedSingleton&lt;IReranker&gt;("cross_encoder", (sp, _) =&gt; new CrossEncoderReranker(/* ... */));
+services.AddKeyedSingleton&lt;IReranker&gt;("none", (_, _) =&gt; new NoOpReranker());
 
-// resolution (at runtime, based on config)
-var rerankerKey = _cfg.CurrentValue.Rag.Reranker;       // e.g. "AzureSemantic"
-var reranker    = _sp.GetRequiredKeyedService&lt;IReranker&gt;(rerankerKey);</code></pre>
+// resolution (the default IReranker, chosen from config)
+var config   = sp.GetRequiredService&lt;IOptionsMonitor&lt;AppConfig&gt;&gt;().CurrentValue;
+var reranker = sp.GetRequiredKeyedService&lt;IReranker&gt;(config.AI.Rag.Reranker.Strategy);  // e.g. "azure_semantic"</code></pre>
                     </div>
 
                     <p>Used throughout the harness for:</p>
                     <ul>
-                        <li><strong>Tools</strong> — keyed by tool name (<code>"file_system"</code>, <code>"calculation_engine"</code>)</li>
-                        <li><strong>Chat clients</strong> — keyed by <code>ClientType</code></li>
-                        <li><strong>Rerankers</strong> — <code>AzureSemantic</code>, <code>CrossEncoder</code>, <code>NoOp</code></li>
-                        <li><strong>Chunking strategies</strong> — <code>StructureAware</code>, <code>FixedSize</code>, <code>Semantic</code></li>
-                        <li><strong>Graph backends</strong> — <code>Neo4j</code>, <code>Kuzu</code>, <code>PostgreSql</code>, <code>InMemory</code></li>
-                        <li><strong>Sandbox executors</strong> — <code>Process</code>, <code>Docker</code></li>
+                        <li><strong>Tools</strong> — keyed by tool name (<code>"file_system"</code>, <code>"tool_result_fetch"</code>)</li>
+                        <li><strong>Rerankers</strong> — <code>azure_semantic</code>, <code>cross_encoder</code>, <code>none</code> (selected by <code>AI.Rag.Reranker.Strategy</code>)</li>
+                        <li><strong>Chunking strategies</strong> — <code>structure_aware</code>, <code>fixed_size</code>, <code>semantic</code></li>
+                        <li><strong>Knowledge-graph stores</strong> — <code>in_memory</code>, <code>postgresql</code>, <code>neo4j</code> (<code>managed_code</code> is a legacy alias); the GraphRAG service's graph backend (<code>KuzuGraphBackend</code>, an embedded SQLite file) is not keyed</li>
+                        <li><strong>Sandbox executors</strong> — keyed by <code>SandboxIsolationLevel</code> (<code>Process</code>, <code>Container</code>)</li>
                         <li><strong>Plan step executors</strong> — keyed by <code>StepType</code> enum</li>
-                        <li><strong>Compaction strategies</strong> — <code>Full</code>, <code>Partial</code>, <code>Micro</code></li>
-                        <li><strong>Prompt section providers</strong> — keyed by section name</li>
+                        <li><em>Not keyed:</em> chat clients — <code>ChatClientFactory</code> picks the provider by switching on <code>AgentFramework.ClientType</code>. Compaction strategies (<code>Full</code>, <code>Partial</code>, <code>Micro</code>) and prompt section providers are plain multi-registrations of one interface, consumed as a set</li>
                     </ul>
 
                     <h3 id="decorator">Decorator (marquee pattern · 5 of 12)</h3>
@@ -281,7 +281,7 @@ var reranker    = _sp.GetRequiredKeyedService&lt;IReranker&gt;(rerankerKey);</co
                     <p>Other decorator instances in the harness:</p>
                     <ul>
                         <li><code>ComplianceAwareGraphStore</code> wraps any <code>IGraphStore</code> with retention enforcement &amp; erasure orchestration</li>
-                        <li><code>TenantIsolatedGraphStore</code> wraps a graph store with scope-validation calls</li>
+                        <li><code>TenantIsolatedGraphStore</code> wraps a graph store with scope-validation calls (opt-in: registered only when <code>AppConfig:AI:Rag:GraphRag:MultiTenantIsolation</code> is <code>true</code>; it defaults to <code>false</code>)</li>
                         <li><code>MarkdownCheckpointDecorator</code> wraps the JSON checkpoint state manager with a Markdown side-write for humans</li>
                         <li><code>CompositeStateManager</code> wraps multiple state managers behind a single interface</li>
                     </ul>
@@ -290,7 +290,7 @@ var reranker    = _sp.GetRequiredKeyedService&lt;IReranker&gt;(rerankerKey);</co
                     <p>
                         A <code>Plan</code> is a directed acyclic graph of <code>PlanStep</code> nodes — every node has
                         a <code>StepType</code> (<code>LlmCall</code>, <code>ToolUse</code>, <code>HumanGate</code>,
-                        <code>ConditionalBranch</code>, <code>SubPlanInvocation</code>, <code>RetrievalPlan</code>) and
+                        <code>ConditionalBranch</code>, <code>SubPlanInvocation</code>, <code>Retrieval</code>) and
                         zero or more inbound dependency edges. <code>PlanExecutor</code> walks the DAG topologically
                         with bounded concurrency.
                     </p>
@@ -343,7 +343,7 @@ while (!queue.IsEmpty)
                     <h3 id="partial-classes">Partial class splitting</h3>
                     <p>
                         When a class genuinely needs to be large (the executor for a DAG of step types; the EF Core
-                        state store with reads, writes, and mappers; the Kuzu backend with CRUD and community queries),
+                        state store with reads, writes, and mappers; the <code>KuzuGraphBackend</code> graph store with CRUD and community queries),
                         the harness splits it across partial files by responsibility — never by line count alone.
                     </p>
                     <ul>
@@ -378,25 +378,27 @@ while (!queue.IsEmpty)
                     <div class="def"><div class="def-term"><strong>Injected mode</strong></div><div class="def-desc">The skill receives <em>all</em> tools from its owning plugin's MCP servers, plus the keyed-DI fallbacks. Used by plugins that ship a curated tool surface as a coherent set.</div></div>
 
                     <div class="code-block">
-                        <div class="code-block-header"><span class="code-block-lang">Markdown · src/.../Agents/Skills/&lt;skill&gt;/SKILL.md</span></div>
+                        <div class="code-block-header"><span class="code-block-lang">Markdown · skills/&lt;skill&gt;/SKILL.md</span></div>
                         <pre><code>---
-name: file_navigation
-description: Read files, list directories, search by glob
-mode: Managed
+name: file-navigation
+description: Read files and list directories
 prerequisites: []
 tools:
-  - file_system
-  - glob_search
+  - name: file_system
 ---
 
-You can read and search the filesystem. Prefer `glob_search` when you don't
-know the exact filename. Cite file paths in `path:line` form.</code></pre>
+You can read files and list directories with `file_system`.
+Cite file paths in `path:line` form.</code></pre>
                     </div>
+                    <p>
+                        There is no <code>mode:</code> key: the mode is derived. A plugin skill that declares no tools and no
+                        tool restrictions runs Injected; every other skill runs Managed. Each <code>tools:</code> entry must be a
+                        mapping (<code>- name: file_system</code>); a plain list item is dropped. The <code>name</code> is the skill's id and must be kebab-case.
+                    </p>
 
                     <ul>
                         <li>Resolver: <code>src/Content/Application/Application.AI.Common/Services/Skills/SkillPrerequisiteResolver.cs</code></li>
                         <li>Completion tracker: <code>.../Services/Skills/InMemorySkillCompletionTracker.cs</code></li>
-                        <li>Content providers: <code>Infrastructure.AI/Skills/FileSystemSkillContentProvider.cs</code>, <code>CandidateSkillContentProvider.cs</code></li>
                         <li>Metadata: <code>Infrastructure.AI/Skills/SkillMetadataRegistry.cs</code></li>
                         <li>Graph amendment: <code>Infrastructure.AI.KnowledgeGraph/Skills/GraphSkillAmendmentProvider.cs</code> (skills updated by learnings)</li>
                     </ul>
@@ -415,7 +417,7 @@ know the exact filename. Cite file paths in `path:line` form.</code></pre>
                         Plugins are filesystem directories with a <code>plugin.json</code> manifest declaring the skills
                         the plugin contributes, any MCP servers it brings, and a governance block
                         (<code>AllowedTools</code>, <code>DeniedTools</code>, <code>AutonomyLevel</code>). The
-                        <code>PluginPermissionRuleProvider</code> turns those declarations into MediatR rules — and
+                        <code>PluginPermissionRuleProvider</code> emits <code>ToolPermissionRule</code> entries from those declarations for the permission resolver — and
                         <code>DeniedTools</code> is bypass-immune: it can't be overridden by auto-approve modes.
                         Since #524, <code>IPluginToolBoundaryTracker</code> additionally verifies every
                         <code>AllowedTools</code>/<code>DeniedTools</code> entry resolves to a real tool (first-party
@@ -426,7 +428,7 @@ know the exact filename. Cite file paths in `path:line` form.</code></pre>
                         protect any of them.
                     </p>
                     <ul>
-                        <li>Manifest reader: <code>Infrastructure.AI/Plugins/PluginManifestReader.cs</code> (verify path — see "Locating plugin internals" note below)</li>
+                        <li>Manifest reader: <code>Infrastructure.AI/Plugins/PluginManifestReader.cs</code></li>
                         <li>Permissions: <code>Application.Core/Permissions/PluginPermissionRuleProvider.cs</code></li>
                         <li>Declaration types: <code>Domain.Common/Config/AI/Plugins/PluginDeclaration.cs</code></li>
                         <li>Existence check: <code>Application.AI.Common/Services/Plugins/PluginToolBoundaryTracker.cs</code>, <code>Infrastructure.AI/Plugins/PluginToolBoundaryStartupValidator.cs</code></li>
@@ -451,24 +453,24 @@ know the exact filename. Cite file paths in `path:line` form.</code></pre>
                         construction details.
                     </p>
                     <ul>
-                        <li>Implementations: <code>Infrastructure.AI/Tools/*.cs</code> (FileSystemTool, ReadHistoryTool, DocumentIngestTool, EchoCalculateTool, EchoLookupTool, ...)</li>
+                        <li>Implementations: <code>Infrastructure.AI/Tools/*.cs</code> (FileSystemTool, DocumentIngestTool, ToolResultFetchTool, EchoCalculateTool, EchoLookupTool, ...)</li>
                         <li>Schema generation: tools expose <code>JsonSchema</code> via Microsoft.Extensions.AI's <code>AITool</code> conversion</li>
                     </ul>
 
-                    <h3 id="tool-output-compression">Tool output compression</h3>
+                    <h3 id="tool-output-compression">Tool output ceiling &amp; spill</h3>
                     <p>
-                        Large tool outputs flood context windows fast. <code>ToolOutputCompressionBehavior</code>
-                        detects content type (JSON, plain text, log lines, structured table) and applies a type-specific
-                        strategy: drop deep nesting, summarise repetitive rows, gzip-and-pointer for truly large blobs.
-                        <code>src/Content/Application/Application.AI.Common/MediatRBehaviors/ToolOutputCompressionBehavior.cs</code>
-                    </p>
-                    <p>
-                        When compression alone still leaves output over the ceiling, <code>ToolCallAdmissionPipeline</code>
-                        truncates it, spills the original text to <code>IToolResultStore</code>, and embeds a retrieval id
+                        Large tool outputs flood context windows fast. On the live tool path, <code>ToolCallAdmissionPipeline</code>
+                        cuts any output over 50,000 characters, spills the original text to <code>IToolResultStore</code>, and embeds a retrieval id
                         in the truncation marker — the model can call the <code>tool_result_fetch</code> tool with that
                         id to page through the rest, one bounded page at a time, scoped to its own conversation.
                         <code>src/Content/Application/Application.AI.Common/Services/Governance/ToolCallAdmissionPipeline.cs</code>,
                         <code>src/Content/Infrastructure/Infrastructure.AI/Tools/ToolResultFetchTool.cs</code>
+                    </p>
+                    <p>
+                        <code>ToolOutputCompressionBehavior</code> (content-type detection with Json / FreeText / StructuredText
+                        strategies) is registered but acts only on <code>IToolRequest</code>, which no production request implements,
+                        so it never runs.
+                        <code>src/Content/Application/Application.AI.Common/MediatRBehaviors/ToolOutputCompressionBehavior.cs</code>
                     </p>
 
                     <h3 id="content-safety">Content safety middleware</h3>
@@ -502,8 +504,9 @@ know the exact filename. Cite file paths in `path:line` form.</code></pre>
 
                     <h3 id="prompt-composition">Prompt composition &amp; caching</h3>
                     <p>
-                        System prompts are assembled section-by-section through keyed <code>IPromptSectionProvider</code>
-                        implementations (identity, permission rules, session state, tool schemas), memoized by
+                        When enabled (opt-in: <code>PromptComposition:Enabled</code>, default <code>false</code>), system prompts are
+                        assembled section-by-section from the registered <code>IPromptSectionProvider</code> implementations
+                        (not keyed; identity, permission rules, session state, tool schemas, ...), memoized by
                         <code>MemoizedPromptComposer</code>, and cache-tracked via <code>Sha256PromptCacheTracker</code>
                         so the harness can measure how often Anthropic / OpenAI prompt caching actually hits.
                     </p>
@@ -729,8 +732,8 @@ return quality.MaxScore switch
                     <h3 id="graph-backends">Graph backends — four implementations</h3>
                     <ul>
                         <li><code>Neo4jGraphStore</code> — production graph DB via Neo4j driver (<code>Neo4j/Neo4jGraphStore.cs</code>)</li>
-                        <li><code>KuzuGraphBackend</code> — embedded analytical graph DB; split into <code>.Crud.cs</code> + <code>.Community.cs</code> partials (<code>Infrastructure.AI.RAG/GraphRag/KuzuGraphBackend.cs</code>)</li>
-                        <li><code>PostgreSqlGraphStore</code> — relational backend with graph extensions (<code>PostgreSql/PostgreSqlGraphStore.cs</code>)</li>
+                        <li><code>KuzuGraphBackend</code> — the GraphRAG graph in an embedded SQLite file (<code>graph.db</code>), named for a planned Kuzu integration (on <code>IGraphDatabaseBackend</code>, separate from the three <code>IKnowledgeGraphStore</code> stores); split into <code>.Crud.cs</code> + <code>.Community.cs</code> partials (<code>Infrastructure.AI.RAG/GraphRag/KuzuGraphBackend.cs</code>)</li>
+                        <li><code>PostgreSqlGraphStore</code> — plain relational tables (JSONB properties, recursive CTEs for traversal; no graph extension such as Apache AGE needed) (<code>PostgreSql/PostgreSqlGraphStore.cs</code>)</li>
                         <li><code>InMemoryGraphStore</code> — fast dev/test backend (<code>InMemory/InMemoryGraphStore.cs</code>)</li>
                     </ul>
 
@@ -873,8 +876,11 @@ return quality.MaxScore switch
                     <p>
                         <code>TenantIsolatedGraphStore</code> wraps every read/write with a call to
                         <code>KnowledgeScopeValidator</code>; the scope (user → dataset → owner) flows from
-                        <code>KnowledgeScopeAccessor</code>. Multiple agents on shared infrastructure cannot see each
-                        other's data — and the validator is a single chokepoint to audit.
+                        <code>KnowledgeScopeAccessor</code>. Cross-tenant isolation is opt-in:
+                        <code>AppConfig:AI:Rag:GraphRag:MultiTenantIsolation</code> defaults to <code>false</code>, and
+                        outside Development a startup warning says when it is off. When it is on, multiple agents on
+                        shared infrastructure cannot see each other's data — and the validator is a single chokepoint to
+                        audit. Each user's own memories stay scoped either way.
                     </p>
                     <ul>
                         <li><code>Scoping/TenantIsolatedGraphStore.cs</code></li>
@@ -949,7 +955,9 @@ return quality.MaxScore switch
 
                     <h3 id="autonomy-tiers">Autonomy tiers</h3>
                     <p>
-                        Three levels enforced by the <code>IToolInvocationGovernor</code> on the tool path:
+                        Three levels, applied by the <code>IToolInvocationGovernor</code> on the tool path when governance enforcement
+                        is armed (always on Execution API bundle runs; on ordinary turns only if
+                        <code>AppConfig:AI:Governance:EnforceToolInvocation</code> is <code>true</code>, which defaults to <code>false</code>):
                         <strong>Manual</strong> (human approves every action), <strong>Supervised</strong>
                         (auto-approve low-risk, escalate high-risk), <strong>Autonomous</strong> (no gates, full audit).
                         Tier resolves per-plugin, per-skill, or per-tool via <code>DefaultAutonomyTierResolver</code>.
@@ -958,8 +966,9 @@ return quality.MaxScore switch
                     <h3 id="polly">Resilience pipeline (Polly)</h3>
                     <p>
                         <code>ProviderResiliencePipelineBuilder</code> assembles retry + circuit breaker + timeout +
-                        fallback into a single Polly pipeline per provider. Default circuit breaker: 30s open after
-                        repeated failures, 120s half-open probe; default retry: exponential 1s → 60s.
+                        fallback into a single Polly pipeline per provider. Default circuit breaker: opens for 60s once at
+                        least 50% of calls fail within a 30s sampling window (minimum 5 calls); default retry: exponential
+                        backoff with jitter from a 1s base, 2 attempts in total (one retry); 30s timeout per attempt.
                         <code>ResilientChatClient</code> applies the pipeline transparently.
                     </p>
                     <ul>
@@ -971,14 +980,21 @@ return quality.MaxScore switch
 
                     <h3 id="provider-fallback">Provider fallback chains</h3>
                     <p>
-                        If Azure OpenAI fails the circuit breaker, the pipeline falls through to Anthropic, then to a
-                        local echo client (in dev) or escalation (in prod). The dashboard tracks "intended provider"
+                        When a provider fails (after its retries, or with its circuit breaker open), the pipeline falls through
+                        to the next entry in the configured <code>FallbackChain</code> — AgentHub ships Azure OpenAI → Azure AI
+                        Inference. There is no built-in Anthropic or echo fallback. The dashboard tracks "intended provider"
                         versus "effective provider" so the operator can see how often fallbacks are firing.
                     </p>
 
                     <h3 id="response-sanitizers">Response sanitisers</h3>
                     <p>
-                        <code>ResponseSanitizationBehavior</code> masks PII / secrets in outbound responses;
+                        Tool output is sanitized on the live tool path in <code>ToolCallAdmissionPipeline.SanitizeOrRedact</code>:
+                        credential redaction, injection scrubbing and exfiltration-URL detection. This is on by default — the
+                        real sanitizer is registered whenever any governance kernel flag is on (<code>EnableResponseSanitization</code>
+                        defaults <code>true</code>, and shipped hosts also set <code>EnableMcpSecurity</code>), so setting
+                        <code>EnableResponseSanitization</code> to <code>false</code> alone does not turn it off; with every flag off,
+                        a no-op sanitizer is registered. <code>ResponseSanitizationBehavior</code> acts only on
+                        <code>IToolRequest</code>, which no production request implements, so it never runs.
                         <code>PatternSecretRedactor</code> applies a configurable regex set (JWT, API keys, connection
                         strings) before logs or wire payloads ever touch storage.
                     </p>
@@ -998,15 +1014,21 @@ return quality.MaxScore switch
                         records every denial so operators can see what the harness is blocking and why.
                     </p>
 
-                    <h3 id="tool-invocation-governor">Tool-invocation governor (three ambient gates)</h3>
+                    <h3 id="tool-invocation-governor">Tool admission chain (six ordered stages)</h3>
                     <p>
                         The live tool-gating path. Every agent tool is wrapped by <code>GovernedAIFunction</code>, whose
-                        <code>InvokeCoreAsync</code> runs three ambient gates before the tool executes:
-                        <code>IToolInvocationGovernor</code> (authorization — permission resolver → graded-autonomy risk
+                        <code>InvokeCoreAsync</code> runs six ordered stages (<code>IToolCallAdmissionPipeline</code>) before the tool executes:
+                        <code>IAgentToolAuthorizationGate</code> (is the agent's workload identity permitted this tool at all),
+                        <code>IToolInvocationGovernor</code> (permission resolver → graded-autonomy risk
                         gate → capability enforcement → YAML policy engine; fails closed with a
                         <code>PendingApproval</code>), <code>IToolClassificationGate</code> (data-classification DLP,
-                        below), and <code>IProgressEvaluator</code> (spin / no-progress guard). Opt-in via
-                        <code>GovernanceConfig.EnforceToolInvocation</code>. Files under
+                        below), <code>IToolCallObserverChain</code> (the host's own rules, which can only make the outcome stricter),
+                        <code>IProgressEvaluator</code> (spin / no-progress guard) and <code>ICallOnceGate</code> (durable call-once
+                        enforcement). The governor runs only when governance enforcement is active: always on Execution API
+                        bundle runs (a per-caller capability envelope is in scope, and the run fails closed), and on ordinary
+                        agent turns only if <code>AppConfig:AI:Governance:EnforceToolInvocation</code> is <code>true</code>. It
+                        defaults to <code>false</code> and no shipped host sets it, so on ordinary turns the governor passes calls
+                        through. Files under
                         <code>Application.AI.Common/Services/Governance/</code> and
                         <code>Services/Tools/GovernedAIFunction.cs</code>.
                     </p>
@@ -1119,7 +1141,7 @@ return quality.MaxScore switch
 
                     <h3 id="plan-summary">Step summary &amp; observation</h3>
                     <p>
-                        Every step emits an <code>ObservationOutput</code> (structured result + metadata). The
+                        Every step emits a structured result plus metadata. The
                         <code>PlanExecutor.Summary.cs</code> partial aggregates them into observation trees that feed
                         the knowledge graph and the trace exporter.
                     </p>
@@ -1131,8 +1153,11 @@ return quality.MaxScore switch
                     <!-- ================================================================== -->
                     <h2 id="sandbox">7 · Sandbox &amp; isolation patterns</h2>
                     <p>
-                        Tool execution is closed-by-default: a tool runs only inside a sandbox executor, the executor
-                        enforces resource limits, and every call is signed for audit.
+                        Sandboxed execution uses a capability model: <code>ProcessSandboxExecutor</code> and
+                        <code>DockerSandboxExecutor</code> (keyed by <code>SandboxIsolationLevel</code>) run a tool in a separate
+                        process or container with resource limits, granting the capabilities in
+                        <code>SandboxConfig.DefaultGrantedCapabilities</code> — by default every capability except <code>EnvRead</code>.
+                        Executions are signed for audit only once a host binds <code>AttestationKeyOptions</code>; no shipped host does.
                     </p>
 
                     <h3 id="process-sandbox">Process sandbox (Windows Job Objects)</h3>
@@ -1160,7 +1185,9 @@ return quality.MaxScore switch
 
                     <h3 id="hmac-attestation">HMAC attestation (marquee pattern · 12 of 12)</h3>
                     <p>
-                        Every sandboxed execution is signed by <code>HmacAttestationService</code>: input hash, output
+                        Once a host binds <code>AttestationKeyOptions</code> (keys come from User Secrets or Key Vault, never
+                        appsettings; no shipped host binds them), every sandboxed execution is signed by
+                        <code>HmacAttestationService</code>: input hash, output
                         hash (on success) or reason (on failure), and a timestamp, signed with a per-deployment HMAC
                         key. Attestations persist via <code>EfCoreAttestationStore</code> and can be verified
                         out-of-band — useful when a regulator asks "did this agent really call that tool with that
@@ -1192,11 +1219,13 @@ await _store.SaveAsync(attestation, ct);</code></pre>
 
                     <h3 id="tool-permission-gate">Tool permission gate</h3>
                     <p>
-                        <code>IToolInvocationGovernor</code> (called from <code>GovernedAIFunction</code> on the tool
-                        path) is the first line of defence — its <code>AuthorizeAsync</code> invokes
-                        <code>ThreePhasePermissionResolver</code>, which checks the invoking plugin's
-                        <code>AllowedTools</code>/<code>DeniedTools</code> against the requested tool and applies
-                        "default deny" → "plugin allow" → "user deny" precedence; <code>GlobPatternMatcher</code>
+                        <code>IToolInvocationGovernor</code> is stage 2 of the <a href="#tool-invocation-governor">tool admission
+                        chain</a>, after <code>IAgentToolAuthorizationGate</code>, and runs only when governance enforcement is
+                        armed. Its <code>AuthorizeAsync</code> invokes <code>ThreePhasePermissionResolver</code>, which evaluates the
+                        permission rules — including those <code>PluginPermissionRuleProvider</code> emits from each plugin's
+                        <code>AllowedTools</code>/<code>DeniedTools</code> — in order: the denial tracker's rate limit, then Deny
+                        rules and safety gates (a gate always asks a human, outranking any grant), then authoritative baselines,
+                        then Ask rules, then Allow rules. A call no rule matches defaults to Ask. <code>GlobPatternMatcher</code>
                         supports wildcard rules.
                     </p>
 
@@ -1221,10 +1250,10 @@ await _store.SaveAsync(attestation, ct);</code></pre>
                         with a <code>Result&lt;T&gt;.ValidationFailure(errors)</code>.
                     </p>
 
-                    <h3 id="automapper">AutoMapper profiles</h3>
+                    <h3 id="automapper">Object mapping (hand-written)</h3>
                     <p>
-                        Entity ↔ DTO mapping. Profiles auto-registered via DI scanning. Used heavily in the API layer
-                        and in the EF Core state stores (entity ↔ plan model).
+                        Entity ↔ DTO mapping is hand-written — <code>.Mappers.cs</code> partials and extension methods. The
+                        harness does not use AutoMapper.
                     </p>
 
                     <h3 id="ef-core">EF Core + IDbContextFactory</h3>
@@ -1250,8 +1279,8 @@ await _store.SaveAsync(attestation, ct);</code></pre>
                         drift between subsystems.
                     </p>
                     <ul>
-                        <li><code>Application.AI.Common/OpenTelemetry/Conventions/GenAiSemconvRegistry.cs</code> (single source of truth)</li>
-                        <li><code>.../AiTelemetryConfigurator.cs</code></li>
+                        <li><code>Domain.AI/Telemetry/Conventions/GenAiSemconvRegistry.cs</code> (single source of truth)</li>
+                        <li><code>Application.AI.Common/OpenTelemetry/AiTelemetryConfigurator.cs</code></li>
                         <li>Blueprint: <code>documentation/blueprints/agentic-harness-observability.md</code></li>
                     </ul>
 
@@ -1274,7 +1303,7 @@ await _store.SaveAsync(attestation, ct);</code></pre>
                         <li><strong>Azure Monitor</strong> — production OTLP destination</li>
                         <li><strong>SignalRSpanExporter</strong> — custom exporter that streams spans to the dashboard hub without back-pressure</li>
                     </ul>
-                    <p>Lives in <code>src/Content/Infrastructure/Infrastructure.Observability/</code>.</p>
+                    <p>Exporter wiring lives in <code>src/Content/Infrastructure/Infrastructure.Observability/</code>; <code>SignalRSpanExporter</code> lives in <code>src/Content/Presentation/Presentation.AgentHub/Telemetry/</code>.</p>
 
                     <h3 id="signalr">SignalR AgentHub (real-time telemetry)</h3>
                     <p>
@@ -1297,9 +1326,11 @@ await _store.SaveAsync(attestation, ct);</code></pre>
 
                     <h3 id="mcp">MCP server</h3>
                     <p>
-                        ASP.NET Core endpoints under <code>/mcp/...</code> expose the harness's tools, prompts, and
-                        resources to other agents over the Model Context Protocol. JWT-authenticated; tools surface
-                        through the same keyed-DI registrations the harness uses internally.
+                        An ASP.NET Core host (<code>Infrastructure.AI.MCPServer</code>) exposes the harness's tools, prompts, and
+                        resources to other agents over the Model Context Protocol, at the root path <code>/</code> (stateless HTTP
+                        transport). Authentication fails closed: <code>ApiKey</code>, <code>Bearer</code> (a shared token) or
+                        <code>Entra</code>, rate-limited by the <code>mcp</code> policy. Tools, prompts and resources are loaded
+                        from assemblies (<code>WithToolsFromAssembly</code> and the <code>Load*FromAssemblies</code> helpers).
                     </p>
 
                     <h3 id="budget-tracking">Budget tracking</h3>
@@ -1378,34 +1409,33 @@ await _store.SaveAsync(attestation, ct);</code></pre>
 
                     <p><strong>RAG &amp; knowledge</strong></p>
                     <ul>
-                        <li><code>ManagedCode.GraphRag</code> — GraphRAG building blocks</li>
                         <li><code>Azure.Search.Documents</code> — Azure AI Search (dense + BM25 + semantic ranker)</li>
                         <li>FAISS bindings — local vector store</li>
                         <li><code>Neo4j.Driver</code> — Neo4j graph database</li>
-                        <li>Kuzu — embedded analytical graph DB</li>
-                        <li><code>Npgsql</code> — PostgreSQL (with optional graph extensions)</li>
+                        <li><code>Microsoft.Data.Sqlite</code> — the GraphRAG graph file behind <code>KuzuGraphBackend</code> (no Kuzu package ships)</li>
+                        <li><code>Npgsql</code> — PostgreSQL (plain tables; no graph extension)</li>
                         <li>SQLite FTS5 — local BM25 index</li>
                     </ul>
 
                     <p><strong>Resilience</strong></p>
                     <ul>
-                        <li><code>Polly</code> + <code>Polly.Extensions.Http</code> — circuit breakers, retry, fallback, timeout</li>
+                        <li><code>Polly.Core</code> + <code>Microsoft.Extensions.Http.Resilience</code> — circuit breakers, retry, fallback, timeout</li>
                     </ul>
 
                     <p><strong>Observability</strong></p>
                     <ul>
-                        <li><code>OpenTelemetry.Api</code>, <code>OpenTelemetry.Extensions.Hosting</code></li>
+                        <li><code>OpenTelemetry</code>, <code>OpenTelemetry.Extensions.Hosting</code></li>
                         <li><code>OpenTelemetry.Exporter.Prometheus.AspNetCore</code></li>
                         <li><code>OpenTelemetry.Exporter.OpenTelemetryProtocol</code> (OTLP — Tempo, Azure Monitor)</li>
-                        <li><code>Azure.Monitor.OpenTelemetry.AspNetCore</code></li>
-                        <li><code>OpenTelemetry.Instrumentation.AspNetCore</code> + <code>.Http</code> + <code>.EntityFrameworkCore</code></li>
+                        <li><code>Azure.Monitor.OpenTelemetry.Exporter</code></li>
+                        <li><code>OpenTelemetry.Instrumentation.AspNetCore</code> + <code>.Http</code> + <code>.Runtime</code>, and <code>Npgsql.OpenTelemetry</code></li>
                         <li><code>Microsoft.OpenTelemetry</code> — opt-in Microsoft Agent 365 agent-activity export; sets the OpenTelemetry 1.18.0 floor for the solution</li>
                     </ul>
 
                     <p><strong>Persistence</strong></p>
                     <ul>
-                        <li><code>Microsoft.EntityFrameworkCore</code> + <code>.Sqlite</code> + <code>.InMemory</code></li>
-                        <li><code>Microsoft.EntityFrameworkCore.Tools</code> + <code>.Design</code> (migrations)</li>
+                        <li><code>Microsoft.EntityFrameworkCore.Sqlite</code> + <code>.InMemory</code></li>
+                        <li><code>Microsoft.EntityFrameworkCore.Design</code> (migrations)</li>
                     </ul>
 
                     <p><strong>Sandboxing &amp; tooling</strong></p>
@@ -1417,8 +1447,7 @@ await _store.SaveAsync(attestation, ct);</code></pre>
                     <p><strong>API &amp; messaging</strong></p>
                     <ul>
                         <li><code>MediatR</code> — CQRS bus + pipeline behaviours</li>
-                        <li><code>FluentValidation</code> + <code>FluentValidation.AspNetCore</code></li>
-                        <li><code>AutoMapper</code> + <code>AutoMapper.Extensions.Microsoft.DependencyInjection</code></li>
+                        <li><code>FluentValidation</code> + <code>FluentValidation.DependencyInjectionExtensions</code></li>
                         <li><code>Microsoft.AspNetCore.SignalR</code></li>
                         <li><code>Microsoft.AspNetCore.Authentication.JwtBearer</code> + Microsoft Identity Web for Entra ID</li>
                     </ul>
@@ -1447,14 +1476,14 @@ await _store.SaveAsync(attestation, ct);</code></pre>
                         <li><strong>Compute</strong> — Azure Container Apps (validated deployment topology), with Neo4j-on-AKS</li>
                         <li><strong>AI</strong> — Azure OpenAI, Azure AI Foundry (persistent agents), Azure AI Inference, OpenRouter as alternate provider</li>
                         <li><strong>Retrieval</strong> — Azure AI Search (dense + sparse + semantic reranker), Bing Web Search</li>
-                        <li><strong>Graph</strong> — Neo4j (AKS), PostgreSQL (managed), Kuzu (in-pod)</li>
+                        <li><strong>Graph</strong> — Neo4j (AKS), PostgreSQL (managed), SQLite (GraphRAG, in-pod)</li>
                         <li><strong>State</strong> — SQLite (local), PostgreSQL (managed) for plan state &amp; observability</li>
                         <li><strong>Observability</strong> — Application Insights, Azure Monitor; Grafana + Tempo + Prometheus for local dev</li>
                         <li><strong>Identity</strong> — Microsoft Entra ID (Azure AD)</li>
                         <li><strong>Secrets</strong> — User Secrets (dev), Azure Key Vault (prod)</li>
                         <li><strong>IaC</strong> — Bicep (planned for the validated topology)</li>
-                        <li><strong>Docs deployment</strong> — GitHub Actions (<code>.github/workflows/pages.yml</code> publishes the four docs sites — onboarding, architecture, course, reference — on push to main)</li>
-                        <li><strong>Delivery rails</strong> — agentic CI/CD governance: <code>ci.yml</code> (build/test + the blocking OWASP Agentic Top-10 gate), <code>security-review.yml</code> (path-gated security reviewer, blocks on HIGH), and <code>grader.yml</code> (advisory spec grader). See the Developer Guide's <a href="../15-delivery-governance.html">Delivery &amp; CI Governance</a> chapter.</li>
+                        <li><strong>Docs deployment</strong> — GitHub Actions (<code>.github/workflows/pages.yml</code> publishes the six docs sites — onboarding, architecture, security, course, reference, showcase — on push to main)</li>
+                        <li><strong>Delivery rails</strong> — agentic CI/CD governance: <code>ci.yml</code> (build/test + the blocking OWASP Agentic Top-10 gate), <code>security-review.yml</code> (path-gated security reviewer, blocks on HIGH), <code>correctness-review.yml</code> (correctness reviewer), and <code>grader.yml</code> (advisory spec grader). Six checks are required to merge: build-and-test, OWASP Agentic Top-10 Gate, security-review, correctness-review, and the two frontend builds (Dashboard and WebUI); the grader is advisory, not required. The agentic rails authenticate with <code>CLAUDE_CODE_OAUTH_TOKEN</code>. See the Developer Guide's <a href="../15-delivery-governance.html">Delivery &amp; CI Governance</a> chapter.</li>
                     </ul>
 
                     <hr />
@@ -1495,7 +1524,7 @@ await _store.SaveAsync(attestation, ct);</code></pre>
                     <h3 id="coverage">Coverage</h3>
                     <p>
                         <code>coverlet.collector</code> generates Cobertura XML during <code>dotnet test --collect:"XPlat Code Coverage"</code>;
-                        target is 80% on new code. CI gates on the threshold.
+                        target is 80% on new code. CI collects and uploads coverage but does not enforce a threshold.
                     </p>
 
                     <h3 id="frontend-tests">Frontend testing</h3>

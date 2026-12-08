@@ -650,14 +650,14 @@ window.SHOWCASE_CATEGORIES = [
                         { title: 'Score Every Registered Agent', tone: 'warn', body: 'The router matches the message against each agent\'s AGENT.md description, tags, category, and domain, and picks the strongest match — or declines if intent confidence or the match itself is too weak.' },
                     ],
                     narrative: [
-                        'What was already real: the model router is the harness\'s general-purpose model-tier router, on by default for every conversation turn, with per-conversation escalation for a thread that keeps producing bad outcomes.',
+                        'What was already real: the model router is the harness\'s general-purpose model-tier router, with per-conversation escalation for a thread that keeps producing bad outcomes. Per-turn routing is off by default (AppConfig:AI:ModelRouting:Enabled is false), and no shipped host configures tiers, so out of the box every call runs on the default deployment.',
                         'What closes the gap this box used to name: a genuinely separate <mark class="hl">agent router</mark> now exists — not a rename of the model router, a new component answering a different question (which agent, not which model). It sits in front of conversation creation, reuses the harness\'s existing agent-scoring contract with a new implementation suited to a cold request, and is opt-in rather than silently changing default behavior on the one production chat surface that exists today.',
                         'The design choice worth naming: an agent is still <mark class="hl">pinned for a conversation\'s whole life</mark> once chosen, exactly like today — the router only ever makes that one decision, at the start. What\'s new on top is an explicit way to ask for a fresh decision later, rather than being stuck with turn one\'s pick forever.',
                     ],
                     techTable: {
                         columns: ['Router', 'Decides', 'Trigger'],
                         rows: [
-                            ['ModelRouter', 'Which model tier answers this call', 'Every conversation turn, on by default'],
+                            ['ModelRouter', 'Which model tier answers this call', 'Every conversation turn, once routing is enabled and tiers are configured (off by default)'],
                             ['AgentRouter', 'Which agent owns this conversation', 'Opt-in, at conversation creation, or explicit re-route on an existing thread'],
                         ],
                     },
@@ -770,7 +770,7 @@ window.SHOWCASE_CATEGORIES = [
                     scenario: [
                         {
                             time: 'A message arrives',
-                            text: 'Before any actual business logic runs, it passes through twenty-two separate, ordered checks — validation, authorization, exception handling, identity resolution, prompt-injection screening, content safety, budget tracking, and more — each one wrapping the next.',
+                            text: 'Before any actual business logic runs, it passes through twenty-three separate, ordered checks — validation, authorization, exception handling, identity resolution, prompt-injection screening, content safety, budget tracking, and more — each one wrapping the next.',
                         },
                         {
                             time: 'Only then',
@@ -809,7 +809,7 @@ window.SHOWCASE_CATEGORIES = [
                     },
                     engineeringFacts: [
                         {
-                            title: '22 separate pipeline behaviors, not one big handler',
+                            title: '23 separate pipeline behaviors, not one big handler',
                             body: 'Each one independently authored, doing one job, wrapped around the next in a specific, deliberate order.',
                         },
                         {
@@ -1203,8 +1203,8 @@ window.SHOWCASE_CATEGORIES = [
                 id: 'multi-model-routing',
                 name: 'Multi-Model Routing',
                 status: 'built',
-                exec: 'Genuinely dynamic, cross-provider, per-request routing — on by default, not a thin wrapper around a single fixed provider.',
-                eng: 'ModelRouter picks a cost-ordered ModelTier per request (each tier can point to a completely different provider), with per-conversation escalation on repeated bad outcomes; tiers separately reference a named fallback chain for provider outages.',
+                exec: 'Genuinely dynamic, cross-provider, per-request routing once you turn it on and configure tiers — out of the box it is off and every call goes to the one default deployment.',
+                eng: 'ModelRouter picks a cost-ordered ModelTier per request (each tier can point to a completely different provider), with per-conversation escalation on repeated bad outcomes; tiers separately reference a named fallback chain for provider outages. Off by default: ModelRouting.Enabled is false and no shipped host includes ModelRouting.Tiers, so every routed call runs on AgentFramework.DefaultDeployment (a warning is logged).',
                 deepDive: {
                     scenario: [
                         {
@@ -1220,8 +1220,8 @@ window.SHOWCASE_CATEGORIES = [
                             text: 'Separately, each tier can point to its own named fallback chain — so if the specific provider a tier uses has an outage, that\'s handled by an entirely separate, already-solved mechanism, not something tier selection needs to know about.',
                         },
                         {
-                            time: 'If it\'s all turned off',
-                            text: 'The whole system falls back to one fixed default tier. Nothing breaks — it just stops being adaptive.',
+                            time: 'Out of the box, or turned off',
+                            text: 'The whole system uses one fixed default tier — the default deployment — which is also how it ships. Nothing breaks — it just is not adaptive.',
                         },
                     ],
                     flow: [
@@ -1232,7 +1232,7 @@ window.SHOWCASE_CATEGORIES = [
                     ],
                     narrative: [
                         'For "multi-model routing" to be real, it needs to mean more than "we can talk to more than one provider" — it needs a genuine, per-request decision about which provider handles a given job, made dynamically rather than fixed at deployment time.',
-                        'Correcting an earlier, too-modest description of this box: tier selection is <mark class="hl">on by default, genuinely cross-provider</mark> — each tier can be an entirely different AI provider, not just a cheaper deployment of the same one — and <mark class="hl">adapts per conversation</mark> when things aren\'t going well, not a static, one-size-fits-all mapping.',
+                        'What is real once you configure it: tier selection is <mark class="hl">genuinely cross-provider</mark> — each tier can be an entirely different AI provider, not just a cheaper deployment of the same one — and <mark class="hl">adapts per conversation</mark> when things aren\'t going well, not a static, one-size-fits-all mapping. It is opt-in: per-turn routing is off by default (ModelRouting.Enabled is false), and no shipped host includes ModelRouting.Tiers, so until you add them every call runs on the default deployment and a warning is logged.',
                         'How it stays clean: tier selection (which model handles a normal request) and fallback chains (what happens when a chosen provider is actually failing) are deliberately kept as <mark class="hl">two separate, cooperating mechanisms</mark> rather than one tangled system — a tier just names a fallback chain, and each side solves its own problem.',
                     ],
                     techTable: {
@@ -1249,8 +1249,8 @@ window.SHOWCASE_CATEGORIES = [
                             body: 'A tier\'s client type can point to a completely different AI provider than another tier — not just a cheaper deployment of the same one.',
                         },
                         {
-                            title: 'Dynamic routing is on by default',
-                            body: 'A single config flag disables it, falling back to one static tier — this isn\'t an opt-in extra.',
+                            title: 'Dynamic routing is opt-in',
+                            body: 'Per-turn routing stays off until AppConfig:AI:ModelRouting:Enabled is set to true, and tiers do nothing until you add them under ModelRouting:Tiers. Out of the box every call runs on AgentFramework.DefaultDeployment, and a warning is logged.',
                         },
                         {
                             title: 'Escalation is scoped to the one struggling conversation',
@@ -1656,8 +1656,8 @@ window.SHOWCASE_CATEGORIES = [
                 id: 'code-sandbox',
                 name: 'Code Sandbox',
                 status: 'built',
-                exec: 'When an agent needs to actually run code, it happens in an isolated box that can’t touch anything it wasn’t explicitly allowed to.',
-                eng: 'ProcessSandboxExecutor (Windows Job Objects) and DockerSandboxExecutor, both with HMAC attestation and a closed-by-default capability model.',
+                exec: 'When an agent needs to actually run code, it happens in an isolated box that only gets the capabilities it’s granted — by default, everything except reading environment variables.',
+                eng: 'ProcessSandboxExecutor (Windows Job Objects) and DockerSandboxExecutor, with a capability model whose default grant is every capability except EnvRead; HMAC attestation applies only once a host binds AttestationKeyOptions, which no shipped host does.',
                 deepDive: {
                     scenario: [
                         {
@@ -1685,7 +1685,7 @@ window.SHOWCASE_CATEGORIES = [
                     ],
                     narrative: [
                         'An "isolated sandbox" needs to mean a separate process with real OS-level limits around it, not just a promise that the code will behave.',
-                        'What\'s real: the sandbox <mark class="hl">actively rejects an attempt to smuggle in an elevated capability</mark> through the environment variables handed to it, and every execution\'s outcome gets a cryptographically signed attestation — proof of what actually happened, not just a log line someone could edit later. The signing key itself lives in a <mark class="hl">real secret store, never in a plain settings file</mark>.',
+                        'What\'s real: the sandbox <mark class="hl">actively rejects an attempt to smuggle in an elevated capability</mark> through the environment variables handed to it, and, once a host supplies the signing key (no shipped host does yet), every execution\'s outcome gets a cryptographically signed attestation — proof of what actually happened, not just a log line someone could edit later. The signing key itself lives in a <mark class="hl">real secret store, never in a plain settings file</mark>.',
                         'The genuinely thorough detail: verifying an attestation\'s signature alone only proves the <mark class="hl">record</mark> hasn\'t been tampered with — it says nothing about whether the actual output stored elsewhere still matches what was signed. A separate, stronger check recomputes the real output\'s hash and compares it to what was attested, so a <mark class="hl">result quietly swapped out after the fact fails this check</mark> even though its signature alone would still look perfectly valid.',
                     ],
                     techTable: {
@@ -2035,9 +2035,9 @@ window.SHOWCASE_CATEGORIES = [
                 name: 'Knowledge Graph',
                 status: 'built',
                 exec: 'Beyond documents, the harness can build and remember a map of entities and how they relate — who worked on what, what depends on what — so understanding compounds across sessions.',
-                eng: 'Neo4j or PostgreSQL in production (in-memory for dev/test) behind one interface, Leiden community detection for graph-RAG, feedback-weighted retrieval, TenantIsolatedGraphStore for multi-tenant isolation.',
+                eng: 'Neo4j or PostgreSQL in production (in-memory for dev/test) behind one interface, Leiden community detection for graph-RAG, feedback-weighted retrieval, and opt-in cross-tenant isolation via TenantIsolatedGraphStore (AppConfig:AI:Rag:GraphRag:MultiTenantIsolation defaults to false; a startup warning says when it is off).',
                 docLink: '../07-rag.html',
-                techs: ['Neo4j', 'Kuzu', 'PostgreSQL', 'In-memory (dev/test)'],
+                techs: ['Neo4j', 'SQLite (GraphRAG)', 'PostgreSQL', 'In-memory (dev/test)'],
                 deepDive: {
                     scenario: [
                         {
@@ -2054,7 +2054,7 @@ window.SHOWCASE_CATEGORIES = [
                         },
                         {
                             time: 'Meanwhile',
-                            text: 'A second company using the same deployment has its own "Meridian" — a completely different project. Its data never mixes with the first company\'s, even though both are running through the identical graph.',
+                            text: 'A second company using the same deployment has its own "Meridian" — a completely different project. With multi-tenant isolation switched on (it is off by default), its data never mixes with the first company\'s, even though both are running through the identical graph.',
                         },
                     ],
                     flow: [
@@ -2065,14 +2065,14 @@ window.SHOWCASE_CATEGORIES = [
                     ],
                     narrative: [
                         'A knowledge graph is <mark class="hl">a map of things and how they relate</mark>, not just a pile of documents — so an answer can follow a connection ("who owns this, what does it depend on") instead of stopping at whichever single paragraph happened to mention the right word.',
-                        'What\'s real: entities and relationships are genuinely extracted and linked as content comes in, then <mark class="hl">clustered into higher-level groups</mark> so the system can summarize a whole topic instead of reasoning fact-by-fact. Isolation between tenants is enforced <mark class="hl">record by record, not all-or-nothing</mark> — two customers can run on the same deployment and never see each other\'s private data, while still sharing a common pool of general knowledge. And the feedback loop is genuinely quiet: it <mark class="hl">reads the user\'s next message for signs of satisfaction or frustration</mark> rather than requiring an explicit rating, and nudges the graph\'s confidence accordingly.',
+                        'What\'s real: entities and relationships are genuinely extracted and linked as content comes in, then <mark class="hl">clustered into higher-level groups</mark> so the system can summarize a whole topic instead of reasoning fact-by-fact. Isolation between tenants is opt-in (the multi-tenant isolation setting is off by default, and a startup warning says so), but once switched on it is enforced <mark class="hl">record by record, not all-or-nothing</mark> — two customers can run on the same deployment and never see each other\'s private data, while still sharing a common pool of general knowledge. Each user\'s own memories stay scoped either way. And the feedback loop is genuinely quiet: it <mark class="hl">reads the user\'s next message for signs of satisfaction or frustration</mark> rather than requiring an explicit rating, and nudges the graph\'s confidence accordingly.',
                         'One honest caveat: that feedback signal, by default, lives in <mark class="hl">fast in-memory storage, not the same durable database as the graph itself</mark> — restart the process and the graph survives, but everything it had learned from user reactions resets to neutral. The code says as much in its own comments; swapping in durable storage for it is a deliberate, documented next step, not a hidden gap.',
                     ],
                     techTable: {
                         columns: ['Backend', 'Best For', 'Notes'],
                         rows: [
                             ['Neo4j', 'Production, dedicated graph workloads', 'Purpose-built graph database with native relationship traversal.'],
-                            ['Kuzu', 'Production without running a separate server', 'Embedded graph database — ships inside the process.'],
+                            ['SQLite (GraphRAG)', 'The GraphRAG graph, with no separate server', 'An embedded SQLite file (graph.db) kept by KuzuGraphBackend, named for a planned Kuzu integration. Separate from the knowledge-graph store.'],
                             ['PostgreSQL', 'Reusing infrastructure you already run', 'One less system to operate if Postgres is already in your stack.'],
                             ['In-memory', 'Local development and tests only', 'Nothing persists across a restart.'],
                         ],
@@ -2080,7 +2080,7 @@ window.SHOWCASE_CATEGORIES = [
                     engineeringFacts: [
                         {
                             title: 'Isolation is checked per record',
-                            body: 'Every read checks both tenant AND owner on that specific node — a user sees their tenant\'s shared knowledge plus their own private facts, never anyone else\'s.',
+                            body: 'With multi-tenant isolation switched on (it is off by default), every read checks both tenant AND owner on that specific node — a user sees their tenant\'s shared knowledge plus their own private facts, never anyone else\'s.',
                         },
                         {
                             title: 'Feedback comes from conversation, not a rating widget',
@@ -2753,7 +2753,7 @@ window.SHOWCASE_CATEGORIES = [
                         },
                         {
                             title: 'Sanitization happens before wrapping, not instead of it',
-                            body: 'This mechanism only handles attribution and delimiting — the actual PII/injection scrubbing of the reviewer\'s text is a separate, required step that has to run first.',
+                            body: 'This mechanism only handles attribution and delimiting — the actual credential/injection scrubbing of the reviewer\'s text is a separate, required step that has to run first.',
                         },
                         {
                             title: 'Three real approval strategies, not one implied by a checkbox',
@@ -2921,17 +2921,17 @@ window.SHOWCASE_CATEGORIES = [
                 id: 'runtime-guardrails',
                 name: 'Runtime Guardrails',
                 status: 'built',
-                exec: 'Every tool call, no matter where the tool came from, passes through the same three safety checks before anything actually happens.',
-                eng: 'GovernedAIFunction.InvokeCoreAsync runs IToolInvocationGovernor → IToolClassificationGate → IProgressEvaluator, in order.',
+                exec: 'Every tool call, no matter where the tool came from, passes through the same six ordered checks before anything actually happens.',
+                eng: 'GovernedAIFunction.InvokeCoreAsync runs the six-stage admission chain in order: IAgentToolAuthorizationGate → IToolInvocationGovernor → IToolClassificationGate → IToolCallObserverChain → IProgressEvaluator → ICallOnceGate. The governor enforces on Execution API bundle runs, and on ordinary turns only when Governance.EnforceToolInvocation is true (default false).',
                 deepDive: {
                     scenario: [
                         {
                             time: 'An agent calls a tool',
-                            text: 'Before that call actually runs, three separate, independent checks all have to agree — regardless of whether the tool came from this harness\'s own built-in set, an external MCP server, or a skill\'s own declaration. Every source goes through the exact same gate.',
+                            text: 'Before that call actually runs, six ordered checks all have to agree — regardless of whether the tool came from this harness\'s own built-in set, an external MCP server, or a skill\'s own declaration. Every source goes through the exact same gate.',
                         },
                         {
                             time: 'A different kind of question',
-                            text: 'One of the three checks isn\'t asking "is this allowed" at all — it\'s asking "is the agent actually making progress, or just calling the same thing over and over?" That detection needs no model call at all — it\'s a fast, deterministic count of what\'s already happened.',
+                            text: 'One of the six checks isn\'t asking "is this allowed" at all — it\'s asking "is the agent actually making progress, or just calling the same thing over and over?" That detection needs no model call at all — it\'s a fast, deterministic count of what\'s already happened.',
                         },
                         {
                             time: 'A burst of parallel calls',
@@ -2956,9 +2956,12 @@ window.SHOWCASE_CATEGORIES = [
                     techTable: {
                         columns: ['Gate', 'Question It Answers'],
                         rows: [
-                            ['Invocation governor', 'Is this specific call permitted right now, given identity, risk, and policy?'],
+                            ['Agent authorization gate', 'Is this agent allowed to use this tool at all?'],
+                            ['Invocation governor', 'Is this specific call permitted right now, given permission rules, risk, and policy? (Enforced on Execution API bundle runs; on ordinary turns only when enforcement is switched on.)'],
                             ['Classification gate', 'What kind of action is this, and does that classification change anything?'],
+                            ['Observer chain', 'Do the host\'s own rules object? (They can only make the answer stricter.)'],
                             ['Progress evaluator', 'Is the agent still making progress, or just repeating itself?'],
+                            ['Call-once gate', 'Has this one-time call already been made?'],
                         ],
                     },
                     engineeringFacts: [
@@ -3334,20 +3337,20 @@ window.SHOWCASE_TECH_CATALOG = {
         best: 'Teams that expect the knowledge graph to grow large and want a dedicated, well-supported graph engine.',
         maturity: 'Production',
     },
-    Kuzu: {
-        blurb: 'An embedded, open-source graph database — runs in-process like SQLite, but for graphs.',
+    'SQLite (GraphRAG)': {
+        blurb: 'The GraphRAG graph, kept in an embedded SQLite file (graph.db) by KuzuGraphBackend, which is named for a planned Kuzu integration; no Kuzu package ships.',
         pros: [
             'No separate service to deploy or operate',
-            'Free and fully open-source',
-            'Fast for single-node workloads',
+            'One file on disk (WAL mode), so the graph survives a restart',
+            'Uses the same SQLite library the harness already depends on',
         ],
         cons: [
-            'Younger project — smaller ecosystem and community than Neo4j',
-            'Not designed for multi-node horizontal scale',
-            'Fewer built-in graph algorithms out of the box',
+            'Single node only: the file lives on one machine',
+            'Graph queries are plain SQL tables, not a native graph engine',
+            'Serves GraphRAG only; the knowledge-graph store is chosen separately',
         ],
-        best: 'Teams that want real graph-query capability without taking on a new operated service.',
-        maturity: 'Active / early production',
+        best: 'Running GraphRAG on one node without taking on a new operated service.',
+        maturity: 'Shipped (the only GraphRAG backend)',
     },
     PostgreSQL: {
         blurb: 'Using Postgres itself as the graph store, reusing infrastructure the team already runs.',
