@@ -64,11 +64,12 @@
                         </div>
                     </div>
 
-                    <h2>The six gates</h2>
+                    <h2>The gates</h2>
                     <p>
-                        Six gates stand between a change and <code>main</code>. Five of them run in GitHub Actions when
-                        you open a pull request. The sixth runs on your own machine, and stops an agent from even
-                        finishing its turn on a broken build.
+                        Several gates stand between a change and <code>main</code>. Most run in GitHub Actions when you
+                        open a pull request; a few run on your own machine, through Claude Code hooks, and stop an agent
+                        before a broken build or an unreviewed push leaves it. The table below covers the main ones; the
+                        full list is in <code>.github/RAILS.md</code>.
                     </p>
                     <p>
                         There are three distinct levels of "seriousness" here, and it is worth separating them before
@@ -77,18 +78,19 @@
                     <ul>
                         <li>
                             <strong>Required</strong> — GitHub itself refuses the merge button.
-                            <code>build-and-test</code>, the OWASP gate, and <code>security-review</code> are in this
-                            set today.
+                            <code>build-and-test</code>, the OWASP gate, <code>security-review</code>,
+                            <code>correctness-review</code> (required since 2026-07-30) and the two
+                            <code>frontend</code> jobs are in this set today.
                         </li>
                         <li>
-                            <strong>Blocking, but not yet required</strong> — the check genuinely fails, and it fails
-                            closed if it cannot finish, but branch protection is not yet configured to insist on it. So
-                            in practice it can be merged past. <code>correctness-review</code> sits here deliberately,
-                            until the agentic gates are taken live (see below).
+                            <strong>Fails the run, but not required</strong> — the check genuinely goes red, but branch
+                            protection does not insist on it, so in practice it can be merged past. The documentation
+                            structure check (<code>docs-links.yml</code>), the dependency audit and the hook tests sit
+                            here.
                         </li>
                         <li>
                             <strong>Advisory</strong> — it leaves a comment and never fails. The
-                            <code>grader</code> is the only one of these.
+                            <code>grader</code>, the docs-drift rail and the AgentHub container build are in this set.
                         </li>
                     </ul>
                     <table>
@@ -96,10 +98,16 @@
                         <tbody>
                             <tr><td><code>build-and-test</code></td><td><code>.github/workflows/ci.yml</code></td><td>Every PR + push to main</td><td><strong>Blocks</strong> — build must compile, full xUnit suite must pass.</td></tr>
                             <tr><td><code>OWASP Agentic Top-10 Gate</code></td><td><code>.github/workflows/ci.yml</code></td><td>Every PR (after build)</td><td><strong>Blocks</strong> — any <code>Verdict.Fail</code> in the 10-row eval pack fails the merge.</td></tr>
-                            <tr><td><code>security-review</code></td><td><code>.github/workflows/security-review.yml</code></td><td>Every PR; <em>reviews</em> only when a gated path or <code>risk:high</code> label is present</td><td><strong>Blocks on HIGH</strong> — the security-reviewer agent writes a <code>PASS</code>/<code>BLOCK</code> verdict; HIGH fails closed.</td></tr>
-                            <tr><td><code>correctness-review</code></td><td><code>.github/workflows/correctness-review.yml</code></td><td>Every non-draft PR; <em>reviews</em> only when compilable source under <code>src/</code> changed</td><td><strong>Blocks (capable), not yet required</strong> — a fresh agent hunts the diff for logic defects and writes a <code>CORRECTNESS_VERDICT: PASS</code>/<code>BLOCK</code>; a <code>BLOCK</code> fails the check (overridable by the audited <code>accepted-risk:correctness</code> label — but <em>only</em> for a real finding; the label deliberately cannot override a review that never finished). Fails closed if it can't complete. Held out of the required-check set until go-live.</td></tr>
+                            <tr><td><code>security-review</code></td><td><code>.github/workflows/security-review.yml</code></td><td>Every PR; <em>reviews</em> only when the diff contains security-relevant code (decided by <code>.github/scripts/security-gate-scope.sh</code>), touches a gated path, or carries the <code>risk:high</code> label. Drafts pass trivially until marked ready.</td><td><strong>Blocks on HIGH</strong> — the security-reviewer agent writes a <code>PASS</code>/<code>BLOCK</code> verdict; HIGH fails closed.</td></tr>
+                            <tr><td><code>correctness-review</code></td><td><code>.github/workflows/correctness-review.yml</code></td><td>Every non-draft PR; <em>reviews</em> only when compilable source under <code>src/</code> changed</td><td><strong>Blocks on a high-confidence defect</strong> (required since 2026-07-30) — a fresh agent hunts the diff for logic defects and writes a <code>CORRECTNESS_VERDICT: PASS</code>/<code>BLOCK</code>; a <code>BLOCK</code> fails the check (overridable by the audited <code>accepted-risk:correctness</code> label — but <em>only</em> for a real finding; the label deliberately cannot override a review that never finished). Fails closed if it can't complete.</td></tr>
                             <tr><td><code>grader</code></td><td><code>.github/workflows/grader.yml</code></td><td>Every non-draft PR</td><td><strong>Advises</strong> — a fresh agent grades the diff against the PR's stated intent and comments. Never blocks.</td></tr>
+                            <tr><td><code>frontend (Presentation.Dashboard)</code>, <code>frontend (Presentation.WebUI)</code></td><td><code>.github/workflows/ci.yml</code></td><td>Every PR</td><td><strong>Blocks</strong> — both React front ends must build; both are required checks.</td></tr>
+                            <tr><td>Documentation Structure Check</td><td><code>.github/workflows/docs-links.yml</code></td><td>PRs and pushes to main touching <code>documentation/**</code></td><td><strong>Fails the run</strong> on a dead link, stale anchor or sidebar drift; not required.</td></tr>
+                            <tr><td>Dependency Audit</td><td><code>.github/workflows/dependency-audit.yml</code></td><td>PRs and pushes to main touching package manifests, plus a schedule</td><td><strong>Fails the run</strong> on a vulnerable dependency outside the allowlist; not required.</td></tr>
+                            <tr><td>Hook tests</td><td><code>.github/workflows/hook-tests.yml</code></td><td>PRs touching <code>.claude/hooks/**</code> or <code>.claude/settings.json</code></td><td><strong>Fails the run</strong> when a hook test suite fails; not required.</td></tr>
                             <tr><td>Stop gate</td><td><code>.claude/hooks/stop-build-gate.ps1</code></td><td>An agent tries to end a Claude Code turn locally</td><td><strong>Blocks</strong> a red build before it ever becomes a commit.</td></tr>
+                            <tr><td>Push review gate</td><td><code>.claude/hooks/review-gate.ps1</code></td><td>An agent runs <code>git push</code> or <code>gh pr create</code> through Claude Code</td><td><strong>Blocks</strong> until review receipts and a clean <code>scripts/rails/run-gates.sh</code> run are recorded for the exact code being pushed.</td></tr>
+                            <tr><td>Human-only guard</td><td><code>.claude/hooks/human-only-guard.ps1</code></td><td>Every agent <code>gh</code> or GitHub-MCP call</td><td><strong>Denies</strong> the agent applying an <code>accepted-risk:*</code> label or posting a commit status or check run by hand.</td></tr>
                         </tbody>
                     </table>
 
@@ -113,13 +121,16 @@
                         or block-at-random — neither is honest.
                     </p>
                     <p>
-                        Branch protection (<code>.github/rulesets/main-branch-protection.json</code>) makes exactly the
-                        three blocking CI checks mandatory and additionally requires a non-author approval plus a
+                        Branch protection (<code>.github/rulesets/main-branch-protection.json</code>) makes the
+                        six required CI checks below mandatory and additionally requires a non-author approval plus a
                         code-owner review. The required check contexts are:
                     </p>
                     <pre><code>build-and-test
 OWASP Agentic Top-10 Gate
-security-review</code></pre>
+security-review
+correctness-review
+frontend (Presentation.Dashboard)
+frontend (Presentation.WebUI)</code></pre>
                     <p>
                         The grader is intentionally <strong>not</strong> in that list.
                     </p>
@@ -139,7 +150,7 @@ security-review</code></pre>
 │    grader ──────────────────────▶ comments a verdict (advisory)  │
 ├─────────────────────────────────────────────────────────────────┤
 │  MERGE                                                           │
-│    branch protection: 3 required checks green                   │
+│    branch protection: 6 required checks green                   │
 │                     + non-author approval + code-owner review   │
 └─────────────────────────────────────────────────────────────────┘</code></pre>
 
@@ -153,15 +164,15 @@ security-review</code></pre>
                         <thead><tr><th>Gate</th><th>Rubric</th><th>What it checks</th></tr></thead>
                         <tbody>
                             <tr><td>grader</td><td><code>.github/grader-rubric.md</code></td><td>Does the diff do what the PR description claims? Scope creep, standards (file length, XML docs, <code>Result&lt;T&gt;</code>, keyed-DI tools, exception handling).</td></tr>
-                            <tr><td>security-review</td><td><code>.github/security-review-rubric.md</code></td><td>Injection, broken access control, secret leakage, unsafe crypto on the gated files (Auth / Identity / Security / Migrations / <code>infra/</code> / <code>.github/</code>).</td></tr>
+                            <tr><td>security-review</td><td><code>.github/security-review-rubric.md</code></td><td>Injection, broken access control, secret leakage, unsafe crypto in security-relevant changes and on the gated files (Auth / Identity / Security / Migrations / <code>infra/</code> / <code>.github/</code>).</td></tr>
                             <tr><td>correctness-review</td><td><code>.github/correctness-review-rubric.md</code></td><td>Plain logic and correctness defects the other rails miss — scoped to the changed-line anchor set under <code>src/</code>. Blocks only on a high-confidence defect.</td></tr>
                         </tbody>
                     </table>
                     <p>
                         The <code>security-review</code> gate deserves a closer look, because it behaves in a way that
                         looks contradictory until you see the reasoning. It is a <em>required</em> check, so it runs on
-                        every single PR — but it only actually <em>reviews</em> anything when a security-sensitive path
-                        changed, or when someone applied the <code>risk:high</code> label.
+                        every single PR — but it only actually <em>reviews</em> anything when the diff contains security-relevant code or touches a gated path,
+                        or when someone applied the <code>risk:high</code> label (drafts pass trivially until marked ready).
                     </p>
                     <p>That gives it three possible outcomes:</p>
                     <ul>
@@ -172,7 +183,7 @@ security-review</code></pre>
                         </li>
                         <li><strong>Something sensitive changed, review runs</strong> → you get a real verdict.</li>
                         <li>
-                            <strong>Something sensitive changed, but the review can't run</strong> — say the API key
+                            <strong>Something sensitive changed, but the review can't run</strong> — say the <code>CLAUDE_CODE_OAUTH_TOKEN</code> secret
                             isn't configured yet → it <strong>fails closed</strong>. It blocks. An unreviewable
                             security change is never waved through on the grounds that the reviewer was unavailable.
                         </li>
@@ -189,10 +200,10 @@ security-review</code></pre>
 
                     <h2>Taking the rails live</h2>
                     <p>
-                        The rails are wired but <strong>dormant by default</strong> — the two agentic gates need
+                        The rails are wired but <strong>dormant by default</strong> — the agentic gates need
                         credentials a human must provision. These are deliberate, outward-facing actions; nothing in
-                        the repo performs them for you. (Until they're done, the security-review gate fails closed on
-                        gated PRs by design, and the grader stays green as a no-op.)
+                        the repo performs them for you. (Until they're done, the security-review and correctness-review gates fail closed on the
+                        PRs they review by design, and the grader stays green as a no-op.)
                     </p>
                     <ol>
                         <li>
@@ -201,9 +212,9 @@ security-review</code></pre>
                             <a href="https://github.com/apps/claude">github.com/apps/claude</a>. Repo admin required.
                         </li>
                         <li>
-                            <strong>Add the <code>ANTHROPIC_API_KEY</code> repository secret</strong> (Settings →
-                            Secrets and variables → Actions). The grader and security-review steps call the Claude API;
-                            there is a real per-PR token cost.
+                            <strong>Add the <code>CLAUDE_CODE_OAUTH_TOKEN</code> repository secret</strong>: mint it in a real terminal with <code>claude setup-token</code>, then store it with <code>gh secret set CLAUDE_CODE_OAUTH_TOKEN</code> (Settings →
+                            Secrets and variables → Actions). All four AI rails authenticate with this token and nothing else;
+                            usage is billed to the Claude subscription, not metered API credits.
                         </li>
                         <li>
                             <strong>Apply branch protection</strong> from the version-controlled ruleset — never by
@@ -293,7 +304,7 @@ scripts/rails/apply-branch-protection.sh             # apply (prompts to confirm
                     <p>
                         This is an <strong>advising</strong> rail. It proposes a doc PR; a human still disposes. And
                         like the other agentic gates, it stays dormant until the Claude GitHub App and
-                        <code>ANTHROPIC_API_KEY</code> are configured.
+                        <code>CLAUDE_CODE_OAUTH_TOKEN</code> secret are configured.
                     </p>
 
                     <h2>What's deferred (and where to read about it)</h2>

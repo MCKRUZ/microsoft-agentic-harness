@@ -82,21 +82,21 @@
                         <tbody>
                             <tr>
                                 <td><strong>Tier 1 — Index Card</strong></td>
-                                <td>ID, name, description, category, tags</td>
+                                <td>Name (which is also the skill's id) and description</td>
                                 <td>~100</td>
-                                <td>At agent startup. The agent always sees the index for every available skill.</td>
+                                <td>When the agent is built. The framework's skills provider advertises the name and description of every skill it can serve on demand.</td>
                             </tr>
                             <tr>
                                 <td><strong>Tier 2 — Folder</strong></td>
-                                <td>Full instructions, behavioral guidelines, tool declarations</td>
+                                <td>The Markdown body: full instructions and behavioral guidelines</td>
                                 <td>~5,000</td>
-                                <td>When the agent (or the orchestrator) selects this skill for the turn.</td>
+                                <td>When the model calls the framework's <code>load_skill</code> tool for this skill. A skill the framework won't register (a name that isn't kebab-case, or no description) keeps its full body in the static prompt instead.</td>
                             </tr>
                             <tr>
                                 <td><strong>Tier 3 — Filing Cabinet</strong></td>
-                                <td>Scripts, reference docs, templates, examples, schemas</td>
+                                <td>Supporting files: references, templates, assets</td>
                                 <td>Unbounded</td>
-                                <td>Only when the skill <em>actively executes</em> and needs that resource.</td>
+                                <td>When the model calls <code>read_skill_resource</code>. That tool exists, but the loader does not populate a skill's Tier-3 resource lists, so today there is nothing for it to serve.</td>
                             </tr>
                         </tbody>
                     </table>
@@ -108,8 +108,8 @@
                             <p style="margin: 0">
                                 At 100 tokens per skill, even 50 skills add only ~5K tokens to the startup budget —
                                 enough to let the agent <em>know what it has access to</em> without committing
-                                resources. Tier 2 is loaded one-at-a-time per turn. Tier 3 is loaded only when a tool
-                                physically opens that file. The token budget is never spent speculatively.
+                                resources. A Tier-2 body enters the context only when the model asks for it with
+                                <code>load_skill</code>, so the token budget isn't spent on skills the turn never uses.
                             </p>
                         </div>
                     </div>
@@ -131,20 +131,19 @@
                                 <strong>YAML</strong> is a structured text format that looks like indented
                                 <code>key: value</code> pairs — much friendlier for humans than JSON.
                                 <strong>Frontmatter</strong> is a block of YAML at the top of a Markdown file, fenced
-                                between two <code>---</code> lines. It's how a Markdown file carries metadata (id,
+                                between two <code>---</code> lines. It's how a Markdown file carries metadata (name,
                                 tags, dependencies) that tooling can parse without parsing the prose.
                             </p>
                         </div>
                     </div>
 
-                    <p>Here's what a real <code>SKILL.md</code> looks like:</p>
+                    <p>Here's an illustrative <code>SKILL.md</code> (the shipped <code>skills/research-agent/SKILL.md</code> has the same shape):</p>
 
                     <div class="code-block">
-                        <div class="code-block-header"><span class="code-block-lang">markdown · skills/research/SKILL.md</span></div>
+                        <div class="code-block-header"><span class="code-block-lang">markdown · an illustrative SKILL.md</span></div>
                         <pre><code>---
-id: research
-name: Research Agent
-description: Finds and synthesizes information from documents and the web.
+name: research-agent
+description: Finds and synthesizes information from documents and project files.
 category: information-gathering
 tags: [research, search, summarize]
 allowed-tools:
@@ -171,16 +170,20 @@ You are a thorough research assistant. When given a question, you:
                     </div>
 
                     <p>
-                        The frontmatter is the Tier-1 metadata: <code>id</code>, <code>name</code>,
-                        <code>description</code>, <code>category</code>, <code>tags</code> are the index card;
-                        <code>allowed-tools</code> declares the tool surface. The parser
-                        (<code>SkillMetadataParser</code>) reads a fixed set of keys — <code>category</code>,
-                        <code>tags</code>, <code>version</code>, <code>model-override</code>, <code>agent-id</code>,
-                        <code>allowed-tools</code>, <code>prerequisites</code>, <code>completion_tool</code>,
-                        <code>skill_type</code> — anything else lands in a generic <code>Metadata</code> bag. The
-                        Markdown body is the Tier-2 content — the agent's instructions for this role. Tier-3 resources
-                        aren't listed in frontmatter at all: they're discovered from the skill folder's
-                        <code>references/</code>, <code>templates/</code>, and <code>scripts/</code> subdirectories.
+                        There is no <code>id:</code> key: <code>name</code> is also the skill's id, and it must be
+                        kebab-case (lowercase words joined by hyphens) or the skill can't be served on demand.
+                        <code>name</code> and <code>description</code> are the index card; <code>category</code> and
+                        <code>tags</code> are catalogue metadata; <code>allowed-tools</code> declares the tool surface.
+                        The parser (<code>SkillMetadataParser</code>) reads a fixed set of keys — <code>name</code>,
+                        <code>description</code>, <code>category</code>, <code>tags</code>, <code>version</code>,
+                        <code>model-override</code>, <code>agent-id</code>, <code>allowed-tools</code>, <code>tools</code>,
+                        <code>prerequisites</code>, <code>completion_tool</code>, <code>skill_type</code>,
+                        <code>egress</code>, and a nested <code>metadata:</code> block, which is the only source of the
+                        generic <code>Metadata</code> bag. Any other key is ignored. Frontmatter that isn't valid YAML
+                        refuses the whole skill (it is skipped and logged) rather than loading it with fields missing.
+                        The Markdown body is the Tier-2 content — the agent's instructions for this role. Tier-3
+                        resources aren't listed in frontmatter, and the loader doesn't collect them from the skill
+                        folder either: a <code>references/</code> or <code>templates/</code> subfolder has no effect today.
                     </p>
 
                     <h3>The <code>SkillDefinition</code> domain type</h3>
@@ -205,13 +208,13 @@ You are a thorough research assistant. When given a question, you:
     public IList&lt;string&gt;? AllowedTools { get; set; }
     public string? ModelOverride { get; set; }                  // from model-override
     public string? AgentId { get; set; }                        // from agent-id
-    public string? PluginSource { get; set; }                   // plugin ID, if Injected
+    public string? PluginSource { get; set; }                   // owning plugin, for any plugin skill
 
     // Prerequisite ordering
     public IList&lt;string&gt; Prerequisites { get; set; } = new List&lt;string&gt;();
     public string? CompletionTool { get; set; }                 // from completion_tool
 
-    // Level 3 — Filing Cabinet (discovered from subfolders)
+    // Level 3 — Filing Cabinet (served by read_skill_resource; the loader does not fill these)
     public IList&lt;SkillResource&gt; Templates  { get; set; } = new List&lt;SkillResource&gt;();
     public IList&lt;SkillResource&gt; References { get; set; } = new List&lt;SkillResource&gt;();
     public IList&lt;SkillResource&gt; Scripts    { get; set; } = new List&lt;SkillResource&gt;();
@@ -248,8 +251,7 @@ You are a thorough research assistant. When given a question, you:
                     <div class="code-block">
                         <div class="code-block-header"><span class="code-block-lang">markdown · SKILL.md frontmatter</span></div>
                         <pre><code>---
-id: diagnostics
-name: Diagnostic Agent
+name: diagnostics
 tools:
   - name: start_diagnostic_session
     operations: [open, close]
@@ -264,7 +266,7 @@ tools:
                     </div>
                     <ul>
                         <li><strong><code>name</code></strong> — the tool name (keyed-DI key, or an MCP server name in Managed mode). An entry with no name is dropped, not loaded nameless.</li>
-                        <li><strong><code>operations</code></strong> — the specific operations this skill uses; empty means all are allowed.</li>
+                        <li><strong><code>operations</code></strong> — the specific operations this skill uses. Parsed and stored, but nothing in the tool chain reads it: the tool is exposed with all of its operations either way (see <a href="06-tools.html">Tools &amp; Keyed DI</a>).</li>
                         <li><strong><code>optional</code></strong> — whether the skill can function without this tool. Absent means <strong>required</strong>: <code>ToolChainBuilder</code> throws at resolution rather than silently proceeding without a tool the skill depends on.</li>
                         <li><strong><code>fallback</code></strong> — another tool name to substitute, or the literal <code>manual</code> for "a human does it instead."</li>
                         <li><strong><code>call-once-per-conversation</code></strong> — when <code>true</code>, the admission chain's <code>ICallOnceGate</code> refuses a second call to this tool within the same conversation, durably — surviving across turns, across separate runs continuing the same conversation, and across hosts. Sub-plans and delegated sub-agents share their parent&rsquo;s call-once scope, so they cannot repeat a call the parent already made; a direct tool invocation carries no scope and is not subject to it. Absent (or <code>false</code>) is the default: an ordinary, repeatable tool. Enforcement itself is a separate host opt-in — see <a href="security/03-autonomy-and-governance.html#governance-behavior">Autonomy &amp; Governance</a> — so a skill can declare a tool call-once well before a host chooses to enforce it.</li>
@@ -296,23 +298,23 @@ tools:
                     <ol class="steps">
                         <li class="step">
                             <div class="step-title">Discovery at startup</div>
-                            <p><code>SkillMetadataParser</code> parses each <code>SKILL.md</code> frontmatter into a <code>SkillDefinition</code>, and <code>SkillMetadataRegistry</code> (behind <code>ISkillMetadataRegistry</code>) holds them, keyed by id. Only the Tier-1 metadata is eagerly in memory — the Markdown body is held lazily.</p>
+                            <p><code>SkillMetadataParser</code> parses each <code>SKILL.md</code> frontmatter into a <code>SkillDefinition</code>, and <code>SkillMetadataRegistry</code> (behind <code>ISkillMetadataRegistry</code>) holds them, keyed by id. The whole file, body included, is read at this point; progressive disclosure governs what goes into the prompt, not what is read from disk.</p>
                         </li>
                         <li class="step">
                             <div class="step-title">Selection and assembly per turn</div>
-                            <p>When <code>ExecuteAgentTurnCommandHandler</code> runs, it looks up the agent's skill references. For a single-skill agent, one skill is selected. For a <strong>multi-skill agent</strong>, <code>AgentExecutionContextFactory</code> merges instructions and combines tool lists from all referenced skills into one unified <code>AgentExecutionContext</code>. If any skill has <strong>prerequisites</strong>, the factory enforces ordering — prerequisite skills must be marked complete (via their <code>CompletionTool</code>) before dependent skills activate.</p>
+                            <p>When <code>ExecuteAgentTurnCommandHandler</code> runs, it looks up the agent's skill references. For a single-skill agent, one skill is selected. For a <strong>multi-skill agent</strong>, <code>AgentExecutionContextFactory</code> merges instructions and combines tool lists from all referenced skills into one unified <code>AgentExecutionContext</code>. If any skill has <strong>prerequisites</strong>, <code>SkillPrerequisiteMiddleware</code> withholds that skill's tools from each model call until the prerequisite skill's <code>CompletionTool</code> has been called.</p>
                         </li>
                         <li class="step">
                             <div class="step-title">Tier-2 promotion</div>
-                            <p>The selected skill's full instructions (Markdown body) are loaded and stitched into the system prompt. Now the agent knows <em>how</em> to play this role.</p>
+                            <p>Each skill's name and description go to the framework's <code>AgentSkillsProvider</code>, and the model pulls a full Markdown body with the <code>load_skill</code> tool when it needs it. Now the agent knows <em>how</em> to play this role. A skill the framework won't register (a name that isn't kebab-case, or no description) keeps its full body in the static system prompt instead.</p>
                         </li>
                         <li class="step">
                             <div class="step-title">Tool resolution</div>
-                            <p>For each entry in <code>allowed-tools</code>, the harness resolves a keyed singleton from DI — <code>sp.GetRequiredKeyedService&lt;ITool&gt;("file_system")</code> — then converts it to an <code>AITool</code> and attaches it to the agent. See <a href="06-tools.html">Tools &amp; Keyed DI</a>.</p>
+                            <p><code>ToolChainBuilder</code> resolves the union of the skill's <code>tools:</code> declarations and its <code>allowed-tools</code> names — keyed-DI tools through <code>KeyedToolResolution.Resolve</code> (a <code>tools:</code> entry can also name an MCP server) — converts each <code>ITool</code> to an <code>AITool</code>, and attaches it to the agent. An <code>allowed-tools</code> name that isn't registered is logged and skipped; a required <code>tools:</code> entry that can't be resolved fails the build. See <a href="06-tools.html">Tools &amp; Keyed DI</a>.</p>
                         </li>
                         <li class="step">
                             <div class="step-title">Tier-3 access at runtime</div>
-                            <p>A resource under the skill folder's <code>references/</code> subdirectory isn't read until the agent's <code>file_system</code> tool actually opens it. The path is exposed via the tool, not preloaded into the prompt.</p>
+                            <p><code>read_skill_resource</code> serves a skill's registered references, templates and assets on demand (scripts are deliberately not registered). The loader does not populate those lists, so in practice there is nothing for it to serve: files under a skill's <code>references/</code> folder are not reachable this way.</p>
                         </li>
                     </ol>
 
@@ -325,20 +327,21 @@ tools:
                         <tbody>
                             <tr>
                                 <td><strong>Managed</strong> (default)</td>
-                                <td>Only the tools listed in <code>allowed-tools</code> are resolved from keyed DI or MCP. The harness controls exactly what the agent can call.</td>
+                                <td>The skill's <code>tools:</code> declarations and <code>allowed-tools</code> names are resolved from keyed DI or MCP. The harness controls exactly what the agent can call.</td>
                                 <td>Skills you author inside the harness — full control over tool surface.</td>
                             </tr>
                             <tr>
                                 <td><strong>Injected</strong></td>
-                                <td>All MCP tools from the skill's parent plugin are passed through automatically, bypassing <code>allowed-tools</code> declarations.</td>
-                                <td>Skills provided by <a href="06-tools.html">local plugins</a> — the plugin author controls the tool surface.</td>
+                                <td>A plugin skill that declares neither <code>tools:</code> nor <code>allowed-tools</code>. It receives every configured MCP server's tools (on an Execution API bundle run, only the servers the caller's capability envelope grants).</td>
+                                <td>Skills provided by <a href="06-tools.html">local plugins</a> that leave the tool surface to the plugin's boundary.</td>
                             </tr>
                         </tbody>
                     </table>
                     <p>
-                        Injected skills always set <code>PluginSource</code> to the owning plugin's ID. The harness still applies
-                        <strong>plugin-boundary governance</strong> (AllowedTools / DeniedTools) even when tools are passed through —
-                        see <a href="10-observability.html">Observability &amp; Safety</a>.
+                        Every plugin skill, Injected or Managed, has <code>PluginSource</code> set to its owning plugin, and the
+                        harness applies that plugin's <strong>boundary</strong> (AllowedTools / DeniedTools) to its tools in both
+                        modes. If the boundary can't be trusted (a <code>DeniedTools</code> entry matches no real tool, or the check
+                        is still pending), the skill gets no tools at all — see <a href="10-observability.html">Observability &amp; Safety</a>.
                     </p>
 
                     <h2>Prerequisites and completion tracking</h2>
@@ -347,14 +350,13 @@ tools:
                         should finish before an "analysis" skill starts. The harness supports this with two properties:
                     </p>
                     <ul>
-                        <li><strong><code>Prerequisites</code></strong> — a list of skill IDs that must complete before this skill activates.</li>
-                        <li><strong><code>CompletionTool</code></strong> — the tool name whose invocation marks this skill as complete. When the agent calls this tool, the harness records the skill as done, unlocking any dependents.</li>
+                        <li><strong><code>Prerequisites</code></strong> — a list of skill IDs that must complete before this skill's tools are offered to the model.</li>
+                        <li><strong><code>CompletionTool</code></strong> — the tool name whose invocation marks this skill as complete. When the agent calls this tool, the harness records the skill as done, and dependent skills' tools are offered from the next model call. A skill with no <code>completion_tool</code> counts as complete from the start.</li>
                     </ul>
                     <div class="code-block">
                         <div class="code-block-header"><span class="code-block-lang">markdown · SKILL.md frontmatter</span></div>
                         <pre><code>---
-id: analysis
-name: Analysis Agent
+name: analysis
 prerequisites: [data-gathering]    # must complete first
 completion_tool: submit_report     # calling this marks analysis as done
 allowed-tools:
@@ -367,7 +369,8 @@ allowed-tools:
                         <div class="callout-body">
                             <div class="callout-title">Ordering is skill-level, not step-level</div>
                             <p style="margin: 0">
-                                Prerequisites enforce that one skill finishes before another starts — they don't
+                                Prerequisites hold back a dependent skill's <em>tools</em> until the prerequisite's
+                                completion tool has been called — they don't hide its instructions, and they don't
                                 control the order of tool calls within a skill. The agent still decides how to use
                                 its tools on each turn. For fine-grained step control, use the DAG plan executor instead.
                             </p>
@@ -376,30 +379,41 @@ allowed-tools:
 
                     <h2>Multi-skill agents</h2>
                     <p>
-                        An agent's <code>AGENT.md</code> can reference multiple skills in its <code>skills:</code> list.
+                        An agent's <code>AGENT.md</code> can reference multiple skills with an inline list,
+                        <code>skills: [a, b]</code>.
                         At context assembly time, <code>AgentExecutionContextFactory</code> merges instructions from all
                         referenced skills and combines their tool lists into a single <code>AgentExecutionContext</code>.
                     </p>
                     <div class="code-block">
-                        <div class="code-block-header"><span class="code-block-lang">markdown · agents/review-bot/AGENT.md (excerpt)</span></div>
+                        <div class="code-block-header"><span class="code-block-lang">markdown · an illustrative AGENT.md (excerpt)</span></div>
                         <pre><code>---
-skills:
-  - data-gathering      # prerequisite — runs first
-  - analysis            # depends on data-gathering
-  - code-reviewer       # independent — can run anytime
+skills: [data-gathering, analysis, code-reviewer]
 ---</code></pre>
+                    </div>
+                    <div class="callout callout-warn">
+                        <span class="callout-icon">!</span>
+                        <div class="callout-body">
+                            <div class="callout-title">Use the inline form</div>
+                            <p style="margin: 0">
+                                The <code>AGENT.md</code> parser reads only the inline <code>[a, b]</code> form. A YAML
+                                block list (<code>skills:</code> followed by <code>- name</code> lines) parses to
+                                <strong>zero skills</strong>, without an error. The parser doesn't strip inline
+                                <code># comments</code> either, so keep comments off that line. The shipped agents use the
+                                singular form, <code>skill: research-agent</code>.
+                            </p>
+                        </div>
                     </div>
                     <p>
                         The factory handles each skill according to its <code>SkillMode</code>: Managed skills get
                         explicit tool resolution; Injected skills get pass-through MCP tools. Prerequisites are
-                        enforced across the merged set. The result is one agent with the combined capabilities of
+                        enforced across the merged set by withholding tools, as above. The result is one agent with the combined capabilities of
                         all its skills.
                     </p>
 
                     <h2>The context budget tracker</h2>
                     <p>
-                        While all of the above is happening, <code>IContextBudgetTracker</code> is keeping score. For
-                        the current turn, it tracks how many tokens have been committed to each of four things:
+                        While all of the above is happening, <code>IContextBudgetTracker</code> is keeping score. It
+                        tracks how many tokens have been committed to each of four things:
                     </p>
                     <ul>
                         <li>the system prompt</li>
@@ -408,22 +422,22 @@ skills:
                         <li>the conversation history</li>
                     </ul>
                     <p>
-                        Those four compete for the same finite budget. As it starts to run out, the assembler stops
-                        promoting full Tier-2 skill content and serves only the short Tier-1 descriptions instead — the
-                        agent still knows the skill <em>exists</em>, it just no longer carries the full text.
+                        Those four compete for the same finite context window. The tracker is accounting only: it
+                        records what each component costs (including skill bodies pulled on demand), but it does not
+                        demote skills or drop anything when the numbers get high.
                     </p>
                     <div class="callout callout-warn">
                         <span class="callout-icon">!</span>
                         <div class="callout-body">
                             <div class="callout-title">Two budgets: per-turn vs whole-conversation</div>
                             <p style="margin: 0">
-                                <code>IContextBudgetTracker</code> governs a single turn, sized by
+                                The per-turn ceiling is <code>ITokenBudgetTracker</code> (scoped, enforced by
+                                <code>TokenBudgetBehavior</code>), seeded from
                                 <code>AppConfig:AI:AgentFramework:DefaultTokenBudget</code> (default
                                 <strong>200,000</strong> tokens). A separate <code>IConversationBudgetTracker</code>
                                 (a singleton) enforces a <em>cross-turn</em> ceiling for the whole conversation
                                 (<code>ConversationTokenBudget</code>, default <strong>1,000,000</strong>
-                                tokens) and gracefully breaks the loop when a long session runs out. If you're seeing skills "disappear" mid-conversation, the
-                                per-turn tracker is preserving budget; if a run stops cleanly after many turns, that's
+                                tokens) and gracefully breaks the loop when a long session runs out. If a run stops cleanly after many turns, that's
                                 the conversation tracker. (Note: there is no <code>MaxTurnsPerConversation</code>
                                 property — budgets are token-based, not turn-count-based.)
                             </p>
@@ -434,9 +448,9 @@ skills:
                     <p>The end-to-end recipe — covered in more detail on <a href="11-extending.html">Extending the Harness</a>:</p>
                     <ol>
                         <li>Create a folder under <code>skills/&lt;your-skill-id&gt;/</code>.</li>
-                        <li>Add a <code>SKILL.md</code> with frontmatter (id, name, description, allowed-tools) and a Markdown body with the instructions.</li>
-                        <li>Add any Tier-3 references under <code>references/</code>, <code>templates/</code>, or <code>scripts/</code> in that folder.</li>
-                        <li>Make sure every tool in <code>allowed-tools</code> is registered in DI under that key.</li>
+                        <li>Add a <code>SKILL.md</code> with frontmatter (<code>name</code>, which is also the skill's id and must be kebab-case, plus <code>description</code> and <code>allowed-tools</code>) and a Markdown body with the instructions.</li>
+                        <li>Put everything the agent needs in that body: files under <code>references/</code>, <code>templates/</code>, or <code>scripts/</code> are not picked up by the loader today.</li>
+                        <li>Make sure every tool in <code>allowed-tools</code> is registered in DI under that key (an unregistered name is logged and skipped).</li>
                         <li>(Optionally) reference the skill from an <code>AGENT.md</code> so an orchestrator can route to it.</li>
                     </ol>
                     <p>You don't need to redeploy or recompile. No restart needed — the harness watches skill paths for changes by default (<code>AI:Skills:WatchForChanges</code>) and picks up an added, edited, or removed <code>SKILL.md</code> automatically within <code>ChangeDebounceMilliseconds</code> (500ms default). If <code>WatchForChanges</code> is disabled, restart the host or call the operator refresh endpoint (<code>POST /api/skill-registry/refresh</code>) to confirm immediately.</p>

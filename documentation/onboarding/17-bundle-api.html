@@ -401,9 +401,9 @@ cd my-bundle &amp;&amp; zip -r ../bundle.zip . &amp;&amp; cd ..</code></pre>
 
                     <div class="code-block">
                         <div class="code-block-header"><span class="code-block-lang">bash · register, run, poll</span></div>
-                        <pre><code># The host ships no launch profile, so pick the address explicitly:
-#   ASPNETCORE_URLS=http://localhost:5000 dotnet run --project src/Content/Presentation/Presentation.ExecutionApi
-API=http://localhost:5000
+                        <pre><code># Start the host with its launch profile (Development, https://localhost:52904 and http://localhost:52905):
+#   dotnet run --project src/Content/Presentation/Presentation.ExecutionApi
+API=http://localhost:52905
 
 # Anonymous dev mode needs no token. Against a real Entra host, add
 #   -H "authorization: Bearer $TOKEN"
@@ -514,7 +514,7 @@ allowed-tools: ["file_system", "shell", "http_client"]
     },
     "BySubject": {
       "11111111-2222-3333-4444-555555555555": {
-        "AllowedTools": [ "file_system", "calculation_engine", "docs_search" ],
+        "AllowedTools": [ "file_system", "document_search", "docs_search" ],
         "AllowedMcpServers": [ "internal-docs" ],
         "AutonomyCeiling": "Autonomous"
       }
@@ -580,13 +580,13 @@ allowed-tools: ["file_system", "shell", "http_client"]
 The caller's token says:          sub = 1111…5555
 
   → host looks up BySubject["1111…5555"]
-  → that envelope grants:         file_system, calculation_engine, docs_search
+  → that envelope grants:         file_system, document_search, docs_search
                                   (+ the internal-docs MCP server)
 
   overlap (ask ∩ grant)  =  file_system
   shell        → DENIED  (asked for, not granted)
   http_client  → DENIED  (asked for, not granted)
-  calculation_engine     → granted, but the bundle never asked, so it is
+  document_search        → granted, but the bundle never asked, so it is
                            simply never wired into the agent
   docs_search            → granted, and reachable via the granted MCP server,
                            but this bundle never asked for it either
@@ -602,12 +602,13 @@ The agent runs with exactly one tool: file_system.</code></pre>
                     <div class="callout callout-warn">
                         <span class="callout-icon">!</span>
                         <div class="callout-body">
-                            <div class="callout-title">A non-<code>Autonomous</code> ceiling suspends tool use entirely — it does not queue approvals</div>
+                            <div class="callout-title">By default, a non-<code>Autonomous</code> ceiling suspends tool use — it does not queue approvals</div>
                             <p style="margin: 0">
-                                Live mid-tool-call approval routing is deferred, so the governor currently treats "this
-                                action requires human sign-off" as a fail-closed <em>block</em>. In practice that means a
+                                Routing a tool call to a person is off by default: it needs both
+                                <code>Governance:ToolApproval:Enabled</code> and <code>Escalation:Enabled</code>. With either off,
+                                the governor treats "this action requires human sign-off" as a fail-closed <em>block</em>, so a
                                 <code>Restricted</code> or <code>Supervised</code> ceiling stops the bundle from using
-                                tools at all, rather than gating each call for approval. A bundle that must actually do
+                                tools at all. With both on, each such call waits for a person's decision. A bundle that must actually do
                                 work therefore runs with <code>AutonomyCeiling: "Autonomous"</code> and is confined by
                                 <code>AllowedTools</code> / <code>AllowedMcpServers</code> plus the host's own risk and
                                 capability gates. This matches how the harness's plugin and tier baselines behave today —
@@ -848,7 +849,7 @@ The agent runs with exactly one tool: file_system.</code></pre>
                         what the host <em>decided</em>. <code>GET /api/tools</code> answers that directly, and it is the
                         first call worth making before you write a workflow with a <code>ToolUse</code> step.
                     </p>
-                    <pre><code>curl -sS -H "Authorization: Bearer $TOKEN" http://localhost:5000/api/tools</code></pre>
+                    <pre><code>curl -sS -H "Authorization: Bearer $TOKEN" http://localhost:52905/api/tools</code></pre>
                     <pre><code>{
   "tools": [
     {
@@ -921,7 +922,7 @@ The agent runs with exactly one tool: file_system.</code></pre>
                         <li>Your envelope's <code>AllowedTools</code> names the tool. This one is checked twice, by two
                             independent mechanisms.</li>
                     </ol>
-                    <pre><code>curl -sS -X POST http://localhost:5000/api/tools/file_system/invoke \
+                    <pre><code>curl -sS -X POST http://localhost:52905/api/tools/file_system/invoke \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"operation": "read", "parameters": {"path": "notes/todo.md"}}'</code></pre>
@@ -966,9 +967,10 @@ The agent runs with exactly one tool: file_system.</code></pre>
                     <p>
                         The most confusing <code>403</code> is the third kind. If your envelope's
                         <code>autonomyCeiling</code> is <code>Supervised</code> or <code>Restricted</code>, tool
-                        execution is suspended entirely &mdash; mid-run approval routing is not built yet, so anything
-                        needing approval is refused rather than queued. Only <code>Autonomous</code> permits invocation
-                        today. That is a property of the envelope, not of this endpoint, and it applies to bundle and
+                        execution is suspended &mdash; anything needing approval is refused rather than queued, unless
+                        approval routing is switched on (<code>Governance:ToolApproval:Enabled</code> plus
+                        <code>Escalation:Enabled</code>; this host ships escalation on but tool approval off). Otherwise only
+                        <code>Autonomous</code> permits invocation. That is a property of the envelope, not of this endpoint, and it applies to bundle and
                         workflow runs identically.
                     </p>
                     <h3>Some tools are listed but not invocable here</h3>
@@ -1005,7 +1007,7 @@ The agent runs with exactly one tool: file_system.</code></pre>
                         and costs nothing; running it spends the host's model and tool credentials.
                     </p>
                     <pre><code># 1. Submit — the id comes back from the server, you do not choose it
-curl -sS -X POST http://localhost:5000/api/workflows \
+curl -sS -X POST http://localhost:52905/api/workflows \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{
         "name": "draft-and-review",
@@ -1019,12 +1021,12 @@ curl -sS -X POST http://localhost:5000/api/workflows \
       }'
 
 # 2. Run it — returns 202 and a job id
-curl -sS -X POST http://localhost:5000/api/workflows/$WORKFLOW_ID/runs \
+curl -sS -X POST http://localhost:52905/api/workflows/$WORKFLOW_ID/runs \
   -H "Authorization: Bearer $TOKEN"
 
 # 3. Poll, or stream
 curl -sS -H "Authorization: Bearer $TOKEN" \
-  http://localhost:5000/api/workflows/$WORKFLOW_ID/runs/$JOB_ID</code></pre>
+  http://localhost:52905/api/workflows/$WORKFLOW_ID/runs/$JOB_ID</code></pre>
                     <div class="callout callout-warn">
                         <span class="callout-icon">!</span>
                         <div class="callout-body">
@@ -1103,7 +1105,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
                         rejected — it cannot be written down. Ask for what is available first:
                     </p>
                     <div class="code-block">
-<pre><code>curl -sS -H "Authorization: Bearer $TOKEN" http://localhost:5000/api/evals/datasets
+<pre><code>curl -sS -H "Authorization: Bearer $TOKEN" http://localhost:52905/api/evals/datasets
 # { "datasets": ["router-accuracy", "safety-refusals"] }</code></pre>
                     </div>
                     <p>
@@ -1114,12 +1116,12 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 
                     <h3>Start a run, then poll it</h3>
                     <div class="code-block">
-<pre><code>JOB_ID=$(curl -sS -X POST http://localhost:5000/api/evals/runs \
+<pre><code>JOB_ID=$(curl -sS -X POST http://localhost:52905/api/evals/runs \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"datasets":["router-accuracy"],"repeats":3}' | jq -r .jobId)
 
 curl -sS -H "Authorization: Bearer $TOKEN" \
-  http://localhost:5000/api/evals/runs/$JOB_ID</code></pre>
+  http://localhost:52905/api/evals/runs/$JOB_ID</code></pre>
                     </div>
                     <p>
                         The <code>202</code> means the run was accepted, not that it finished — a suite takes as long as
@@ -1190,7 +1192,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
                         <li><code>missedRunPolicy</code> decides what a host that was down does about ticks it missed: <code>Skip</code> (the default) drops them, <code>CatchUpOnce</code> fires <em>one</em> run for the whole backlog &mdash; never one per missed interval.</li>
                     </ul>
                     <div class="code-block">
-<pre><code>curl -sS -X POST http://localhost:5000/api/schedules \
+<pre><code>curl -sS -X POST http://localhost:52905/api/schedules \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{ "kind": "Workflow", "targetId": "'"$WORKFLOW_ID"'",
         "cronExpression": "0 8 * * 1-5", "timeZoneId": "Europe/London" }'</code></pre>
@@ -1400,7 +1402,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
                             <tr><td><code>403</code></td><td>Bundle execution is disabled on this host.</td><td>Operator action — <code>Enabled: true</code>. Do not retry.</td></tr>
                             <tr><td><code>404</code></td><td>Handle, run, or named conversation is unknown, expired, or not yours. These are deliberately indistinguishable, so the API never confirms that someone else's resource exists.</td><td>Re-register the bundle to get a fresh handle; check the <code>conversationId</code> is one you created.</td></tr>
                             <tr><td><code>409</code></td><td>The run is not awaiting a stream — it is a background run, already being streamed, or already finished.</td><td>Poll the status endpoint instead.</td></tr>
-                            <tr><td><code>429</code></td><td>10/min register; 60/min run, poll, and delete; the stream endpoint is capped by open connections instead. Compliance: five self-service requests an hour per caller, thirty operator requests an hour, two copies assembled at once per host. Before #1003 this host answered these with <code>503</code>, against this contract.</td><td>Back off; for streams, close one first.</td></tr>
+                            <tr><td><code>429</code></td><td>10/min register; 60/min per caller on every other bundle, workflow, eval, schedule and tool-discovery route; the stream endpoint is capped by open connections instead, and direct tool invocation by invocations in flight (4 per caller). Compliance: five self-service requests an hour per caller, thirty operator requests an hour, two copies assembled at once per host. Before #1003 this host answered these with <code>503</code>, against this contract.</td><td>Back off; for streams, close one first.</td></tr>
                             <tr><td><code>500</code></td><td>Unexpected server error. The body is deliberately generic.</td><td>The detail is in the host's logs. Retry idempotently.</td></tr>
                         </tbody>
                     </table>
@@ -1459,6 +1461,11 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
                             <tr><td><code>MaxConcurrentDispatchedBundleRuns</code></td><td><code>16</code></td><td>Background runs the host executes at once, across all callers.</td></tr>
                             <tr><td><code>MaxActiveBundleRunsPerOwner</code></td><td><code>10</code></td><td>Runs one caller may hold queued or executing at once, any dispatch mode.</td></tr>
                             <tr><td><code>CleanupInterval</code></td><td><code>00:01:00</code></td><td>Sweeper period.</td></tr>
+                            <tr><td><code>AllowBundleDeclaredMcpServers</code></td><td><code>false</code></td><td>Lets a bundle's own <code>mcp.json</code> declare <strong>remote</strong> (http/sse) MCP servers. Off ⇒ those declarations are ignored at staging. Even on, each URL must match the egress allowlist. Does not enable stdio servers.</td></tr>
+                            <tr><td><code>StdioMcpServers:Enabled</code></td><td><code>false</code></td><td>Lets a bundle declare <strong>local</strong> (stdio) MCP servers, run only inside the Docker-tier sandbox with no network access. A separate opt-in from <code>AllowBundleDeclaredMcpServers</code>.</td></tr>
+                            <tr><td><code>StdioMcpServers:ContainerImage</code></td><td><code>""</code></td><td>The image every bundle stdio server runs in. Left empty, staging refuses to register a stdio server even when enabled.</td></tr>
+                            <tr><td><code>StdioMcpServers:MaxServersPerBundle</code></td><td><code>2</code></td><td>Distinct stdio servers one bundle may declare.</td></tr>
+                            <tr><td><code>StdioMcpServers:MaxConcurrentSessions</code></td><td><code>8</code></td><td>Bundle stdio sandbox sessions live across the whole host at once.</td></tr>
                             <tr><td><code>Envelopes</code></td><td>fail-closed</td><td>The per-caller grant table (see above).</td></tr>
                             <tr><td><code>Auth:TenantId</code> / <code>Auth:ClientId</code></td><td>unset</td><td>This API's own Entra audience. Supply both or neither.</td></tr>
                             <tr><td><code>Auth:AllowAnonymous</code></td><td><code>false</code></td><td>Explicit local-development opt-in. Cannot be combined with a configured scheme.</td></tr>
@@ -1509,9 +1516,13 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
                     <h2>Running the host</h2>
                     <div class="code-block">
                         <div class="code-block-header"><span class="code-block-lang">bash</span></div>
-                        <pre><code>ASPNETCORE_URLS=http://localhost:5000 \
-  dotnet run --project src/Content/Presentation/Presentation.ExecutionApi</code></pre>
+                        <pre><code>dotnet run --project src/Content/Presentation/Presentation.ExecutionApi</code></pre>
                     </div>
+                    <p>
+                        The launch profile (<code>Properties/launchSettings.json</code>) sets
+                        <code>ASPNETCORE_ENVIRONMENT=Development</code> and listens on
+                        <code>https://localhost:52904</code> and <code>http://localhost:52905</code>.
+                    </p>
                     <p>
                         The shipped <code>appsettings.json</code> enables bundle execution but leaves <code>Auth</code>
                         empty, so a fresh clone boots <em>only</em> in Development, where the shipped

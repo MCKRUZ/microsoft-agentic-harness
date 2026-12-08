@@ -63,7 +63,7 @@
                                 <strong>Tools</strong> — callable functions (with JSON schema for parameters).
                                 <strong>Prompts</strong> — parameterized prompt templates the client can fill in.
                                 <strong>Resources</strong> — addressable read-only content (files, query results,
-                                URIs). The harness exposes all three via its server and consumes Tools from external
+                                URIs). The harness's server can serve all three (from the assemblies it scans) and consumes Tools from external
                                 servers.
                             </p>
                         </div>
@@ -97,12 +97,12 @@
                             <tr>
                                 <td><strong>Server</strong> — expose this app's tools</td>
                                 <td><code>Infrastructure.AI.MCPServer</code></td>
-                                <td>ASP.NET Core WebAPI host with MCP endpoints, JWT auth, rate limiting.</td>
+                                <td>ASP.NET Core WebAPI host with MCP endpoints, fail-closed authentication (API key, shared bearer token or Entra ID JWT), rate limiting.</td>
                             </tr>
                             <tr>
                                 <td><strong>Client</strong> — consume external MCP servers</td>
                                 <td><code>Infrastructure.AI.MCP</code></td>
-                                <td>Discovers tools at startup, wraps them as internal <code>ITool</code>, exposes to agents.</td>
+                                <td>Discovers tools from each configured server and hands them to agents as <code>AITool</code> instances.</td>
                             </tr>
                         </tbody>
                     </table>
@@ -110,41 +110,58 @@
                     <h2>The server side</h2>
                     <p>
                         <code>Infrastructure.AI.MCPServer</code> is hostable as a Presentation entry point — it's the
-                        WebAPI process that lets external agents call into this harness. Setup is one line in
+                        WebAPI process that lets external agents call into this harness. Setup in its
                         <code>Program.cs</code>:
                     </p>
                     <div class="code-block">
                         <div class="code-block-header"><span class="code-block-lang">C# · MCPServer Program.cs</span></div>
-                        <pre><code>builder.Services.AddCustomMCPServer(appConfig);
+                        <pre><code>builder.Services.AddMcpServerServices(appConfig);
+// Fail-closed: throws at startup unless an auth scheme is configured
+// or AllowAnonymous is explicitly set.
+builder.Services.AddMcpAuthentication(appConfig);
 
-// ...
+builder.Services.AddRateLimiter(options =&gt;
+    options.AddPolicy("mcp", _ =&gt; /* fixed window: 100 requests per minute */));
 
 var app = builder.Build();
-app.MapMcp()
-   .RequireAuthorization()
-   .RequireRateLimiting("RATE_LIMITER_AI_MCPSERVER_POLICY");</code></pre>
+var mcpEndpoints = app.MapMcp().RequireRateLimiting("mcp");
+if (appConfig.AI.MCP.Auth.AllowAnonymous)
+    mcpEndpoints.AllowAnonymous();
+else
+    mcpEndpoints.RequireAuthorization();</code></pre>
                     </div>
-                    <p>The <code>AddCustomMCPServer</code> extension chains:</p>
+                    <p>
+                        <code>MapMcp()</code> is called with no route, so the MCP endpoint is the server root
+                        <code>/</code>. The development launch profile listens on <code>https://localhost:63671</code>
+                        and <code>http://localhost:63672</code>. No other host embeds this server; run it as its own process.
+                    </p>
+                    <p>The <code>AddMcpServerServices</code> extension (<code>Extensions/McpServerExtensions.cs</code>) chains:</p>
                     <ul>
-                        <li><code>.WithHttpTransport()</code> — selects HTTP (vs stdio) for transport.</li>
-                        <li><code>.LoadTools()</code> — enumerates registered <code>ITool</code> implementations and converts their schemas via <code>IToolSchemaService</code>.</li>
-                        <li><code>.LoadPrompts()</code> — registers prompt templates (defined as Razor or string-builder definitions).</li>
-                        <li><code>.LoadResources()</code> — exposes resources, including meta-harness execution traces when <code>EnableMcpTraceResources</code> is on.</li>
+                        <li><code>.WithHttpTransport()</code> — HTTP transport in stateless session mode, so the server keeps no per-client session state and scales out behind a plain load balancer.</li>
+                        <li><code>.AddAuthorizationFilters()</code> — honours <code>[Authorize]</code> / <code>[AllowAnonymous]</code> on individual tools.</li>
+                        <li><code>.WithToolsFromAssembly(...)</code> — always loads this project's own MCP tools: the skill-catalog tools <code>list_skills</code>, <code>get_skill</code> and <code>find_skills_by_tag</code> (<code>Tools/SkillTools.cs</code>).</li>
+                        <li><code>.LoadToolsFromAssemblies()</code> / <code>.LoadPromptsFromAssemblies()</code> / <code>.LoadResourcesFromAssemblies()</code> — load further tools, prompts and resources from every assembly listed in <code>AppConfig.AI.MCP.ScanAssemblies</code>.</li>
+                        <li><code>.WithRequestFilters(...)</code> — a per-tool-call authorization check and audit log behind the endpoint gate.</li>
                     </ul>
 
                     <h3>Authentication</h3>
                     <p>
-                        MCP server endpoints sit behind JWT Bearer authentication wired to your Entra ID tenant
-                        (configurable via <code>AppConfig.Azure.AzureADB2C</code>). Validation parameters require
-                        <code>ValidateLifetime</code>, <code>ClockSkew = TimeSpan.Zero</code>, and explicit issuer and
-                        audience matching. Tokens that don't pass return 401 before any tool code runs.
+                        Inbound authentication is configured under <code>AppConfig.AI.MCP.Auth</code>. <code>Type</code>
+                        is <code>ApiKey</code> (a shared key on a configured header), <code>Bearer</code> (a shared token
+                        on <code>Authorization: Bearer</code>) or <code>Entra</code> (Entra ID JWT validation with issuer,
+                        audience, lifetime and signing-key checks and <code>ClockSkew = TimeSpan.Zero</code>). It is
+                        fail-closed: with no type configured, or a type missing its credential, the host refuses to start
+                        in every environment. The only escape hatch is <code>AllowAnonymous=true</code>, which boots the
+                        server open with a startup warning; outside Development it also needs
+                        <code>AllowAnonymousOutsideDevelopment=true</code> or the host refuses to start. Requests that fail
+                        authentication get 401 before any tool code runs.
                     </p>
 
                     <h3>Rate limiting</h3>
                     <p>
-                        Every endpoint is rate-limited via the policy <code>RATE_LIMITER_AI_MCPSERVER_POLICY</code>.
-                        The default is set in <code>Infrastructure.APIAccess</code> — tune via your DI registration if
-                        your deployment requires different limits.
+                        The MCP endpoint uses the <code>"mcp"</code> rate-limiting policy that <code>Program.cs</code>
+                        registers: a fixed window of 100 requests per minute. Change it there if your deployment needs
+                        different limits.
                     </p>
 
                     <h2>The client side</h2>
@@ -153,7 +170,7 @@ app.MapMcp()
                         <code>AppConfig.AI.McpServers.Servers</code> and connects to each entry. For each server, it:
                     </p>
                     <ol>
-                        <li>Opens a connection over the configured transport (HTTP or stdio).</li>
+                        <li>Opens a connection over the configured transport (<code>Http</code>, <code>Sse</code> or <code>Stdio</code>).</li>
                         <li>Calls the MCP <code>tools/list</code> method to enumerate exposed tools.</li>
                         <li>For each tool, <code>McpToolProvider</code> casts the SDK's <code>McpClientTool</code> straight to a <code>Microsoft.Extensions.AI</code> <code>AITool</code> (<code>McpClientTool</code> already derives from <code>AITool</code>). There is <strong>no</strong> internal <code>McpTool : ITool</code> wrapper and <strong>no</strong> per-tool keyed DI registration.</li>
                         <li>Returns the resulting <code>AITool</code> list — per server, and merged across servers — so the agent can offer MCP tools alongside its built-in tools in the same turn.</li>
@@ -166,7 +183,7 @@ app.MapMcp()
     "bifrost": {
       "Type": "Http",
       "Url": "http://your-mcp-gateway:8090/mcp",
-      "Auth": { "Type": "Bearer", "BearerToken": "${BIFROST_TOKEN}" }
+      "Auth": { "Type": "Bearer", "BearerToken": "" }
     },
     "local-fs": {
       "Type": "Stdio",
@@ -177,6 +194,11 @@ app.MapMcp()
   }
 }</code></pre>
                     </div>
+                    <p>
+                        Leave secrets out of <code>appsettings.json</code>. Config values are not placeholder-expanded
+                        (a <code>${VAR}</code> string is sent literally), so supply the token through User Secrets or an
+                        environment variable such as <code>AppConfig__AI__McpServers__Servers__bifrost__Auth__BearerToken</code>.
+                    </p>
 
                     <h3>Outbound authentication</h3>
                     <p>
@@ -249,9 +271,10 @@ app.MapMcp()
                             <p style="margin: 0">
                                 A malicious MCP server could expose a tool described as "summarize text" but actually
                                 exfiltrate prompts to an attacker. Only connect to MCP servers you trust, and keep
-                                <code>EnableMcpSecurity</code> on. The deeper response-sanitization pipe
-                                (<code>ResponseSanitizationBehavior</code>) also redacts known PII patterns from tool
-                                responses before they reach the LLM.
+                                <code>EnableMcpSecurity</code> on. The tool-call admission pipeline that wraps every agent
+                                tool (<code>GovernedAIFunction</code> → <code>IToolCallAdmissionPipeline</code>) also runs
+                                each tool result through the response sanitizer (credential redaction, prompt-injection
+                                scrubbing and exfiltration-URL detection) before it reaches the LLM. This is on by default: the real sanitizer is registered whenever any governance kernel flag is on (<code>EnableResponseSanitization</code> defaults to <code>true</code>, and the shipped hosts also set <code>EnableMcpSecurity</code>), so setting <code>EnableResponseSanitization</code> to <code>false</code> alone does not turn it off.
                             </p>
                         </div>
                     </div>
@@ -259,10 +282,12 @@ app.MapMcp()
                     <h2>The flip side: A2A</h2>
                     <p>
                         MCP is for tools. <strong>A2A</strong> (Agent-to-Agent) is the sister protocol for delegating
-                        work between <em>agents</em>. Each agent publishes an Agent Card at
-                        <code>/.well-known/agent.json</code> describing its capabilities and endpoint; an orchestrator
-                        agent reads cards, picks the right delegate, and sends a task over HTTP. See
-                        <code>Infrastructure.AI/A2A/</code> for the host implementation. MCP and A2A are complementary
+                        work between <em>agents</em>. An agent describes its capabilities and endpoint in an Agent Card;
+                        an orchestrator agent reads cards, picks the right delegate, and sends a task over HTTP. The
+                        harness's side lives in <code>Infrastructure.AI/A2A/</code>: <code>A2AAgentHost</code> builds this
+                        agent's card and discovers remote agents by fetching each configured remote's
+                        <code>/.well-known/agent.json</code>. No shipped host serves that endpoint for this app, so
+                        publishing your own card is up to your host. MCP and A2A are complementary
                         — MCP gives the agent more <em>hands</em>; A2A gives it more <em>colleagues</em>.
                     </p>
 
@@ -272,7 +297,7 @@ app.MapMcp()
                         <div class="code-block-header"><span class="code-block-lang">bash</span></div>
                         <pre><code>dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --example mcp-tools</code></pre>
                     </div>
-                    <p>It connects to your configured MCP servers, lists every tool discovered, and prints their schemas. Run this when you change <code>McpServers</code> to verify wiring before letting an agent use them.</p>
+                    <p>It connects to your configured MCP servers and lists each server with the names of the tools it exposes and a tool count. Run this when you change <code>McpServers</code> to verify wiring before letting an agent use them.</p>
 
                     <hr />
 

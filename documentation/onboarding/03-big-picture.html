@@ -209,7 +209,8 @@
                                 Presentation.ConsoleUI · Presentation.AgentHub (SignalR) ·
                                 Presentation.ExecutionApi (REST) · Presentation.Dashboard · Presentation.WebUI ·
                                 Presentation.EvalRunner · Presentation.FoundryHost · Presentation.LoggerUI ·
-                                Presentation.Common · Infrastructure.AI.MCPServer (WebAPI host)
+                                Presentation.AuditArchiver · Presentation.Common ·
+                                Infrastructure.AI.MCPServer (WebAPI host)
                             </div>
                         </div>
                         <div class="arch-layer arch-layer-infra">
@@ -218,7 +219,7 @@
                                 Infrastructure.AI · Infrastructure.AI.MCP · Infrastructure.AI.Connectors ·
                                 Infrastructure.AI.RAG · Infrastructure.AI.Evaluation · Infrastructure.AI.Governance ·
                                 Infrastructure.AI.KnowledgeGraph · Infrastructure.Common ·
-                                Infrastructure.APIAccess · Infrastructure.Observability
+                                Infrastructure.APIAccess · Infrastructure.Observability · Infrastructure.Postgres
                             </div>
                         </div>
                         <div class="arch-layer arch-layer-app">
@@ -235,8 +236,10 @@
 
                     <h3>Domain</h3>
                     <p>
-                        Pure C#. No NuGet dependencies beyond <code>System.*</code>. Defines the language of the
-                        problem: <code>AgentManifest</code>, <code>SkillDefinition</code>,
+                        Plain C#. Its only NuGet references are abstraction packages
+                        (<code>Microsoft.Extensions.*.Abstractions</code>, <code>Microsoft.Agents.AI.Abstractions</code>)
+                        — no vendor SDKs, HTTP, databases or file system. Defines the language of the
+                        problem: <code>AgentDefinition</code>, <code>SkillDefinition</code>,
                         <code>ToolDeclaration</code>, <code>WorkflowState</code>, <code>AgentCard</code>,
                         <code>Result&lt;T&gt;</code>, all the strongly-typed config classes. If you can describe a
                         concept on a whiteboard without mentioning a vendor or framework, it lives here.
@@ -257,8 +260,11 @@
                             <div class="callout-title">The litmus test</div>
                             <p style="margin: 0">
                                 If a file imports anything beyond <code>System.*</code>,
-                                <code>Microsoft.Extensions.*</code>, <code>MediatR</code>, or other Application/Domain
-                                types, it doesn't belong in Application. Push it to Infrastructure.
+                                <code>Microsoft.Extensions.*</code> (including <code>Microsoft.Extensions.AI</code>),
+                                the Microsoft Agent Framework abstractions (<code>Microsoft.Agents.AI</code>),
+                                <code>MediatR</code>, <code>FluentValidation</code>, or other Application/Domain types,
+                                it doesn't belong in Application. Vendor SDKs, HTTP, databases and the file system
+                                go in Infrastructure.
                             </p>
                         </div>
                     </div>
@@ -266,8 +272,9 @@
                     <h3>Infrastructure</h3>
                     <p>
                         The "how it actually happens" layer. <code>ChatClientFactory</code> talks to Azure OpenAI.
-                        <code>FileSystemService</code> reads disk under sandbox rules. <code>RagPipeline</code>
-                        coordinates ingestion and retrieval. <code>McpClient</code> connects to external MCP servers.
+                        <code>FileSystemService</code> reads disk under sandbox rules. <code>RagOrchestrator</code>
+                        coordinates retrieval. <code>McpConnectionManager</code> connects to external MCP servers and
+                        <code>McpToolProvider</code> turns their tools into tools the agent can call.
                         Each Infrastructure project implements one or more interfaces declared in Application.
                     </p>
 
@@ -299,10 +306,14 @@
                         </li>
                     </ul>
                     <p>
-                        Every one of these runs the same composition root —
-                        <code>services.GetServices(...)</code> in <code>Presentation.Common</code> — which calls every
-                        layer's <code>Add*Dependencies()</code> extension. That is why a feature you add once shows up
-                        in all of them.
+                        Every Presentation host that runs the agent engine (ConsoleUI, AgentHub, ExecutionApi,
+                        FoundryHost, EvalRunner) runs the same composition root —
+                        <code>services.GetServices(...)</code> in <code>Presentation.Common</code> — which calls each
+                        layer's DI extension. That is why a feature you add once shows up in all of them. The
+                        exceptions: <code>Infrastructure.AI.MCPServer</code> does not reference
+                        <code>Presentation.Common</code> and composes its own services in its own
+                        <code>Program.cs</code>; <code>Presentation.AuditArchiver</code> and
+                        <code>Presentation.LoggerUI</code> are small standalone tools that don't load the engine.
                     </p>
 
                     <hr />
@@ -329,8 +340,9 @@
                         </li>
                         <li>
                             <strong>Presentation is the only layer that touches everything.</strong> It does the wiring
-                            — calls <code>AddDomainDependencies()</code>, <code>AddApplicationDependencies()</code>,
-                            <code>AddInfrastructureDependencies()</code>, then builds the service provider.
+                            — calls each Application and Infrastructure project's DI extension (for example
+                            <code>AddApplicationCoreDependencies()</code>, <code>AddInfrastructureAIDependencies()</code>),
+                            then builds the service provider. Domain registers nothing.
                         </li>
                     </ul>
 
@@ -365,7 +377,7 @@
                                 <td><code>Infrastructure.AI/Factories/ChatClientFactory.cs</code></td>
                             </tr>
                             <tr>
-                                <td>A built-in tool (file system, calculator, etc.)</td>
+                                <td>A built-in tool (file system, document search, chart rendering, etc.)</td>
                                 <td><code>Infrastructure.AI/Tools/</code></td>
                             </tr>
                             <tr>
@@ -385,12 +397,17 @@
                                 <td><code>Infrastructure.AI.RAG/</code></td>
                             </tr>
                             <tr>
-                                <td>OpenTelemetry setup, exporters, span processors</td>
+                                <td>OpenTelemetry setup and the OTLP / Prometheus exporters</td>
+                                <td><code>Presentation.Common/Extensions/OpenTelemetryServiceCollectionExtensions.cs</code></td>
+                            </tr>
+                            <tr>
+                                <td>Span processors, the Azure Monitor exporter</td>
                                 <td><code>Infrastructure.Observability/</code></td>
                             </tr>
                             <tr>
-                                <td>DI registration for any layer</td>
-                                <td><code>&lt;Project&gt;/DependencyInjection.cs</code></td>
+                                <td>DI registration for an Application or Infrastructure project</td>
+                                <td><code>&lt;Project&gt;/DependencyInjection.cs</code> (larger projects split it into
+                                <code>DependencyInjection.*.cs</code> partials)</td>
                             </tr>
                             <tr>
                                 <td>SKILL.md files (runtime skill definitions)</td>
@@ -402,38 +419,56 @@
                             </tr>
                             <tr>
                                 <td>Tests</td>
-                                <td><code>src/Content/Tests/&lt;project&gt;.Tests/</code> — one per source project</td>
+                                <td><code>src/Content/Tests/&lt;project&gt;.Tests/</code> — usually one per source project,
+                                plus the shared <code>Tests.Common</code> and <code>Tests.AI.Fakes</code></td>
                             </tr>
                         </tbody>
                     </table>
 
                     <h2>DI registration: the composition root</h2>
                     <p>
-                        Every project has its own <code>DependencyInjection.cs</code> with an
-                        <code>Add{Layer}Dependencies()</code> extension method. The Presentation layer's
-                        <code>services.GetServices(...)</code> calls them in order:
+                        Each Application and Infrastructure project registers its services through an extension
+                        method in its own <code>DependencyInjection.cs</code>. The names are not uniform
+                        (<code>AddApplicationAIDependencies</code>, <code>AddRagDependencies</code>,
+                        <code>AddGovernance</code>, <code>AddAIConnectors</code>, ...). The Domain projects register
+                        nothing, and <code>Infrastructure.Postgres</code> and <code>Infrastructure.AI.MCPServer</code>
+                        have no <code>DependencyInjection.cs</code>. The Presentation layer's
+                        <code>services.GetServices(...)</code> calls the extensions in this order:
                     </p>
 
                     <div class="code-block">
-                        <div class="code-block-header"><span class="code-block-lang">C# · composition root pattern</span></div>
-                        <pre><code>// In Presentation.Common — every Presentation host calls this
-services
-    .AddDomainCommonDependencies(appConfig)
-    .AddDomainAIDependencies(appConfig)
-    .AddApplicationCommonDependencies(appConfig)
-    .AddApplicationAICommonDependencies(appConfig)
-    .AddApplicationCoreDependencies(appConfig)
-    .AddInfrastructureCommonDependencies(appConfig)
-    .AddInfrastructureAIDependencies(appConfig)
-    .AddInfrastructureMCPDependencies(appConfig)
-    .AddInfrastructureRAGDependencies(appConfig)
-    .AddInfrastructureObservabilityDependencies(appConfig);</code></pre>
+                        <div class="code-block-header"><span class="code-block-lang">C# · composition root</span></div>
+                        <pre><code>// Presentation.Common/Extensions/IServiceCollectionExtensions.cs (abridged)
+// GetServices(...) — called by every host that runs the agent engine
+services.AddCacheConfiguration(appConfig.Cache);
+services.AddCustomHealthChecks(appConfig, includeHealthChecksUI);
+services.AddGlobalProjectDependencies(appConfig);
+services.AddOpenTelemetry(appConfig);   // OTLP + Prometheus exporters
+
+// AddGlobalProjectDependencies(appConfig)
+services.AddApplicationCommonDependencies(appConfig.Logging);
+services.AddApplicationAIDependencies();
+services.AddApplicationCoreDependencies();
+services.AddInfrastructureCommonDependencies();
+services.AddKnowledgeGraphDependencies(appConfig);
+// RAG must register before Infrastructure.AI — tool registrations depend on IRagOrchestrator
+services.AddRagDependencies(appConfig);
+services.AddInfrastructureAIDependencies(appConfig);
+services.AddGovernance(appConfig.AI?.Governance ?? new GovernanceConfig());
+services.AddAIConnectors();
+services.AddMcpClientDependencies();
+services.AddInfrastructureApiAccessDependencies();
+services.AddInfrastructureObservabilityDependencies();
+services.AddPromptRegistry(...);
+services.AddEvalDashboardPersistence(...);</code></pre>
                     </div>
 
                     <p>
-                        When you add a new service, you don't touch the composition root — you add the registration to
-                        the relevant layer's <code>DependencyInjection.cs</code>. It gets picked up the next time the
-                        host boots.
+                        When you add a new service, you usually don't touch the composition root — you add the
+                        registration to the relevant project's <code>DependencyInjection.cs</code>. It gets picked up
+                        the next time the host boots. The exception is anything opt-in per host: the evaluation
+                        framework (<code>AddEvaluationDependencies</code>) is not in the shared root, and only the
+                        hosts that evaluate call it.
                     </p>
 
                     <h2>What's in each Infrastructure project</h2>
@@ -441,11 +476,11 @@ services
 
                     <div class="def">
                         <div class="def-term"><code>Infrastructure.AI</code></div>
-                        <div class="def-desc">The agent runtime — chat clients (<code>ChatClientFactory</code>), sandboxed file/calculation tools, state management, A2A host. Note the <code>AgentFactory</code> itself lives in <code>Application.AI.Common/Factories/</code>, not here.</div>
+                        <div class="def-desc">The agent runtime — chat clients (<code>ChatClientFactory</code>), the built-in tools (sandboxed file system, document search, rendering), state management, A2A host, escalation. Note the <code>AgentFactory</code> itself lives in <code>Application.AI.Common/Factories/</code>, not here.</div>
                     </div>
                     <div class="def">
                         <div class="def-term"><code>Infrastructure.AI.MCP</code></div>
-                        <div class="def-desc">The MCP <em>client</em> — discovers tools on external MCP servers and wraps them as <code>ITool</code>.</div>
+                        <div class="def-desc">The MCP <em>client</em> — discovers tools on external MCP servers and surfaces them to the agent as <code>AITool</code>s through <code>IMcpToolProvider</code>.</div>
                     </div>
                     <div class="def">
                         <div class="def-term"><code>Infrastructure.AI.MCPServer</code></div>
@@ -453,7 +488,7 @@ services
                     </div>
                     <div class="def">
                         <div class="def-term"><code>Infrastructure.AI.RAG</code></div>
-                        <div class="def-desc">Document ingestion, chunking, indexing, retrieval, reranking. The whole RAG pipeline.</div>
+                        <div class="def-desc">Document ingestion, chunking, indexing, retrieval, reranking. The whole RAG pipeline, plus the GraphRAG service (<code>GraphRag/</code>): its graph lives in an embedded SQLite file (<code>graph.db</code>) kept by <code>KuzuGraphBackend</code>, named for a planned Kuzu integration, with Leiden community detection (<code>LeidenCommunityDetector</code>).</div>
                     </div>
                     <div class="def">
                         <div class="def-term"><code>Infrastructure.AI.Connectors</code></div>
@@ -461,23 +496,31 @@ services
                     </div>
                     <div class="def">
                         <div class="def-term"><code>Infrastructure.AI.Governance</code></div>
-                        <div class="def-desc">Policy engine, prompt injection detection, escalation, audit logging.</div>
+                        <div class="def-desc">Policy engine (YAML policies), prompt-injection detection, tool-output sanitization (credential redaction, injection scrubbing, exfiltration-URL detection), MCP tool scanning, Purview data classification, and the governance audit service registration. (Escalation lives in <code>Infrastructure.AI/Escalation/</code>.)</div>
                     </div>
                     <div class="def">
                         <div class="def-term"><code>Infrastructure.AI.KnowledgeGraph</code></div>
-                        <div class="def-desc">Graph-backed knowledge storage — shipped with Neo4j, Kuzu, and PostgreSQL backends and Leiden community detection.</div>
+                        <div class="def-desc">Graph-backed knowledge storage (<code>IKnowledgeGraphStore</code>) — shipped with in-memory, PostgreSQL and Neo4j backends, chosen by <code>AppConfig:AI:Rag:GraphRag:GraphProvider</code>. Also agent memory, work memory, learnings, feedback, provenance and scoping.</div>
                     </div>
                     <div class="def">
                         <div class="def-term"><code>Infrastructure.Observability</code></div>
-                        <div class="def-desc">OpenTelemetry pipeline, OTLP and Prometheus exporters, LLM-aware span processor.</div>
+                        <div class="def-desc">Span processors (LLM token tracking, PII filtering, tool effectiveness and others) and the optional Azure Monitor exporter. The OTLP and Prometheus exporters are wired in <code>Presentation.Common</code>, not here.</div>
                     </div>
                     <div class="def">
                         <div class="def-term"><code>Infrastructure.APIAccess</code></div>
-                        <div class="def-desc">HTTP resilience policies, retry/circuit-breaker for outgoing HTTP, security middleware.</div>
+                        <div class="def-desc">Outgoing HTTP: the default HTTP client with resilience (retry, circuit breaker, timeout) and delegating handlers (correlation id, logging, user agent), plus permission-based authorization policies (<code>PermissionPolicyProvider</code>, <code>PermissionAuthHandler</code>).</div>
                     </div>
                     <div class="def">
                         <div class="def-term"><code>Infrastructure.Common</code></div>
-                        <div class="def-desc">Identity service, claim extensions — generic infrastructure not specific to AI.</div>
+                        <div class="def-desc">Identity service, claim extensions, SQL connection factory, and the HTTP middleware (<code>Middleware/</code>: security headers, security audit, dynamic CORS, global exception handling, endpoint filters) — generic infrastructure not specific to AI. Hosts opt in to each middleware; not all of it runs by default.</div>
+                    </div>
+                    <div class="def">
+                        <div class="def-term"><code>Infrastructure.AI.Evaluation</code></div>
+                        <div class="def-desc">The evaluation framework — runners, metrics, judges, reporters. Opt-in: registered by <code>Presentation.EvalRunner</code>, and by <code>Presentation.ExecutionApi</code> when <code>AppConfig:AI:Evaluation:Enabled</code> is true. Its eval-dashboard store is registered in every host by the shared composition root.</div>
+                    </div>
+                    <div class="def">
+                        <div class="def-term"><code>Infrastructure.Postgres</code></div>
+                        <div class="def-desc">The shared PostgreSQL migration runner used by the Postgres-backed stores (knowledge graph, observability). Deliberately narrow: Npgsql and logging only.</div>
                     </div>
 
                     <hr />

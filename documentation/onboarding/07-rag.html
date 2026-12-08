@@ -42,7 +42,7 @@
                     <h1 class="page-title">The RAG Pipeline</h1>
                     <p class="page-lead">
                         Retrieval-Augmented Generation is how the agent answers questions about documents it wasn't
-                        trained on. Drop a PDF in, ask a question, get a cited answer. The pipeline that makes that
+                        trained on. Drop a Markdown or text document in, ask a question, get a cited answer. The pipeline that makes that
                         work is one of the most engineered parts of the codebase — let's walk through it.
                     </p>
 
@@ -107,10 +107,10 @@
                     </div>
 
                     <h3>1 · Ingestion</h3>
-                    <p>Documents come in (PDFs, Markdown, HTML, code). The ingestion phase:</p>
+                    <p>Documents come in (Markdown and plain text out of the box; write your own <code>IDocumentParser</code> for other formats). The ingestion phase:</p>
                     <ol>
-                        <li><strong>Parses</strong> by file type into a uniform <code>RagDocument</code>.</li>
-                        <li><strong>Chunks</strong> using one of three strategies — <strong>structure-aware</strong> (respects headings/code blocks), <strong>fixed-size</strong> (deterministic), or <strong>semantic</strong> (splits on topic shifts). Strategy is configurable per source via <code>AppConfig.AI.Rag.Ingestion</code>.</li>
+                        <li><strong>Parses</strong> the document to normalized Markdown via <code>IDocumentParser</code> (the shipped <code>MarkdownDocumentParser</code> handles <code>.md</code>, <code>.markdown</code> and <code>.txt</code>).</li>
+                        <li><strong>Chunks</strong> using one of three strategies — <strong>structure-aware</strong> (respects headings/code blocks), <strong>fixed-size</strong> (deterministic), or <strong>semantic</strong> (splits on topic shifts). The default strategy is set by <code>AppConfig.AI.Rag.Ingestion.DefaultStrategy</code> (<code>structure_aware</code> | <code>fixed_size</code> | <code>semantic</code>); code can override it per call.</li>
                         <li><strong>Enriches</strong> chunks with contextual headers — a few sentences of "where in the document this came from", inspired by the Anthropic contextual-retrieval pattern.</li>
                         <li><strong>RAPTOR summarization</strong> (optional) — builds a hierarchical tree of chunk summaries, so the agent can retrieve at either fine-grained or whole-section granularity.</li>
                         <li><strong>Embeds</strong> each chunk via the configured embedding model.</li>
@@ -142,7 +142,7 @@
                     <p>RRF gives a candidate set (typically 20–50 chunks). The reranker scores them more carefully — three strategies are registered under keyed DI:</p>
                     <ul>
                         <li><code>AzureSemanticReranker</code> — uses Azure AI Search's semantic ranking.</li>
-                        <li><code>CrossEncoderReranker</code> — runs a cross-encoder model (query+chunk pairs) for high-precision reordering.</li>
+                        <li><code>CrossEncoderReranker</code> — asks an LLM (routed through the <code>"reranking"</code> operation) to score each query+chunk pair, then re-sorts by that score. Works with any model backend.</li>
                         <li><code>NoOpReranker</code> — pass-through, for benchmarks.</li>
                     </ul>
                     <p>
@@ -210,7 +210,7 @@
                         <pre><code>---
 allowed-tools:
   - document_search
-  - web_search
+  - document_ingest
 ---
 
 When the user asks about internal documentation, use document_search first.
@@ -222,11 +222,11 @@ Cite chunk IDs in the format [doc:chunk-id] when quoting passages.</code></pre>
                     <div class="file-tree">
 <span class="ft-dir">AppConfig.AI.Rag</span>
 ├── Ingestion          <span class="ft-comment">// chunking strategy, RAPTOR, contextual enrichment</span>
-├── QueryTransform     <span class="ft-comment">// RAG Fusion / HyDE thresholds</span>
-├── Retrieval          <span class="ft-comment">// dense + sparse weights, top-K</span>
-├── Reranker           <span class="ft-comment">// strategy key (Azure | CrossEncoder | NoOp)</span>
+├── QueryTransform     <span class="ft-comment">// EnableRagFusion, FusionVariantCount, EnableHyde, EnableClassification</span>
+├── Retrieval          <span class="ft-comment">// TopK, RerankTopK, RrfK, EnableHybrid</span>
+├── Reranker           <span class="ft-comment">// Strategy key (azure_semantic | cross_encoder | none)</span>
 ├── Crag               <span class="ft-comment">// accept / refine / reject thresholds</span>
-├── VectorStore        <span class="ft-comment">// AzureSearch | Faiss + connection</span>
+├── VectorStore        <span class="ft-comment">// Provider (azure_ai_search | faiss) + connection</span>
 ├── AgenticRetrieval   <span class="ft-comment">// opt-in Azure AI Search KB backend (off by default)</span>
 └── GraphRag           <span class="ft-comment">// graph-backed knowledge layer (implemented)</span>
                     </div>
@@ -273,26 +273,32 @@ Cite chunk IDs in the format [doc:chunk-id] when quoting passages.</code></pre>
                     <ul>
                         <li>
                             <strong>Complexity routing (Phase A)</strong> — an LLM classifier scores each query as
-                            simple / moderate / complex and routes it to a tiered pipeline. Simple lookups skip
-                            reranking and CRAG; complex queries get the full treatment. Saves 30–50% of retrieval
-                            cost on mixed workloads without hurting quality on the hard ones.
+                            trivial / simple / moderate / complex and routes it to a tiered pipeline. Trivial queries
+                            skip retrieval; simple lookups skip reranking and CRAG by default
+                            (<code>RetrievalDefaults.SkipRerankForSimple</code> / <code>SkipCragForSimple</code>); complex
+                            queries get the full treatment. Off by default.
                         </li>
                         <li>
                             <strong>Multi-hop retrieval (Phase B)</strong> — for questions that need information
                             chained across sources, the pipeline decomposes the query, retrieves iteratively, and
                             evaluates sufficiency between hops. An answer-faithfulness evaluator runs at the end to
-                            catch hallucinations before the response leaves the agent.
+                            catch hallucinations before the response leaves the agent. It runs only for queries that
+                            complexity routing scores as complex, so it needs Phase A switched on.
                         </li>
                         <li>
-                            <strong>Full autonomy (Phase D)</strong> — parallel orchestration across vector, BM25, and
-                            graph sources, with retrieval-cost tracking and quality gates at every stage. This is the
-                            mode the agent uses when given a research task instead of a single question.
+                            <strong>Multi-source retrieval</strong> — queries the enabled sources in parallel
+                            (<code>vector</code> and <code>graph</code> by default; <code>web_search</code> and
+                            <code>sql_database</code> can be added to <code>EnabledSources</code>), de-duplicates results
+                            by chunk, applies per-source timeouts, and tracks retrieval cost. On by default.
                         </li>
                     </ul>
                     <p>
-                        Each phase is gated behind config — you opt into them per agent or per skill. See
-                        <code>AppConfig.AI.Rag.ComplexityRouting</code>, <code>AppConfig.AI.Rag.MultiHop</code>, and
-                        <code>AppConfig.AI.Rag.Autonomy</code> for the knobs.
+                        Each phase is gated by global config, not per agent or skill. See
+                        <code>AppConfig.AI.ModelRouting.Enabled</code> (complexity routing, default <code>false</code>;
+                        multi-hop runs only on this routed path), <code>AppConfig.AI.Rag.MultiHop</code>, and
+                        <code>AppConfig.AI.Rag.MultiSource</code> for the knobs. (<code>AppConfig.AI.Rag.QualityGate</code>
+                        is different: it sets the thresholds for the golden-dataset retrieval tests that fail a build,
+                        not a runtime stage.)
                     </p>
 
                     <h2>Knowledge graph layer</h2>
@@ -320,8 +326,10 @@ Cite chunk IDs in the format [doc:chunk-id] when quoting passages.</code></pre>
                         <li>
                             <strong>Cross-session memory</strong> — <code>KnowledgeMemoryService</code> exposes
                             <code>Remember()</code>, <code>Recall()</code>, <code>Forget()</code>, <code>Improve()</code>
-                            on top of the graph, with <code>InMemorySessionCache</code> for fast reads and configurable
-                            decay tiers (CRITICAL / STANDARD / EPHEMERAL).
+                            on top of the graph, with <code>InMemorySessionCache</code> for fast reads and time-based
+                            exponential decay: <code>MemoryDecayService</code> lowers each memory's weight by
+                            <code>CrossSessionMemory.DecayRate</code> (default 0.05 per day since last access) and prunes
+                            memories that fall below <code>PruneThreshold</code> (default 0.01).
                         </li>
                         <li>
                             <strong>Harmonic memory</strong> (opt-in, Memora-style) — indexes a lightweight
@@ -341,9 +349,12 @@ Cite chunk IDs in the format [doc:chunk-id] when quoting passages.</code></pre>
                             every store, returning an <code>ErasureReceipt</code> with a line per store.
                         </li>
                         <li>
-                            <strong>Multi-tenant isolation</strong> — <code>TenantIsolatedGraphStore</code> enforces
-                            scope boundaries (user → dataset → owner) so multiple agents/users share infrastructure
-                            without leaking knowledge.
+                            <strong>Multi-tenant isolation</strong> (opt-in) — <code>TenantIsolatedGraphStore</code> filters
+                            every record by tenant <em>and</em> owner, so a user sees their tenant's shared corpus plus
+                            their own memories, never another tenant's data or another user's memory. It is on only when
+                            <code>AppConfig:AI:Rag:GraphRag:MultiTenantIsolation</code> is <code>true</code> (default
+                            <code>false</code>; outside Development a startup warning says when it is off). Each user's own memories stay
+                            scoped either way.
                         </li>
                         <li>
                             <strong>Remote memory hosting</strong> (opt-in) — the whole seam above (extraction,
@@ -355,8 +366,8 @@ Cite chunk IDs in the format [doc:chunk-id] when quoting passages.</code></pre>
                     </ul>
                     <p>
                         If you're extending the harness with domain-specific intelligence, this is where richer
-                        reasoning patterns plug in. See <a href="https://github.com/MCKRUZ/microsoft-agentic-harness/blob/main/CLAUDE.md">CLAUDE.md</a> for the full capability
-                        list and the Cognee-inspired design lineage.
+                        reasoning patterns plug in. See <a href="https://github.com/MCKRUZ/microsoft-agentic-harness/blob/main/.claude/rules/rag-knowledge-graph.md"><code>.claude/rules/rag-knowledge-graph.md</code></a>
+                        for the full capability list and the Cognee-inspired design lineage.
                     </p>
 
                     <hr />

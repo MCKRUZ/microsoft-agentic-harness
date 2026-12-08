@@ -136,7 +136,7 @@ dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --exampl
                             <tr><td><code>GateCandidateSkillCommand</code></td><td>…/GateCandidateSkill</td><td>Pure decision over pre-computed (hard, soft) scores; standalone if you score skills outside the orchestrator.</td></tr>
                             <tr><td><code>ReflectOnFailuresCommand</code></td><td>…/ReflectOnFailures</td><td>Delegates to <code>IPatchProposer</code>; surfaces proposer failures as stable scrubbed Result.Fail codes (no exception text leaks).</td></tr>
                             <tr><td><code>SlowUpdateCommand</code></td><td>…/SlowUpdate</td><td>Paired longitudinal classification + guidance synthesis at epoch boundary.</td></tr>
-                            <tr><td><code>MetaSkillUpdateCommand</code></td><td>…/MetaSkillUpdate</td><td>Persists cross-epoch memory via <code>IKnowledgeMemory</code> under <code>skill-training/meta/{skillId}/{runId}</code>.</td></tr>
+                            <tr><td><code>MetaSkillUpdateCommand</code></td><td>…/MetaSkillUpdate</td><td>Distils the epoch's lesson and stores it through <code>IExperienceLibrary</code> (backed by <code>IKnowledgeMemory</code>) under <code>skill-training/experience/{domain}/{skillId}/{runId}/{epoch}</code>. If the memory write fails the lesson is still returned and checkpointed.</td></tr>
                             <tr><td><code>PatchApplier</code></td><td>Application.AI.Common/Services/SkillTraining</td><td>Pure four-op editor (<code>Append | InsertAfter | Replace | Delete</code>). First-occurrence match, per-edit success/failure report, no whitespace coercion.</td></tr>
                             <tr><td><code>GateEvaluator</code></td><td>…/Services/SkillTraining</td><td>Strict-greater accept semantics, finite-checked, NaN/Infinity guard. Hard/Soft/Mixed projection.</td></tr>
                             <tr><td><code>PatchAggregator</code></td><td>…/Services/SkillTraining</td><td>Dedup by (Op, Target, Content) with trailing-whitespace tolerance; sums SupportCount.</td></tr>
@@ -169,8 +169,14 @@ dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --exampl
 
                     <h2>Gate metrics</h2>
                     <p>
-                        The gate compares the candidate against the current and the running best. Strict greater-than
-                        semantics — ties Reject — to avoid thrashing across statistically equivalent skills. On a fresh
+                        The gate compares the candidate against the current and the running best. Under the
+                        orchestrator's default <code>GateMode</code>, <code>TwoSplitNonRegression</code>, a candidate is
+                        accepted only if it does not regress on either split (held-in and held-out) and strictly improves
+                        at least one: <code>Δin ≥ 0 ∧ Δho ≥ 0 ∧ max(Δin, Δho) &gt; 0</code>. That costs one extra rollout
+                        per step (the candidate scored on the training split). <code>StrictImprovementHeldOut</code>, the
+                        original SkillOpt rule, compares the held-out score alone with strict greater-than semantics — ties
+                        Reject — to avoid thrashing across statistically equivalent skills; it is the default only for the
+                        standalone <code>GateCandidateSkillCommand</code>, whose caller may not have held-in scores. On a fresh
                         run the starting skill is scored on the validation batch once before step 1, so the first
                         candidate has to beat what the run began with, not 0. That costs one extra validation batch per
                         run; a resumed run takes the score from its checkpoint instead. Checkpoints saved by the earlier loop, which
@@ -200,11 +206,14 @@ dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --exampl
                             <tr><td><code>LrScheduler</code></td><td><code>"cosine"</code></td><td><code>"cosine"</code> · <code>"linear"</code> · <code>"constant"</code></td></tr>
                             <tr><td><code>TrainBatchSize</code> / <code>ValBatchSize</code></td><td>8 / 16</td><td>Rollout batch sizes for the training and gate steps.</td></tr>
                             <tr><td><code>GateMetric</code></td><td><code>Hard</code></td><td><code>Hard</code> · <code>Soft</code> · <code>Mixed</code></td></tr>
+                            <tr><td><code>GateMode</code></td><td><code>TwoSplitNonRegression</code></td><td><code>TwoSplitNonRegression</code> · <code>StrictImprovementHeldOut</code>. See <em>Gate metrics</em> above.</td></tr>
                             <tr><td><code>MixedWeight</code></td><td><code>0.5</code></td><td>Soft weight when <code>GateMetric == Mixed</code>.</td></tr>
                             <tr><td><code>Patience</code></td><td>6</td><td>Early stop after this many consecutive Rejects.</td></tr>
                             <tr><td><code>UseSlowUpdate</code></td><td><code>true</code></td><td>Run the paired longitudinal analysis at each epoch boundary.</td></tr>
                             <tr><td><code>UseMetaSkill</code></td><td><code>true</code></td><td>Maintain cross-epoch strategy memory via <code>IKnowledgeMemory</code>.</td></tr>
                             <tr><td><code>Seed</code></td><td><code>0</code></td><td>Batch sampling is always repeatable; 0 is an ordinary seed. Validation uses it on every step, so every validation score comes from the same cases (the gate and SlowUpdate rely on that). Training derives a different seed per step, so the proposer sees fresh cases each step and a resumed run repeats the same draws.</td></tr>
+                            <tr><td><code>TargetSurface</code></td><td><code>SkillDocument</code></td><td>The one harness surface this run may edit; any edit aimed at another surface is rejected below the gate.</td></tr>
+                            <tr><td><code>EmitHarnessChangeSuggestions</code></td><td><code>false</code></td><td>Ask the registered <code>IHarnessChangeSuggester</code> once, at end of run, for advisory config suggestions. Never applied; the default suggester returns nothing.</td></tr>
                         </tbody>
                     </table>
 
@@ -213,7 +222,7 @@ dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --exampl
                         <li>
                             <strong><code>Result.Fail</code> codes are stable, scrubbed strings.</strong>
                             <code>skill_training.reflect.proposer_call_failed</code>,
-                            <code>skill_training.meta.persist_failed</code>, etc. Raw exception text only flows to
+                            <code>skill_training.experience.persist_failed</code>, <code>skill_training.evidence_leak</code>, etc. Raw exception text only flows to
                             structured logs — never into orchestrator surfaces. Defends against HTTP-backed proposers
                             leaking SAS tokens via exception messages.
                         </li>

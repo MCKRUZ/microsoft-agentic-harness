@@ -54,14 +54,18 @@
 {
     string Name { get; }                                  // "file_system"
     string Description { get; }                           // "Reads files from disk under sandbox"
-    IReadOnlyList&lt;string&gt; SupportedOperations { get; }    // ["read", "list", "write"]
+    IReadOnlyList&lt;string&gt; SupportedOperations { get; }    // ["read", "write", "list", "search", "exists"]
 
     // Concurrency + risk metadata — all defaulted, override only when it differs:
     bool IsReadOnly => false;                             // read-only tools can batch in parallel
     bool IsConcurrencySafe => false;                      // fail-closed: assume not safe
     BlastRadius RiskTier => BlastRadius.Medium;           // feeds the graded-autonomy gate
-    ToolOutputCategory? OutputCategory => null;           // null ⇒ sniff the output at runtime
-    int? CompressionTokenThreshold => null;               // null ⇒ use the global default
+    ToolOutputCategory? OutputCategory => null;           // no live effect: see "Tool output compression"
+    int? CompressionTokenThreshold => null;               // no live effect: see "Tool output compression"
+
+    // Sandbox metadata — see "Capabilities and isolation" below:
+    ToolCapability RequiredCapabilities => ToolCapability.None;
+    SandboxIsolationLevel MinimumIsolation => SandboxIsolationLevel.None;
 
     Task&lt;ToolResult&gt; ExecuteAsync(
         string operation,
@@ -71,9 +75,9 @@
                     </div>
                     <p>
                         One tool can expose <em>multiple operations</em>. <code>file_system</code> is a single
-                        <code>ITool</code> with operations <code>read</code>, <code>list</code>,
-                        <code>write</code>. This keeps the tool surface focused — the LLM sees one entry "file system"
-                        rather than three separate ones.
+                        <code>ITool</code> with operations <code>read</code>, <code>write</code>, <code>list</code>,
+                        <code>search</code>, and <code>exists</code>. This keeps the tool surface focused — the LLM sees
+                        one entry "file system" rather than five separate ones.
                     </p>
 
                     <h2>Keyed DI — the heart of the pattern</h2>
@@ -91,19 +95,28 @@
 services.AddKeyedSingleton&lt;ITool&gt;(EchoCalculateTool.ToolName, (_, _) =&gt; new EchoCalculateTool());
 
 services.AddKeyedSingleton&lt;ITool&gt;(DocumentSearchTool.ToolName, (sp, _) =&gt;
-    new DocumentSearchTool(sp.GetRequiredService&lt;IRagOrchestrator&gt;()));
+    new DocumentSearchTool(
+        sp.GetRequiredService&lt;IRagOrchestrator&gt;(),
+        sp.GetRequiredService&lt;ILogger&lt;DocumentSearchTool&gt;&gt;()));
 
 services.AddKeyedSingleton&lt;ITool&gt;(RestrictedSearchTool.ToolName, (sp, _) =&gt;
     new RestrictedSearchTool(/* ... */));
 // ...</code></pre>
                     </div>
                     <p>
-                        The real built-in tools are <code>FileSystemTool</code> (<code>file_system</code>),
-                        <code>EchoCalculateTool</code> (<code>echo_calculate</code>),
-                        <code>RestrictedSearchTool</code> (<code>restricted_search</code>),
-                        <code>DocumentSearchTool</code> (<code>document_search</code>),
-                        <code>ToolResultFetchTool</code> (<code>tool_result_fetch</code>), and the generative-UI
-                        render tools (<a href="16-generative-ui.html">Chapter 16</a>). There is no
+                        The keyed tools registered in <code>DependencyInjection.Tools.cs</code> are
+                        <code>file_system</code>, <code>restricted_search</code>, <code>document_search</code>,
+                        <code>document_ingest</code>, <code>manage_schedules</code>, <code>echo_lookup</code>,
+                        <code>echo_calculate</code>, <code>tool_result_fetch</code>, <code>delegate_task</code>,
+                        <code>dashboard_control</code>, <code>list_metrics</code>, and the generative-UI render tools
+                        (<a href="16-generative-ui.html">Chapter 16</a>). More families register from their own DI
+                        files: GitOps (<code>detect_drift</code>, <code>cluster_health</code>,
+                        <code>propose_remediation</code>, <code>k8sgpt_analyze</code>), IaC (<code>iac_generate</code>,
+                        <code>iac_plan</code>, <code>iac_scan</code>), workspace (<code>read_file</code>,
+                        <code>list_files</code>, <code>write_file</code>, <code>run_tests</code>, <code>run_lint</code>),
+                        skill training's <code>evidence_reader</code>, and the connector adapters
+                        (<code>azure_devops_work_items</code>, <code>github_repos</code>, <code>github_issues</code>,
+                        <code>jira_issues</code>, <code>slack_notifications</code>). There is no
                         <code>CalculationTool</code> or <code>WebSearchTool</code> — those names are historical.
                     </p>
 
@@ -135,17 +148,17 @@ services.AddKeyedSingleton&lt;ITool&gt;(RestrictedSearchTool.ToolName, (sp, _) =
                     </div>
 
                     <p>
-                        When <code>AgentFactory</code> processes a skill's <code>allowed-tools</code> list, it does
-                        exactly:
+                        When <code>ToolChainBuilder</code> builds a skill's tool set, each <code>allowed-tools</code>
+                        name (and each keyed-DI <code>tools:</code> entry) goes through <code>ResolveToolByName</code>,
+                        which in essence does:
                     </p>
                     <div class="code-block">
-                        <div class="code-block-header"><span class="code-block-lang">C# · AgentFactory.cs</span></div>
-                        <pre><code>foreach (var toolName in skill.AllowedTools)
-{
-    var tool = serviceProvider.GetRequiredKeyedService&lt;ITool&gt;(toolName);
-    var aiTool = _toolConverter.Convert(tool, skill.AllowedOperations(toolName));
-    aiTools.Add(aiTool);
-}</code></pre>
+                        <div class="code-block-header"><span class="code-block-lang">C# · ToolChainBuilder.cs (simplified)</span></div>
+                        <pre><code>var tool = KeyedToolResolution.Resolve(_serviceProvider, toolName, out var constructionError);
+if (tool is null || constructionError is not null)
+    return null;                                 // logged; the name is skipped
+
+var aiTool = _toolConverter.Convert(tool);       // no operation filter is passed</code></pre>
                     </div>
 
                     <h2>From <code>ITool</code> to <code>AITool</code></h2>
@@ -160,11 +173,13 @@ services.AddKeyedSingleton&lt;ITool&gt;(RestrictedSearchTool.ToolName, (sp, _) =
     async (string operation, JsonElement? parametersJson, CancellationToken ct) =&gt;
     {
         if (!activeOperations.Contains(operation, StringComparer.OrdinalIgnoreCase))
-            return $"Error: Operation '{operation}' is not available.";
+            return new ConvertedToolFailure($"Error: Operation '{operation}' is not available. ...");
 
-        var parameters = ParseParameters(parametersJson);
+        var parameters = ToolParameters.FromJson(parametersJson);
         var result = await tool.ExecuteAsync(operation, parameters, ct);
-        return result.Success ? result.Output ?? "OK" : $"Error: {result.Error}";
+        return result.Success
+            ? (object)(result.Output ?? "OK")
+            : new ConvertedToolFailure($"Error: {result.Error}");
     },
     new AIFunctionFactoryOptions
     {
@@ -185,10 +200,11 @@ services.AddKeyedSingleton&lt;ITool&gt;(RestrictedSearchTool.ToolName, (sp, _) =
                         <div class="callout-body">
                             <div class="callout-title">Why two parameters and not a rich schema?</div>
                             <p style="margin: 0">
-                                <code>AIToolConverter</code> is a <em>generic fallback</em>. Its priority is 200 — the
-                                lowest. For tools that benefit from richer per-operation schemas, you can register a
-                                tool-specific converter at priority 100, and it'll be preferred. The fallback "two
-                                params + JSON" pattern keeps the surface uniform and tools self-contained — they
+                                <code>AIToolConverter</code> is the only <code>IToolConverter</code> registered, and every
+                                keyed tool goes through it. It declares a <code>Priority</code> of 200 (its own docs suggest
+                                tool-specific converters at 100), but nothing on the agent's tool path reads <code>Priority</code> (only a ConsoleUI demo sorts by it) or
+                                chooses between converters: <code>ToolChainBuilder</code> takes the single registered
+                                <code>IToolConverter</code>. The "two params + JSON" pattern keeps the surface uniform and tools self-contained — they
                                 document their operations in <code>SupportedOperations</code> rather than relying on
                                 bespoke schema code.
                             </p>
@@ -197,11 +213,14 @@ services.AddKeyedSingleton&lt;ITool&gt;(RestrictedSearchTool.ToolName, (sp, _) =
 
                     <h2>Operation filtering by skill</h2>
                     <p>
-                        A skill can declare not just which tools it can use but which <em>operations</em> within each
-                        tool. The converter respects this — only operations in the intersection of
-                        <code>skill.allowed-tools</code> and <code>tool.SupportedOperations</code> are exposed to the
-                        LLM. This is how a "read-only research" skill prevents the agent from invoking
-                        <code>file_system.write</code>.
+                        <code>AIToolConverter.Convert</code> accepts an optional <code>allowedOperations</code> list and,
+                        when given one, exposes only its intersection with <code>tool.SupportedOperations</code>.
+                        <strong>No production caller passes one</strong>, and the <code>operations</code> field of a
+                        SKILL.md <code>tools:</code> entry is parsed, but never used to filter operations. So skill-level operation filtering
+                        does not happen: a skill that lists only <code>read</code> for <code>file_system</code> still gets
+                        a tool that can <code>write</code>. To restrict operations today, use permission rules
+                        (<code>ConfigBasedRuleProvider</code>), which are checked only when governance enforcement is
+                        active (see the governor below), or keep write-capable tools out of the skill entirely.
                     </p>
 
                     <h2>The file system sandbox — case study</h2>
@@ -209,21 +228,20 @@ services.AddKeyedSingleton&lt;ITool&gt;(RestrictedSearchTool.ToolName, (sp, _) =
                         <code>FileSystemTool</code> (in <code>Infrastructure.AI/Tools/</code>) is the
                         <code>ITool</code> the agent calls; it delegates to <code>FileSystemService</code>, which
                         implements <code>IFileSystemService</code> and is the canonical example of why this
-                        architecture matters. Every operation goes through a path validator:
+                        architecture matters. Every operation goes through
+                        <code>SandboxedPathGuard.ResolveAndValidate</code>, which:
                     </p>
-                    <div class="code-block">
-                        <div class="code-block-header"><span class="code-block-lang">C# · sandbox check</span></div>
-                        <pre><code>private bool IsPathAllowed(string requestedPath)
-{
-    var absolute = Path.GetFullPath(requestedPath);
-    return _allowedBasePaths.Any(allowed =&gt;
-        absolute.StartsWith(Path.GetFullPath(allowed), StringComparison.OrdinalIgnoreCase));
-}</code></pre>
-                    </div>
+                    <ul>
+                        <li>rejects traversal patterns (<code>../../etc/passwd</code>), null bytes and shell metacharacters in the raw text;</li>
+                        <li>checks the path against the allowed base paths, resolving symlinks and junctions before comparing;</li>
+                        <li>checks the file's identity, so a hard link can't reach a protected file;</li>
+                        <li>for writes, also refuses system directories;</li>
+                        <li>returns the checked, link-free absolute path, and the caller opens that rather than the string it was given.</li>
+                    </ul>
                     <p>
-                        Allowed paths come from <code>AppConfig.Infrastructure.FileSystem.AllowedBasePaths</code>.
-                        Path traversal attacks (<code>../../etc/passwd</code>) are caught because
-                        <code>Path.GetFullPath</code> normalizes before comparison.
+                        Allowed paths come from <code>AppConfig.Infrastructure.FileSystem.AllowedBasePaths</code>
+                        (<code>[ "workspace" ]</code> by default in every host). Don't replace this with a hand-rolled
+                        prefix check: <code>/work/app-evil</code> starts with <code>/work/app</code>.
                     </p>
                     <div class="callout callout-warn">
                         <span class="callout-icon">!</span>
@@ -242,13 +260,14 @@ services.AddKeyedSingleton&lt;ITool&gt;(RestrictedSearchTool.ToolName, (sp, _) =
                     <p>
                         Tools discovered on external MCP servers do <em>not</em> go through <code>ITool</code>.
                         <code>McpToolProvider</code> casts the SDK's <code>McpClientTool</code> straight to
-                        <code>Microsoft.Extensions.AI.AITool</code> and hands the list to the agent — no wrapper class,
-                        no per-tool keyed DI. Once converted they sit alongside the internal tools in
+                        <code>Microsoft.Extensions.AI.AITool</code> — no <code>ITool</code> adapter, no per-tool keyed
+                        DI. Once converted they sit alongside the internal tools in
                         <code>ChatOptions.Tools</code>, so the agent doesn't know or care that
                         <code>github_create_issue</code> lives on a remote MCP server. Both internal
                         (<code>ITool</code>→<code>AITool</code>) and MCP (<code>McpClientTool</code>→<code>AITool</code>)
-                        tools are then wrapped by <code>GovernedAIFunction</code> (see below), so governance applies
-                        uniformly regardless of source. See <a href="08-mcp.html">MCP Server &amp; Client</a> for the
+                        tools are then wrapped by <code>GovernedAIFunction</code> (see below) — MCP tools first pass
+                        through <code>McpFailureNormalizingAIFunction</code>, which normalizes MCP failure results — so
+                        governance applies uniformly regardless of source. See <a href="08-mcp.html">MCP Server &amp; Client</a> for the
                         discovery flow.
                     </p>
 
@@ -258,15 +277,19 @@ services.AddKeyedSingleton&lt;ITool&gt;(RestrictedSearchTool.ToolName, (sp, _) =
                         <code>GovernedAIFunction</code> (<code>Application.AI.Common/Services/Tools/</code>). It derives
                         from <code>DelegatingAIFunction</code>, so the tool's name, description, and JSON schema pass
                         through unchanged; only the <em>invocation</em> is intercepted. This is the single chokepoint
-                        for the agent's autonomous tool calls. On each call, <code>InvokeCoreAsync</code> runs three
-                        ambient gates <strong>in order</strong>, then executes, then optionally scrubs:
+                        for the agent's autonomous tool calls. On each call it hands the call to
+                        <code>IToolCallAdmissionPipeline</code>, which runs six stages <strong>in order</strong>, then
+                        executes the tool, then bounds and sanitizes its output:
                     </p>
                     <table>
                         <thead><tr><th>#</th><th>Gate</th><th>What it does</th></tr></thead>
                         <tbody>
-                            <tr><td>1</td><td><code>IToolInvocationGovernor</code></td><td>Authorization. Chains permission resolution → graded-autonomy risk gate → capability enforcement → YAML policy. A denial returns the governor's model-facing message; the tool never runs. Opt-in via <code>GovernanceConfig.EnforceToolInvocation</code>.</td></tr>
-                            <tr><td>2</td><td><code>IToolClassificationGate</code></td><td>Purview data-classification DLP. A <code>Block</code> verdict returns a message instead of running; a <code>RedactOutput</code> verdict lets it run then scrubs the result. Opt-in via <code>AppConfig:AI:Governance:DataClassification:Mode</code> (<code>Off</code>/<code>Audit</code>/<code>Enforce</code>).</td></tr>
-                            <tr><td>3</td><td><code>IProgressEvaluator</code></td><td>Spin / no-progress guard. Halts a call when the agent is repeating identical invocations without progress.</td></tr>
+                            <tr><td>1</td><td><code>IAgentToolAuthorizationGate</code></td><td>Whether the executing agent's workload identity is permitted this tool at all.</td></tr>
+                            <tr><td>2</td><td><code>IToolInvocationGovernor</code></td><td>Chains permission resolution → graded-autonomy risk gate → capability enforcement → YAML policy (plus the bundle capability envelope). A denial returns the governor's model-facing message; the tool never runs. Runs only when governance enforcement is active: always on Execution API bundle runs (the run fails closed), and on ordinary agent turns only if <code>AppConfig:AI:Governance:EnforceToolInvocation</code> is <code>true</code>. It defaults to <code>false</code> and no shipped host sets it, so on ordinary turns the governor passes calls through.</td></tr>
+                            <tr><td>3</td><td><code>IToolClassificationGate</code></td><td>Purview data-classification DLP. A <code>Block</code> verdict returns a message instead of running; a <code>RedactOutput</code> verdict lets it run then scrubs the result. Opt-in via <code>AppConfig:AI:Governance:DataClassification:Mode</code> (<code>Off</code>/<code>Audit</code>/<code>Enforce</code>).</td></tr>
+                            <tr><td>4</td><td><code>IToolCallObserverChain</code></td><td>The host's own rules, last of the access gates, so they can only make the outcome stricter.</td></tr>
+                            <tr><td>5</td><td><code>IProgressEvaluator</code></td><td>Spin / no-progress guard. Halts a call when the agent is repeating identical invocations without progress.</td></tr>
+                            <tr><td>6</td><td><code>ICallOnceGate</code></td><td>Durable call-once enforcement for tools a skill declares <code>call-once-per-conversation</code> (host opt-in).</td></tr>
                         </tbody>
                     </table>
                     <div class="callout callout-warn">
@@ -279,8 +302,10 @@ services.AddKeyedSingleton&lt;ITool&gt;(RestrictedSearchTool.ToolName, (sp, _) =
                                 gating pipeline. <strong>Both were deleted in PR #90.</strong> They never fired in
                                 production: nothing implemented the <code>IToolRequest</code> marker they keyed on.
                                 Tool gating happens on the <em>execution</em> path via <code>GovernedAIFunction</code>,
-                                as above. All three gates are inert unless ambient <em>and</em> opt-in enabled
-                                (closed-by-default).
+                                as above. The two tool behaviors still registered, <code>ToolOutputCompressionBehavior</code>
+                                and <code>ResponseSanitizationBehavior</code>, key on the same marker, so they never run
+                                either. Several stages are opt-in (see the table);
+                                output bounding and sanitization (on by default) apply to every call whatever the gates decide.
                             </p>
                         </div>
                     </div>
@@ -293,26 +318,52 @@ services.AddKeyedSingleton&lt;ITool&gt;(RestrictedSearchTool.ToolName, (sp, _) =
                         The default is <code>Medium</code>, but tools should override it: a read-only lookup as
                         <code>Trivial</code>/<code>Low</code>, a tool that runs commands or touches production state as
                         <code>High</code>/<code>Critical</code>. The tier flows straight into the graded-autonomy
-                        engine (gate 1 above) — higher autonomy tiers may auto-approve low-radius tools while still
+                        engine (the governor, stage 2 above, when governance enforcement is active) — higher autonomy tiers may auto-approve low-radius tools while still
                         requiring human approval for high-radius ones — and it sets the severity when a call escalates.
                         <code>IToolRiskClassifier</code> / <code>ToolRiskClassifier</code> resolve the effective tier.
+                    </p>
+
+                    <h2>Capabilities and isolation</h2>
+                    <p>
+                        Two more <code>ITool</code> members describe what a tool may do to the machine.
+                        <code>RequiredCapabilities</code> is a <code>ToolCapability</code> flags value
+                        (<code>FileRead</code>, <code>FileWrite</code>, <code>NetworkAccess</code>, <code>Subprocess</code>,
+                        <code>EnvRead</code>, <code>DatabaseRead</code>, <code>DatabaseWrite</code>,
+                        <code>LlmInvocation</code>). The governor's <code>CapabilityEnforcer</code> compares it with the
+                        host's grant, <code>AppConfig:AI:SandboxCapabilities:DefaultGrantedCapabilities</code> (by default
+                        every capability except <code>EnvRead</code>), and denies a call whose tool requires a capability
+                        that isn't granted (a "capability violation").
+                    </p>
+                    <p>
+                        Know the limits of that check. It runs only when governance enforcement is active, so on ordinary
+                        agent turns in the shipped hosts it doesn't run at all. A tool that declares nothing (the default,
+                        <code>None</code>) always passes it, so declare honestly: a tool that writes files or calls the
+                        network must say so, or the check can never stop it. And a declaration is not confinement.
+                    </p>
+                    <p>
+                        <code>MinimumIsolation</code> (<code>None</code>, <code>Process</code>, <code>Container</code>) is
+                        the sandbox tier the tool asks for when the plan engine runs it as a tool step (on an ordinary agent turn it isn't consulted: the tool runs in-process, inside the host)
+                        (<code>ToolUseStepExecutor</code> raises <code>None</code> to <code>Process</code>). Only the
+                        <code>Container</code> tier (Docker) actually confines what the tool can touch; below it,
+                        capabilities are enforced by declaration only. The <code>Process</code> tier uses Windows Job
+                        Objects and is Windows-only.
                     </p>
 
                     <h2>Local plugin system</h2>
                     <p>
                         Beyond built-in tools and MCP-discovered tools, the harness supports <strong>local plugins</strong> —
                         external directories that bundle their own skills and MCP servers. Declare plugins in
-                        <code>appsettings.json</code>:
+                        <code>appsettings.json</code> under <code>AppConfig:AI:Plugins:Packages</code>:
                     </p>
                     <div class="code-block">
                         <div class="code-block-header"><span class="code-block-lang">json · appsettings.json (excerpt)</span></div>
                         <pre><code>"Plugins": {
-  "Declarations": [
+  "Packages": [
     {
-      "Id": "code-analysis",
+      "Name": "code-analysis",
       "Path": "./plugins/code-analysis",
-      "AllowedTools": ["file_system", "ast_parser"],
-      "DeniedTools": ["file_system_write"],
+      "AllowedTools": ["document_search", "tool_result_fetch"],
+      "DeniedTools": ["file_system"],
       "AutonomyLevel": "Supervised"
     }
   ]
@@ -322,8 +373,10 @@ services.AddKeyedSingleton&lt;ITool&gt;(RestrictedSearchTool.ToolName, (sp, _) =
                         Each plugin directory contains a <code>plugin.json</code> manifest that lists its skills and MCP
                         server endpoints. At startup, <code>IPluginLoader</code> reads the manifest,
                         <code>IPluginManifestReader</code> parses it, and <code>IPluginRegistry</code> tracks the loaded
-                        plugins. Skills from plugins are loaded as <strong>Injected</strong> mode — they receive all MCP
-                        tools from their plugin's servers automatically.
+                        plugins. A plugin skill runs in <strong>Injected</strong> mode only when it declares neither
+                        <code>tools:</code> nor <code>allowed-tools</code>; it then receives every configured MCP server's
+                        tools (not only its own plugin's), filtered by the plugin's boundary. A plugin skill that declares
+                        tools runs in Managed mode, filtered by the same boundary.
                     </p>
                     <div class="callout callout-warn">
                         <span class="callout-icon">!</span>
@@ -334,7 +387,9 @@ services.AddKeyedSingleton&lt;ITool&gt;(RestrictedSearchTool.ToolName, (sp, _) =
                                 <code>DeniedTools</code> is stronger — it's <strong>bypass-immune</strong>, meaning
                                 even auto-approve modes and Autonomous autonomy tiers cannot override it. Use
                                 DeniedTools for hard security boundaries (e.g. preventing a third-party plugin from
-                                writing files). <code>AutonomyLevel</code> sets the permission tier for the plugin's
+                                reading or writing files). Entries match tool names, and every <code>DeniedTools</code> entry must name a real
+                                tool: one that matches nothing makes the harness fail closed and give the plugin's skills no tools at all.
+                                <code>AutonomyLevel</code> sets the permission tier for the plugin's
                                 tool calls. See <a href="10-observability.html">Observability &amp; Safety</a> for
                                 how this integrates with the permission resolver.
                             </p>
@@ -356,48 +411,41 @@ services.AddKeyedSingleton&lt;ITool&gt;(RestrictedSearchTool.ToolName, (sp, _) =
                     <p>
                         Tools can return large outputs — a diagnostic dump, a JSON API response, or a verbose
                         XML document. Sending all of this to the LLM wastes tokens and can exceed context limits.
-                        The <code>ToolOutputCompressionBehavior</code> MediatR pipeline behavior solves this by
-                        compressing tool outputs before they reach the agent.
+                        Tool output is handled on the live tool path by <code>ToolCallAdmissionPipeline</code>: output
+                        over 50,000 characters
+                        (<code>AppConfig.AI.ContextManagement.ToolResultStorage.PerResultCharLimit</code>) is cut, and the
+                        agent can fetch the remainder with <code>tool_result_fetch</code>. Output is also sanitized
+                        (credential redaction, injection scrubbing, exfiltration-URL detection) in
+                        <code>SanitizeOrRedact</code>. This is on by default: the real sanitizer is registered whenever any governance kernel flag is on (<code>EnableResponseSanitization</code> defaults to <code>true</code>, and the shipped hosts also set <code>EnableMcpSecurity</code>), so setting <code>EnableResponseSanitization</code> to <code>false</code> alone does not turn it off.
                     </p>
-                    <p>
-                        How it works: each tool declares an <code>OutputCategory</code> (of type
-                        <code>ToolOutputCategory</code>), or leaves it <code>null</code> and lets
-                        <code>ContentTypeDetector</code> sniff the output at runtime. Based on the category, a strategy
-                        is selected:
-                    </p>
-                    <table>
-                        <thead><tr><th>Category</th><th>What it does</th></tr></thead>
-                        <tbody>
-                            <tr><td><code>Json</code></td><td>Structural compression of JSON — removes redundant keys, collapses arrays, preserves schema</td></tr>
-                            <tr><td><code>FileContent</code></td><td>Trims large file dumps, keeping the head/tail and structurally significant regions</td></tr>
-                            <tr><td><code>SearchResults</code></td><td>Keeps the top-ranked hits and prunes low-signal result padding</td></tr>
-                            <tr><td><code>Tabular</code></td><td>Compresses row-heavy tabular output while preserving the column shape</td></tr>
-                            <tr><td><code>FreeText</code></td><td>Sentence-boundary truncation with optional LLM summarization fallback</td></tr>
-                        </tbody>
-                    </table>
-                    <p>
-                        Compression only triggers when the output exceeds a token threshold — the global
-                        <code>ToolOutputCompressionConfig.DefaultTokenThreshold</code> (default <strong>2000
-                        tokens</strong>, under <code>AppConfig.AI.ToolOutputCompression</code>), or a per-tool override
-                        via <code>ITool.CompressionTokenThreshold</code>. Below that, tool output passes through
-                        unchanged. When <code>LlmFallbackEnabled</code> is set, an economy-tier model summarizes
-                        <code>FreeText</code> that heuristics can't shrink enough.
-                    </p>
+                    <div class="callout callout-warn">
+                        <span class="callout-icon">!</span>
+                        <div class="callout-body">
+                            <div class="callout-title">Content-type compression is not live</div>
+                            <p style="margin: 0">
+                                The <code>ToolOutputCompressionBehavior</code> MediatR behavior — per-category strategies
+                                (<code>Json</code>, <code>FileContent</code>, <code>SearchResults</code>, <code>Tabular</code>,
+                                <code>FreeText</code>), <code>ContentTypeDetector</code>, and the
+                                <code>ToolOutputCompressionConfig.DefaultTokenThreshold</code> — acts only on
+                                <code>IToolRequest</code>, which no production request implements, so it never runs. Setting
+                                <code>OutputCategory</code> or <code>CompressionTokenThreshold</code> on a tool has no effect today.
+                            </p>
+                        </div>
+                    </div>
 
                     <div class="callout callout-warn">
                         <span class="callout-icon">!</span>
                         <div class="callout-body">
                             <div class="callout-title">The hard ceiling and tool_result_fetch</div>
                             <p style="margin: 0">
-                                Compression is a best-effort shrink, not a guarantee. Output still over the final
-                                character ceiling after compression is truncated by <code>ToolCallAdmissionPipeline</code>
+                                Output over the character ceiling is truncated by <code>ToolCallAdmissionPipeline</code>
                                 and marked with <code>[tool output truncated — retrieve the rest in pages with
                                 tool_result_fetch, id=...]</code>. The agent calls <code>tool_result_fetch</code> with
                                 that id to page through the rest — each call returns one bounded page, scoped to its
                                 own conversation, and a page that isn't the last one carries its own trailer naming
                                 the <code>offset</code> to pass on the next call. A different conversation's id always
                                 reads back as "not found." Spilled results also expire: a background sweep reclaims
-                                them after a grace period (24 hours by default, configurable via
+                                them after a grace period (7 days by default, configurable via
                                 <code>AppConfig.AI.ContextManagement.ToolResultRetention</code>), after which the id
                                 reads back "not found" the same way. And spill itself is capped at
                                 <code>ToolResultStorageConfig.MaxSpillChars</code> (5,000,000 characters by default) —
@@ -415,7 +463,7 @@ services.AddKeyedSingleton&lt;ITool&gt;(RestrictedSearchTool.ToolName, (sp, _) =
                             <tr><td>RAG retrieval tool (<code>document_search</code>)</td><td><code>Infrastructure.AI/Tools/DocumentSearchTool.cs</code></td></tr>
                             <tr><td>MCP-discovered tools</td><td>Cast to <code>AITool</code> by <code>McpToolProvider</code> (not <code>ITool</code>)</td></tr>
                             <tr><td>Plugin-provided tools</td><td>Plugin's local directory; loaded via <code>IPluginLoader</code></td></tr>
-                            <tr><td>Tool output compression</td><td><code>ToolOutputCompressionBehavior</code> (MediatR pipeline behavior)</td></tr>
+                            <tr><td>Content-type compression (inactive)</td><td><code>ToolOutputCompressionBehavior</code> (MediatR pipeline behavior; keys on <code>IToolRequest</code>, so it never runs)</td></tr>
                             <tr><td>Hard-ceiling truncation, spill &amp; retrieval marker</td><td><code>Application.AI.Common/Services/Governance/ToolCallAdmissionPipeline.cs</code></td></tr>
                             <tr><td>Retrieval tool (<code>tool_result_fetch</code>)</td><td><code>Infrastructure.AI/Tools/ToolResultFetchTool.cs</code></td></tr>
                             <tr><td>Tool DI registration</td><td><code>Infrastructure.AI/DependencyInjection.Tools.cs</code></td></tr>

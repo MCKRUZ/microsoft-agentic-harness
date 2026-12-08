@@ -68,17 +68,26 @@
                     </p>
 
                     <div class="code-block">
-                        <div class="code-block-header"><span class="code-block-lang">C# · Domain.Common/Result.cs</span></div>
-                        <pre><code>public sealed record Result&lt;T&gt;
+                        <div class="code-block-header"><span class="code-block-lang">C# · Domain.Common/Result.cs (excerpt)</span></div>
+                        <pre><code>public class Result
 {
     public bool IsSuccess { get; }
-    public T? Value { get; }
-    public string? Error { get; }
-    public IReadOnlyList&lt;string&gt; ValidationErrors { get; }
+    public IReadOnlyList&lt;string&gt; Errors { get; }
+    public ResultFailureType FailureType { get; }   // General, Validation, NotFound, Unauthorized, ...
+}
 
-    public static Result&lt;T&gt; Success(T value)                  =&gt; new(true, value, null, []);
-    public static Result&lt;T&gt; Fail(string error)                =&gt; new(false, default, error, []);
-    public static Result&lt;T&gt; ValidationFailure(IReadOnlyList&lt;string&gt; errors) =&gt; new(false, default, null, errors);
+public sealed class Result&lt;T&gt; : Result
+{
+    public T? Value { get; }
+
+    public static Result&lt;T&gt; Success(T value) =&gt; new(true, value);
+    public new static Result&lt;T&gt; Fail(params string[] errors) =&gt; ...;
+    public new static Result&lt;T&gt; ValidationFailure(IReadOnlyList&lt;string&gt; errors) =&gt; ...;
+    public new static Result&lt;T&gt; NotFound(string reason) =&gt; ...;
+    // also Unauthorized, Forbidden, ContentBlocked, PermissionRequired,
+    // GovernanceBlocked, PendingApproval, Conflict
+
+    public static implicit operator Result&lt;T&gt;(T value) =&gt; Success(value);
 }</code></pre>
                     </div>
 
@@ -140,8 +149,9 @@ throw new ValidationException(failures);  // fallback for non-Result handlers</c
                         <li><code>AuditTrailBehavior</code> — records the request for the tamper-evident audit chain.</li>
                         <li><code>PromptInjectionBehavior</code>, <code>ContentSafetyBehavior</code> — the safety stack on the way in: the local prompt-injection scan first, then content moderation of the request input (allow-all unless Azure AI Content Safety is configured).</li>
                         <li><code>TokenBudgetBehavior</code>, <code>HookBehavior</code>, <code>RetrievalAuditBehavior</code> — enforce the per-turn token budget, run lifecycle hooks, and audit RAG retrievals.</li>
-                        <li><code>ResponseSanitizationBehavior</code>, <code>ToolOutputCompressionBehavior</code> — post-execution: scrub the response and compress large tool output.</li>
+                        <li><code>ResponseSanitizationBehavior</code>, <code>ToolOutputCompressionBehavior</code> — registered, but they act only on requests implementing <code>IToolRequest</code>, which no production request implements, so they never run. Tool output is handled on the live tool path by <code>ToolCallAdmissionPipeline</code> instead: output over 50,000 characters is cut, and the agent can fetch the remainder with <code>tool_result_fetch</code>; output is sanitized (credential redaction, injection scrubbing, exfiltration-URL detection), on by default (the real sanitizer is registered whenever any governance kernel flag is on, so turning off <code>EnableResponseSanitization</code> alone does not disable it).</li>
                         <li><code>KnowledgeExtractionBehavior</code>, <code>WorkEpisodeCaptureBehavior</code>, <code>SkillEffectivenessTrackingBehavior</code> — post-turn, fire-and-forget knowledge/episode/effectiveness capture.</li>
+                        <li><code>SkillEvidenceCaptureBehavior</code> — post-turn: records how each skill on the turn performed, as evidence for later skill edits (opt-in; no model call).</li>
                         <li><code>PromptUsageTrackingBehavior</code> — records prompt/token usage metrics.</li>
                     </ul>
 
@@ -155,10 +165,18 @@ throw new ValidationException(failures);  // fallback for non-Result handlers</c
                                 <strong>removed in PR #90</strong> — they keyed on an <code>IToolRequest</code>
                                 marker that nothing implemented, so they never fired. Live tool gating runs on the
                                 <em>tool-execution</em> path instead: every agent tool is wrapped by
-                                <code>GovernedAIFunction</code>, whose <code>InvokeCoreAsync</code> applies three
-                                ambient, opt-in gates in order — <code>IToolInvocationGovernor</code> (authorization),
-                                <code>IToolClassificationGate</code> (Purview data-classification DLP), and
-                                <code>IProgressEvaluator</code> (spin / no-progress guard) — then executes the tool.
+                                <code>GovernedAIFunction</code>, whose <code>InvokeCoreAsync</code> hands the call to
+                                <code>IToolCallAdmissionPipeline</code> — one ordered chain shared by every path that can
+                                reach a tool — which runs six stages before the tool executes:
+                                <code>IAgentToolAuthorizationGate</code> (is the agent's workload identity permitted the tool),
+                                <code>IToolInvocationGovernor</code> (permission, autonomy risk, capability envelope, YAML
+                                policy — armed only when governance enforcement is active: always on Execution API bundle
+                                runs, and on ordinary turns only if <code>AppConfig:AI:Governance:EnforceToolInvocation</code>
+                                is <code>true</code>, default <code>false</code>),
+                                <code>IToolClassificationGate</code> (Purview data-classification DLP, opt-in),
+                                <code>IToolCallObserverChain</code> (the host's own rules),
+                                <code>IProgressEvaluator</code> (spin / no-progress guard) and
+                                <code>ICallOnceGate</code> (durable call-once enforcement).
                             </p>
                         </div>
                     </div>
@@ -169,8 +187,8 @@ throw new ValidationException(failures);  // fallback for non-Result handlers</c
                         we use a factory rather than expanding the constructor of every consumer. The two big ones:
                     </p>
 
-                    <div class="def"><div class="def-term"><code>AgentFactory</code></div><div class="def-desc">Builds a fully-configured <code>AIAgent</code>: loads the skill, resolves tools, wires OTel, applies function invocation limits. Consumers call <code>factory.Create(skillId)</code>; everything else is internal.</div></div>
-                    <div class="def"><div class="def-term"><code>ChatClientFactory</code></div><div class="def-desc">Builds an LLM chat client based on <code>ClientType</code> — Azure OpenAI, OpenAI, AI Foundry, or Azure AI Inference. Decorates with retries, timeouts, observability.</div></div>
+                    <div class="def"><div class="def-term"><code>AgentFactory</code></div><div class="def-desc">Builds a fully-configured <code>AIAgent</code>: loads the skill, resolves tools, wires OTel, applies function invocation limits. Consumers call <code>CreateAgentFromSkillAsync(skillId, ct)</code>; everything else is internal.</div></div>
+                    <div class="def"><div class="def-term"><code>ChatClientFactory</code></div><div class="def-desc">Builds the provider chat client for an <code>AIAgentFrameworkClientType</code> — nine types: <code>AzureOpenAI</code>, <code>OpenAI</code>, <code>AzureAIInference</code>, <code>PersistentAgents</code>, <code>Anthropic</code>, <code>AnthropicDirect</code>, <code>FoundryDirectResponses</code>, <code>Echo</code>, and <code>FoundryResponses</code> (which yields an <code>AIAgent</code>, not a chat client, so it is built through <code>AgentFactory</code>). Configures each provider's SDK client (<code>GetChatClientWithoutProviderRetryAsync</code> turns the SDK's own retry off); <code>AgentFactory</code> adds function invocation and OpenTelemetry around the client.</div></div>
                     <div class="def"><div class="def-term"><code>AgentExecutionContextFactory</code></div><div class="def-desc">Builds the per-turn execution context — conversation IDs, observability session, ambient services.</div></div>
 
                     <div class="callout callout-tip">
@@ -187,14 +205,14 @@ throw new ValidationException(failures);  // fallback for non-Result handlers</c
                     </div>
 
                     <h2>4 · Immutability everywhere</h2>
-                    <p>Almost every Domain type is a <code>record</code> with <code>init</code>-only properties. Collections expose <code>IReadOnlyList&lt;T&gt;</code>. Mutation happens via <code>with</code> expressions that produce new instances.</p>
+                    <p>Almost every Domain type is a <code>record</code> with <code>init</code>-only properties. Collections expose <code>IReadOnlyList&lt;T&gt;</code>. Mutation happens via <code>with</code> expressions that produce new instances. (Exceptions exist: <code>SkillDefinition</code>, for one, is a mutable class filled in by the skill parser.)</p>
                     <div class="code-block">
-                        <div class="code-block-header"><span class="code-block-lang">C# · idiom</span></div>
+                        <div class="code-block-header"><span class="code-block-lang">C# · idiom (Domain.AI/Agents/SubagentDefinition.cs)</span></div>
                         <pre><code>// Don't:
-skill.Instructions = "new instructions";   // won't compile — init-only
+definition.MaxTurns = 20;   // won't compile — init-only
 
 // Do:
-var updated = skill with { Instructions = "new instructions" };</code></pre>
+var updated = definition with { MaxTurns = 20 };</code></pre>
                     </div>
                     <p>This is a huge win in agent code: when multiple turns of a conversation share state, immutability ensures one turn can't accidentally mutate a value another turn is reading.</p>
 
@@ -202,11 +220,12 @@ var updated = skill with { Instructions = "new instructions" };</code></pre>
                     <p>We covered this on <a href="06-tools.html">Tools &amp; Keyed DI</a>. The same pattern is used for:</p>
                     <ul>
                         <li><strong>Tools</strong> — keyed by tool name (<code>"file_system"</code>).</li>
-                        <li><strong>Tool converters</strong> — keyed by priority.</li>
-                        <li><strong>Rerankers</strong> — keyed by strategy (<code>"AzureSemantic"</code>, <code>"CrossEncoder"</code>, <code>"NoOp"</code>).</li>
-                        <li><strong>Chat clients</strong> — keyed by <code>ClientType</code>.</li>
-                        <li><strong>Content providers, state stores, audit stores</strong> — anywhere you might have multiple implementations of the same interface coexisting.</li>
+                        <li><strong>Rerankers</strong> — keyed by strategy (<code>"azure_semantic"</code>, <code>"cross_encoder"</code>, <code>"none"</code>). Despite its name, <code>cross_encoder</code> asks an LLM (the <code>"reranking"</code> operation) to score each query/chunk pair; it is not a cross-encoder model.</li>
+                        <li><strong>RAG and graph back ends</strong> — vector stores (<code>"azure_ai_search"</code>, <code>"faiss"</code>), chunking services (<code>"structure_aware"</code>, <code>"fixed_size"</code>, <code>"semantic"</code>) and knowledge-graph stores (<code>"in_memory"</code>, <code>"postgresql"</code>, <code>"neo4j"</code>), each picked by the provider name in config.</li>
+                        <li><strong>Plan step executors</strong> — keyed by <code>StepType</code>; <strong>approval strategies</strong> — keyed by <code>ApprovalStrategyType</code>.</li>
+                        <li><strong>State and audit stores</strong> (e.g. <code>IWorkEpisodeStore</code>, <code>ILearningsStore</code>, <code>ISkillEvidenceStore</code>, <code>IDriftBaselineStore</code>, <code>IMemoryAuditSink</code>) — anywhere you might have multiple implementations of the same interface coexisting.</li>
                     </ul>
+                    <p>Two families are deliberately <em>not</em> keyed. <strong>Tool converters</strong>: a single <code>IToolConverter</code> (<code>AIToolConverter</code>) is registered; the interface carries a <code>Priority</code>, but nothing on the agent's tool path reads it: <code>ToolChainBuilder</code> uses the single registered converter. <strong>Chat clients</strong>: <code>IChatClientFactory</code> picks the provider with a switch on <code>AIAgentFrameworkClientType</code>.</p>
 
                     <h2>6 · Options pattern with <code>IOptionsMonitor</code></h2>
                     <p>
