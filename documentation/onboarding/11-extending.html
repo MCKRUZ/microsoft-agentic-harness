@@ -389,23 +389,22 @@ You are the team's automated code review assistant. For each pull request:
                         </li>
 
                         <li class="step">
-                            <div class="step-title">Register the autonomy tier policy (if non-default)</div>
-                            <p>If this agent should run with a tighter or looser permission set than the default, add a tier policy to <code>appsettings.json</code>:</p>
+                            <div class="step-title">Give the agent its tool permissions</div>
+                            <p>A review bot should read code and never change it. Say so in <code>AppConfig:AI:Permissions:Rules</code>, one entry per decision. Each entry names the agents it applies to (empty means every agent), a tool, the operations of that tool (empty means all of them) and a <code>Behavior</code> of <code>Allow</code>, <code>Ask</code> or <code>Deny</code>:</p>
                             <div class="code-block">
                                 <div class="code-block-header"><span class="code-block-lang">json</span></div>
                                 <pre><code>"Permissions": {
-  "TierPolicies": {
-    "Supervised": {
-      "DefaultBehavior": "Ask",
-      "ToolOverrides": {
-        "file_system": "Allow",
-        "git_log": "Allow",
-        "git_diff": "Allow"
-      }
-    }
-  }
+  "Rules": [
+    { "Agents": [ "code-review-bot" ], "Tool": "file_system", "Behavior": "Deny" },
+    { "Agents": [ "code-review-bot" ], "Tool": "file_system",
+      "Operations": [ "read", "list", "search", "exists" ], "Behavior": "Allow" }
+  ]
 }</code></pre>
                             </div>
+                            <p>The first entry refuses every <code>file_system</code> operation. The second names the four reading operations, so it outranks the first for those four. Today <code>write</code> is the only operation left refused, and any operation the tool gains later is refused too, until you name it.</p>
+                            <p>The harness enforces these on every tool call once <code>AppConfig:AI:Governance:EnforceToolInvocation</code> is <code>true</code>: whether the call comes from an agent turn, a plan step or the Execution API's direct invocation. A rule beats the autonomy tier's default for the calls it names, in both directions: the <code>Allow</code> lets the bot read without asking even when its tier asks about everything, and the <code>Deny</code> refuses a write even when its tier allows everything. Three things still apply on top. Safety gates still ask a human before an allowed operation touches <code>.git/</code>, <code>.claude/</code>, <code>.ssh/</code> or <code>.env</code> paths. A plugin's <code>DeniedTools</code> still refuse. A bundle's capability envelope still caps what the call may do.</p>
+                            <p>When several rules match one call, the one naming the tool most narrowly wins, then the one naming an operation, then the most restrictive. The host refuses to start if an entry names an operation the tool does not have, so a misspelt <code>"wirte"</code> fails loudly instead of denying nothing.</p>
+                            <p>Don't use <code>TierPolicies</code>' <code>ToolOverrides</code> to grant a tool. An override can only tighten a tier (<code>Deny</code>, or <code>Ask</code> under an <code>Allow</code> tier); an <code>Allow</code> override never changes an outcome, and the host logs a warning about one at startup. If graded autonomy (<code>Permissions:GradedAutonomy</code>) is on, its risk check still judges the tool as a whole, not per operation, and can only tighten.</p>
                         </li>
 
                         <li class="step">

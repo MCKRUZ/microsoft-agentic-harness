@@ -1,5 +1,6 @@
 using Application.AI.Common.Interfaces.Escalation;
 using Domain.AI.Governance;
+using Domain.AI.Permissions;
 
 namespace Application.AI.Common.Interfaces.Governance;
 
@@ -54,6 +55,13 @@ public interface IToolInvocationGovernor
     /// an empty request are not interchangeable. Forwarded to
     /// <c>ICapabilityEnforcer.EnforceAsync</c>, the only stage that reads it.
     /// </param>
+    /// <param name="operation">
+    /// The operation the call asks for and the parameters it passes to it, read by the dispatching code
+    /// from the values it dispatches — see <see cref="ToolCallAdmissionRequest.Operation"/>. Forwarded to
+    /// the permission resolver, where operation-scoped rules match against it and path safety gates
+    /// inspect its parameters, and used to key repeated-denial tracking. Null for a capability gate
+    /// such as <c>llm_call</c>, which has no operation and no data surface.
+    /// </param>
     /// <remarks>
     /// <paramref name="arguments"/> is optional so the callers that authorize by capability name
     /// rather than by a model-supplied argument set — the plan-step executors — are unaffected.
@@ -63,7 +71,8 @@ public interface IToolInvocationGovernor
         CancellationToken cancellationToken,
         IReadOnlyDictionary<string, object?>? arguments = null,
         ToolCompositionTaint? composition = null,
-        Domain.AI.Sandbox.ToolCallResourceRequest? resourceRequest = null);
+        Domain.AI.Sandbox.ToolCallResourceRequest? resourceRequest = null,
+        ToolCallOperation? operation = null);
 }
 
 /// <summary>

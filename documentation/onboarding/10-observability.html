@@ -129,6 +129,17 @@
                         source, and you'll see the conversation timeline span-by-span. Any other OTLP-compatible trace
                         viewer works too; point the endpoint at it instead.
                     </p>
+                    <p>
+                        Every host exports this way, not only the web host: the console app, EvalRunner, ExecutionApi
+                        and FoundryHost send their traces and metrics to the same endpoint, and flush what is pending
+                        when they exit. That flush gets at most one second, so a console run with no collector, or a
+                        slow one, still exits promptly; whatever could not be sent in time is dropped. The collector keeps telemetry only from the harness's own hosts, listed by
+                        <code>service.name</code> in <code>scripts/otel-collector/config.yaml</code>
+                        (<code>filter/app_only</code>), and drops other applications on the machine. A new host
+                        must be added to that list. Search Tempo by service name, such as
+                        <code>Presentation.ConsoleUI</code>, to see one host's runs. The Grafana dashboards do not
+                        filter by host, so console activity appears there alongside AgentHub's.
+                    </p>
 
                     <h3>The PostgreSQL audit store</h3>
                     <p>
@@ -252,7 +263,8 @@
                                 existing in the tenant is not enough — it must be assigned to a user. Until it is, the
                                 service accepts requests and throws the telemetry away, so the agent simply never
                                 appears. <strong>And a host that is not listed in
-                                <code>WebTelemetryProjects</code> cannot export at all</strong>, because the exporter
+                                <code>WebTelemetryProjects</code> cannot export to Agent 365 at all</strong> (its OTLP
+                                export to your own collector is unaffected), because the Agent 365 exporter
                                 attaches to a pipeline only that host shape builds. The harness refuses to boot in that
                                 case rather than letting you debug a missing dashboard row; today only
                                 <code>Presentation.AgentHub</code> lists itself, so ExecutionApi and FoundryHost must

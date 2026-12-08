@@ -145,7 +145,7 @@ public sealed class ToolEvidenceAgentViewTests : IDisposable
             .Returns(ValueTask.FromResult(ToolInvocationDecision.Allow()));
         var governor = new Mock<IToolInvocationGovernor>();
         governor.Setup(g => g.AuthorizeAsync(
-                It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+                It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .Returns(ValueTask.FromResult(ToolInvocationDecision.Allow()));
         var classification = new Mock<IToolClassificationGate>();
         classification.Setup(g => g.EvaluateAsync(

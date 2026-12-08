@@ -18,15 +18,18 @@ public interface IToolPermissionService
     /// </summary>
     /// <param name="agentId">The agent requesting access.</param>
     /// <param name="toolName">The tool name or key.</param>
-    /// <param name="operation">Optional operation within the tool (e.g., "read", "write").</param>
-    /// <param name="parameters">Optional tool execution parameters (may contain file paths for safety gate checks).</param>
+    /// <param name="call">
+    /// The operation the call asks for and the parameters it passes to it. Operation-scoped rules match
+    /// against its name and path safety gates inspect its parameters; see <see cref="ToolCallOperation"/>
+    /// for how an unreadable name or unreadable parameters are treated. Null for a call with no operation
+    /// and no data surface (a capability gate), which no operation-scoped rule and no safety gate matches.
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A <see cref="PermissionDecision"/> containing the behavior, reason, and matched rule.</returns>
     ValueTask<PermissionDecision> ResolvePermissionAsync(
         string agentId,
         string toolName,
-        string? operation = null,
-        IReadOnlyDictionary<string, object?>? parameters = null,
+        ToolCallOperation? call = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>

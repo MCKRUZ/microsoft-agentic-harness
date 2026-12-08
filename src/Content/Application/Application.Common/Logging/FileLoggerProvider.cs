@@ -53,6 +53,7 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
     private readonly IExternalScopeProvider? _scopeProvider;
     private readonly IOwnerOnlyDirectoryCreator _directoryCreator;
     private readonly object _lock = new();
+    private readonly LogDrainThread _drain;
 
     private static readonly JsonSerializerOptions ManifestJsonOptions = new()
     {
@@ -62,8 +63,6 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
 
     private StreamWriter? _structuredWriter;
     private StreamWriter? _consoleWriter;
-    private Thread? _backgroundThread;
-    private CancellationTokenSource? _cts;
     private string? _currentRunId;
     private string? _currentRunRoot;
     private int _logEntryCount;
@@ -96,6 +95,7 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
         _config = config;
         _directoryCreator = directoryCreator;
         _scopeProvider = scopeProvider;
+        _drain = new LogDrainThread(_lock);
     }
 
     /// <inheritdoc />
@@ -110,8 +110,12 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
     /// <param name="phase">Optional phase name for subdirectory organization.</param>
     public void StartNewRun(string runId, string? phase = null)
     {
+        // Stop the previous run's drain thread BEFORE taking the lock: it needs the lock to finish (see LogDrainThread.Stop).
+        _drain.Stop();
+
         lock (_lock)
         {
+            _drain.Abandon();
             CloseCurrentRun();
 
             var basePath = _config.CurrentValue.LogsBasePath;
@@ -144,13 +148,7 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
 
             _currentRunId = runId;
             _logEntryCount = 0;
-            _cts = new CancellationTokenSource();
-            _backgroundThread = new Thread(ProcessMessageQueue)
-            {
-                IsBackground = true,
-                Name = $"FileLogger-{runId}"
-            };
-            _backgroundThread.Start();
+            _drain.Start($"FileLogger-{runId}", ProcessMessageQueue);
         }
     }
 
@@ -161,8 +159,11 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
     /// <param name="manifest">The run manifest to serialize.</param>
     public void CompleteRun(RunManifest? manifest = null)
     {
+        _drain.Stop();
+
         lock (_lock)
         {
+            _drain.Abandon();
             try
             {
                 FlushPendingMessages();
@@ -199,11 +200,11 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
             Interlocked.Increment(ref _logEntryCount);
     }
 
-    private void ProcessMessageQueue()
+    private void ProcessMessageQueue(CancellationToken token)
     {
         try
         {
-            foreach (var (structured, console) in _messageQueue.GetConsumingEnumerable(_cts!.Token))
+            foreach (var (structured, console) in _messageQueue.GetConsumingEnumerable(token))
             {
                 lock (_lock)
                 {
@@ -247,11 +248,9 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
         }
     }
 
+    /// <summary>Disposes the current run's output files. Callers hold <c>_lock</c> and have stopped the drain thread.</summary>
     private void CloseCurrentRun()
     {
-        _cts?.Cancel();
-        _backgroundThread?.Join(TimeSpan.FromSeconds(2));
-
         _structuredWriter?.Dispose();
         _consoleWriter?.Dispose();
         _structuredWriter = null;
@@ -260,8 +259,6 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
         if (_currentRunRoot is not null)
             LogRunFolder.EndRun(_currentRunRoot);
         _currentRunRoot = null;
-        _cts?.Dispose();
-        _cts = null;
     }
 
     /// <inheritdoc />
@@ -275,7 +272,10 @@ public sealed class FileLoggerProvider : ILoggerProvider, IStoreRetentionPeriod
             return;
 
         CompleteRun();
-        _messageQueue.Dispose();
+
+        // A drain thread from any run that outlived its stop may still be reading the queue; see LogDrainThread.
+        if (!_drain.ThreadOutlivedStop)
+            _messageQueue.Dispose();
     }
 
     private int _disposed;

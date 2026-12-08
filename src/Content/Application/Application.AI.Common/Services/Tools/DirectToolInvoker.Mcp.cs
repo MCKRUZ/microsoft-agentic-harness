@@ -194,7 +194,9 @@ public sealed partial class DirectToolInvoker
         // sends none for one either, so a scoped profile treats this call the same on both surfaces.
         return await AdmitInvokeAndReportAsync<object?>(
             admissionPipeline,
-            new ToolCallAdmissionRequest(request.ToolName, request.Arguments, CountsTowardLoopDetection: false),
+            new ToolCallAdmissionRequest(
+                request.ToolName, request.Arguments, CountsTowardLoopDetection: false,
+                Operation: ToolCallOperationReader.Read(request.Arguments)),
             effectiveTimeout,
             McpReportedBy,
             sw,

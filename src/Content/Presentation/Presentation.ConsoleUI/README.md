@@ -153,6 +153,7 @@ Uses the same `appsettings.json` structure as AgentHub. Key settings:
         "Endpoint": "-- set via user-secrets --",
         "ApiKey": "-- set via user-secrets --"
       },
+      "Agents": { "BasePath": "agents" },
       "Skills": { "BasePath": "skills" },
       "McpServers": { "Servers": [] }
     },
