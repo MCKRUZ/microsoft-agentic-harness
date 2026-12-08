@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Text.RegularExpressions;
 using Application.AI.Common.Interfaces.Telemetry;
 using Domain.AI.Telemetry.Redaction;
+using static Infrastructure.AI.Security.SecretRuleFragments;
 using static Infrastructure.AI.Telemetry.Redaction.RuleBoundary;
 
 namespace Infrastructure.AI.Telemetry.Redaction;
@@ -298,7 +299,7 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
         // Code names members after these settings (`options.Password = default;`); a value that is a
         // language keyword such as `default` or `null` is code, not a credential (CodeKeywordValue).
         b.Add(Compile(RedactionCategory.Generic,
-            @"(?i)(AccountKey|Password|pwd|SharedAccessKey)\s*(?:(?:==|=>)(?=\S)|=(?![=>]))\s*" + CodeKeywordValue
+            @"(?i)(AccountKey|Password|pwd|SharedAccessKey)\s*" + ConnectionStringOperator + @"\s*" + CodeKeywordValue
                 + @"(?!\[REDACTED(?::[A-Za-z]+)?\](?![^;""'\s]))[^;""'\s]+",
             "$1=[REDACTED]"));
 
@@ -315,22 +316,12 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
 
         // Besides `=` and `:`, the rule recognises `:=`, `=>` and comparison operators in front of a value.
         b.Add(Compile(RedactionCategory.Generic,
-            @"(?i)(api[_-]?key|access[_-]?token|secret[_-]?key)\s*(?::=|(?>===|!==?|=>|==)(?=\s*[""']|\S)|=(?![=>])|:(?!=))\s*"
+            @"(?i)(api[_-]?key|access[_-]?token|secret[_-]?key)\s*" + AssignmentOperator + @"\s*"
                 + CodeKeywordValue + @"(?!\[REDACTED(?::[A-Za-z]+)?\](?!\S))\S+",
             "$1=[REDACTED]"));
 
         return b.ToImmutable();
     }
-
-    /// <summary>
-    /// A lookahead that refuses a value that is wholly a language keyword, the way ordinary code assigns
-    /// one to a member named after a credential setting. The keywords are <c>default</c>, <c>null</c>,
-    /// <c>true</c>, <c>false</c>, <c>new</c> and <c>await</c>, plus <c>default!</c>, <c>null!</c>,
-    /// <c>new()</c> and <c>default(T)</c>. The keyword may be followed by any of <c>;,)]}</c> and must
-    /// then end.
-    /// </summary>
-    private const string CodeKeywordValue =
-        @"(?!(?:(?:default|null)!?|true|false|new|await|new\(\)|default\([A-Za-z_][\w.<>?\[\]]*\))[;,)\]}]*(?:\s|$))";
 
     // A caller-supplied match timeout, not just RegexOptions.Compiled: none of the built-in patterns
     // are catastrophically backtracking (bounded repetition throughout), but content reaching this
