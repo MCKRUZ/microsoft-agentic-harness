@@ -3,7 +3,7 @@
 # Version: 0.123.0
 #
 # Architecture Flow:
-#   Application (SDK) → Collector (OTLP/gRPC :4317) → Backends (Azure Monitor, Jaeger, Prometheus)
+#   Application (SDK) → Collector (OTLP/gRPC :4317) → Backends (Azure Monitor, Tempo, Prometheus)
 #
 # Note: The harness implements tail-based sampling, PII filtering, and rate limiting
 # in-process via Infrastructure.Observability processors. This Collector config provides
@@ -64,21 +64,25 @@ processors:
       - key: enduser.id
         action: hash
 
-  # Only accept telemetry from the agentic harness application.
+  # Only accept telemetry from the agentic harness's own hosts.
   # Prevents other apps (Claude Code, dev tools, etc.) on the same machine
   # from polluting the dashboard metrics and traces.
-  # OTTL conditions define what to DROP — we drop everything NOT from our app.
+  # OTTL conditions define what to DROP — we drop everything NOT from a harness host.
+  # service.name is the host's entry-assembly name. Hosts are listed by name, not
+  # by a "Presentation." prefix, because other apps from the same template share it.
+  # Add a new host to all three lines; CollectorServiceFilterContractTests fails
+  # until you do.
   filter/app_only:
     error_mode: ignore
     metrics:
       metric:
-        - 'not IsMatch(resource.attributes["service.name"], "Presentation\\.AgentHub")'
+        - 'not IsMatch(resource.attributes["service.name"], "^(Presentation\\.(AgentHub|ConsoleUI|EvalRunner|ExecutionApi|FoundryHost)|Infrastructure\\.AI\\.MCPServer)$")'
     traces:
       span:
-        - 'not IsMatch(resource.attributes["service.name"], "Presentation\\.AgentHub")'
+        - 'not IsMatch(resource.attributes["service.name"], "^(Presentation\\.(AgentHub|ConsoleUI|EvalRunner|ExecutionApi|FoundryHost)|Infrastructure\\.AI\\.MCPServer)$")'
     logs:
       log_record:
-        - 'not IsMatch(resource.attributes["service.name"], "Presentation\\.AgentHub")'
+        - 'not IsMatch(resource.attributes["service.name"], "^(Presentation\\.(AgentHub|ConsoleUI|EvalRunner|ExecutionApi|FoundryHost)|Infrastructure\\.AI\\.MCPServer)$")'
 
   # Filter out framework-emitted gen_ai.client.* metrics — our agent.tokens.*
   # metrics are a superset and these cause "collected before with the same name

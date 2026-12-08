@@ -4,6 +4,7 @@ using Application.AI.Common.Interfaces;
 using Application.AI.Common.Interfaces.Governance;
 using Application.AI.Common.Interfaces.Tools;
 using Domain.AI.Models;
+using Domain.AI.Permissions;
 using Domain.Common.Config.AI.DirectToolInvocation;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -160,22 +161,23 @@ public sealed partial class DirectToolInvoker : IDirectToolInvoker
         // once and reusing the same reference for both extraction and execution below also removes
         // what used to be a second keyed-DI lookup for the identical tool.
         ITool? tool;
+        Exception? constructionError;
         try
         {
-            tool = KeyedToolResolution.Resolve(armed.Scope.ServiceProvider, armed.ToolName);
+            tool = KeyedToolResolution.Resolve(armed.Scope.ServiceProvider, armed.ToolName, out constructionError);
         }
         catch (ToolNameMismatchException ex)
         {
             _logger.LogError(ex, "Tool {ToolName} was refused for invocation: {Reason}", armed.ToolName, ex.Message);
-            tool = null;
+            return Refused(DirectToolInvocationStatus.NotFound, DirectToolInvocationErrors.NoSuchTool, sw);
         }
 
         if (tool is null)
         {
             // The catalog described it, so it resolved once. Losing it here means the host cannot
             // construct it in this scope — answered as absence, matching how the catalog omits a tool
-            // it cannot build.
-            _logger.LogWarning("Tool {ToolName} is cataloged but did not resolve for invocation", armed.ToolName);
+            // it cannot build. One line per failure, carrying the build error when there is one.
+            _logger.LogWarning(constructionError, "Tool {ToolName} is cataloged but did not resolve for invocation", armed.ToolName);
             return Refused(DirectToolInvocationStatus.NotFound, DirectToolInvocationErrors.NoSuchTool, sw);
         }
 
@@ -186,7 +188,9 @@ public sealed partial class DirectToolInvoker : IDirectToolInvoker
         var admissionRequest = new ToolCallAdmissionRequest(
             armed.ToolName, armed.Request.Parameters, CountsTowardLoopDetection: false,
             ResourceRequest: ResourceParameterExtractor.Extract(
-                armed.Request.Operation, armed.Request.Parameters, tool.ResourceParametersByOperation));
+                armed.Request.Operation, armed.Request.Parameters, tool.ResourceParametersByOperation),
+            Operation: ToolCallOperation.Of(
+                armed.Request.Operation, ToolCallOperationReader.ReadParameters(armed.Request.Parameters)));
 
         return await AdmitInvokeAndReportAsync<ToolResult>(
             armed.AdmissionPipeline,

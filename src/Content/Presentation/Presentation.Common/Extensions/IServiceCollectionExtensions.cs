@@ -17,6 +17,7 @@ using Domain.Common.Config.AI.SkillTraining;
 using Domain.Common.Config.AI.Resilience;
 using Domain.Common.Config.AI.Telemetry;
 using Domain.Common.Config.AI.WorkMemory;
+using Domain.Common.Config.AI.SkillEvidence;
 using Domain.Common.Config.Azure;
 using Domain.Common.Config.Cache;
 using Domain.Common.Config.Connectors;
@@ -255,6 +256,11 @@ public static class IServiceCollectionExtensions
         services.AddOptions<WorkMemoryConfig>()
             .Bind(configuration.GetSection("AppConfig:AI:WorkMemory"))
             .ValidateFluentValidation<WorkMemoryConfig, WorkMemoryConfigValidator>()
+            .ValidateOnStart();
+
+        services.AddOptions<SkillEvidenceConfig>()
+            .Bind(configuration.GetSection("AppConfig:AI:SkillEvidence"))
+            .ValidateFluentValidation<SkillEvidenceConfig, SkillEvidenceConfigValidator>()
             .ValidateOnStart();
 
         services.AddOptions<HarmonicMemoryConfig>()

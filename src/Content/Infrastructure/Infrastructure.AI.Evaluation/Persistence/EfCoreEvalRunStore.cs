@@ -106,6 +106,12 @@ public sealed class EfCoreEvalRunStore : IEvalRunStore
                 CostUsd = result.CostUsd,
                 DurationTicks = result.Duration.Ticks,
                 Error = result.Error,
+                InvocationFailurePerRepeatJson = result.InvocationFailurePerRepeat.Count == 0
+                    ? null
+                    : JsonSerializer.Serialize(result.InvocationFailurePerRepeat, JsonOptions),
+                FailedTurnReportsJson = result.FailedTurnReports.Count == 0
+                    ? null
+                    : JsonSerializer.Serialize(result.FailedTurnReports, JsonOptions),
             };
             context.EvalCaseResults.Add(caseEntity);
 
@@ -392,6 +398,12 @@ public sealed class EfCoreEvalRunStore : IEvalRunStore
             CostUsd = row.CostUsd,
             Duration = TimeSpan.FromTicks(row.DurationTicks),
             Error = row.Error,
+            InvocationFailurePerRepeat = row.InvocationFailurePerRepeatJson is null
+                ? []
+                : JsonSerializer.Deserialize<List<string?>>(row.InvocationFailurePerRepeatJson, JsonOptions) ?? [],
+            FailedTurnReports = row.FailedTurnReportsJson is null
+                ? []
+                : JsonSerializer.Deserialize<List<MetricScore>>(row.FailedTurnReportsJson, JsonOptions) ?? [],
         };
     }
 

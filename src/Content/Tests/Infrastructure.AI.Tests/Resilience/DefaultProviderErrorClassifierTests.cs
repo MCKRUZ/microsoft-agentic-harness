@@ -2,6 +2,7 @@ using System.ClientModel;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using Application.AI.Common.Exceptions;
 using Domain.AI.Resilience;
 using Domain.Common.Config.AI.Resilience;
 using FluentAssertions;
@@ -14,15 +15,52 @@ namespace Infrastructure.AI.Tests.Resilience;
 /// resilience pipeline retries, counts against provider health, and falls back on.
 /// </summary>
 /// <remarks>
-/// The exception types here are the real ones: Azure OpenAI and OpenAI throw
-/// <see cref="ClientResultException"/>, Azure AI Inference throws
-/// <see cref="Azure.RequestFailedException"/>, Anthropic throws
-/// <see cref="HttpRequestException"/>. Testing only one of them is what allowed the original
+/// The exception types here are real ones: Azure OpenAI and OpenAI throw
+/// <see cref="ClientResultException"/>, and Azure AI Inference throws
+/// <see cref="Azure.RequestFailedException"/>. <see cref="HttpRequestException"/> is a transport
+/// fault, and was also the previous Claude SDK's API error. The current Claude SDK's errors are
+/// covered by <c>AnthropicClientWireTests</c>. Testing only one type is what allowed the original
 /// defect — a pipeline that recognised Anthropic's shape and silently ignored the two providers
 /// actually in the shipped fallback chain.
 /// </remarks>
-public sealed class DefaultProviderErrorClassifierTests
+public sealed partial class DefaultProviderErrorClassifierTests
 {
+    [Theory]
+    [InlineData("Set the key.")]
+    [InlineData("Invalid API key. Check the key.")]
+    [InlineData("insufficient_quota")]
+    public void Classify_SettingsError_IsFatalOnlyForThatProvider_WhateverItSays(string message)
+    {
+        // Another model has its own settings, so wording that stops a whole chain must not count here.
+        var error = new AiProviderNotConfiguredException(message);
+        var sut = ResilienceTestSupport.CreateClassifier();
+
+        foreach (var exception in new Exception[]
+                 {
+                     error,
+                     new InvalidOperationException("wrapped", error),
+                     new AggregateException(new TimeoutException(), error)
+                 })
+        {
+            var result = sut.Classify(exception);
+
+            result.Kind.Should().Be(ProviderFailureKind.FatalForProvider);
+            result.ReasonCode.Should().Be(ProviderFatalReason.Configuration);
+        }
+    }
+
+    [Fact]
+    public void Classify_CallerCancelledWithASettingsErrorInside_IsCallerCancelled()
+    {
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        var exception = new OperationCanceledException(
+            "stopped", new AiProviderNotConfiguredException("Set the key."), cancelled.Token);
+
+        ResilienceTestSupport.CreateClassifier().Classify(exception, cancelled.Token).Kind
+            .Should().Be(ProviderFailureKind.CallerCancelled);
+    }
+
     [Theory]
     [InlineData(429)]
     [InlineData(500)]
@@ -161,9 +199,9 @@ public sealed class DefaultProviderErrorClassifierTests
     [Fact]
     public void Classify_CredentialRejectionWithNoStatus_IsStillFatalForChain()
     {
-        // The control for the two tests above. Anthropic reports API errors through the same
-        // exception type as a transport fault, but leaves HttpRequestError unset — so message
-        // text remains the only signal there and must keep working. Without this case, the fix
+        // The control for the two tests above. A client that reports an API error as the same
+        // exception type as a transport fault, but leaves the status and HttpRequestError unset,
+        // gives message text as the only signal, so that must keep working. Without this case, the fix
         // could have classified every status-less failure as transient and still looked green.
         var sut = ResilienceTestSupport.CreateClassifier();
 

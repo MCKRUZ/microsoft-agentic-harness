@@ -325,6 +325,7 @@ public sealed class AgUiRunHandler
         {
             AgentName = record.AgentName,
             UserMessage = userMessageText,
+            IsUserTurn = true,
             ConversationHistory = ToMeaiHistory(history),
             ConversationId = input.ThreadId,
             TurnNumber = turnNumber,

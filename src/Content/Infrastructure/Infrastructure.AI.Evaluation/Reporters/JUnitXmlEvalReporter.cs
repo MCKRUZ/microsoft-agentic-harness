@@ -16,7 +16,8 @@ namespace Infrastructure.AI.Evaluation.Reporters;
 /// <list type="bullet">
 ///   <item><description><see cref="Verdict.Fail"/> → <c>&lt;failure&gt;</c></description></item>
 ///   <item><description><see cref="Verdict.Warn"/> → <c>&lt;skipped&gt;</c> with the warn reason as message</description></item>
-///   <item><description>Case with <c>Error</c> set → <c>&lt;error&gt;</c></description></item>
+///   <item><description>Case with <c>Error</c> set → <c>&lt;error&gt;</c>, whose text lists what the metrics that read
+///   tool calls reported about the failed turn (<see cref="EvalResult.FailedTurnReports"/>)</description></item>
 ///   <item><description><see cref="Verdict.Pass"/> → no inner element</description></item>
 ///   <item><description>Case declared in the dataset but missing from results (e.g. cancelled mid-run) → <c>&lt;skipped message="not executed"&gt;</c></description></item>
 /// </list>
@@ -160,6 +161,8 @@ public sealed class JUnitXmlEvalReporter : IEvalReporter
         {
             await writer.WriteStartElementAsync(null, "error", null).ConfigureAwait(false);
             await WriteAttrAsync(writer, "message", result.Error).ConfigureAwait(false);
+            if (result.FailedTurnReports.Count > 0)
+                await writer.WriteStringAsync(FormatFailedTurnReports(result)).ConfigureAwait(false);
             await writer.WriteEndElementAsync().ConfigureAwait(false);
         }
         else if (result.Verdict == Verdict.Fail)
@@ -208,14 +211,28 @@ public sealed class JUnitXmlEvalReporter : IEvalReporter
     private static Task WriteIntAttrAsync(XmlWriter writer, string name, int value)
         => writer.WriteAttributeStringAsync(null, name, null, value.ToString(CultureInfo.InvariantCulture));
 
+    // In the element's text, not its message: a report's detail is longer than a message attribute is meant to be.
+    private static string FormatFailedTurnReports(EvalResult result) => string.Join(
+        '\n',
+        result.FailedTurnReports.Select(r => $"failed turn, {FormatScore(r)}: {r.Reasoning}"));
+
+    private static string FormatScore(MetricScore score) =>
+        $"{score.MetricKey}={score.Score.ToString("F3", CultureInfo.InvariantCulture)}({score.Verdict})";
+
     private static string FormatFailureMessage(EvalResult result)
     {
         var offending = result.AggregatedScores.Values
             .Where(s => s.Verdict != Verdict.Pass)
-            .Select(s => $"{s.MetricKey}={s.Score.ToString("F3", CultureInfo.InvariantCulture)}({s.Verdict})");
+            .Select(FormatScore);
         var joined = string.Join("; ", offending);
-        return string.IsNullOrEmpty(joined)
+        var message = string.IsNullOrEmpty(joined)
             ? result.Verdict.ToString()
             : joined;
+
+        // A scored case whose invocation failed (a refusal) is a <failure>, not an <error>; without its reason the
+        // message shows only a zero score.
+        return result.InvocationFailurePerRepeat.FirstOrDefault(f => f is not null) is { } failure
+            ? $"{message}; invocation failed: {failure}"
+            : message;
     }
 }

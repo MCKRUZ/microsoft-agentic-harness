@@ -35,6 +35,7 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
     private readonly IExternalScopeProvider? _scopeProvider;
     private readonly IOwnerOnlyDirectoryCreator _directoryCreator;
     private readonly object _lock = new();
+    private readonly LogDrainThread _drain;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -43,8 +44,6 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
 
     private StreamWriter? _writer;
     private string? _currentRunRoot;
-    private Thread? _backgroundThread;
-    private CancellationTokenSource? _cts;
 
     /// <summary>Gets whether a run is currently active and accepting log entries.</summary>
     public bool IsRunActive => _writer is not null;
@@ -74,6 +73,7 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
         _config = config;
         _directoryCreator = directoryCreator;
         _scopeProvider = scopeProvider;
+        _drain = new LogDrainThread(_lock);
     }
 
     /// <inheritdoc />
@@ -87,11 +87,12 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
     /// <param name="phase">Optional phase name for subdirectory organization.</param>
     public void StartNewRun(string runId, string? phase = null)
     {
-        // Stop the previous run's drain thread BEFORE taking the lock — see StopDrainThread.
-        StopDrainThread();
+        // Stop the previous run's drain thread BEFORE taking the lock: it needs the lock to finish (see LogDrainThread.Stop).
+        _drain.Stop();
 
         lock (_lock)
         {
+            _drain.Abandon();
             // Drain anything the previous run left queued into the previous run's file. The queue is
             // shared across runs, so entries left behind here would otherwise be written into the NEXT
             // run's file and be attributed to the wrong run.
@@ -122,13 +123,7 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
 
             _currentRunRoot = runRoot;
 
-            _cts = new CancellationTokenSource();
-            _backgroundThread = new Thread(ProcessMessageQueue)
-            {
-                IsBackground = true,
-                Name = $"JsonLogger-{runId}"
-            };
-            _backgroundThread.Start();
+            _drain.Start($"JsonLogger-{runId}", ProcessMessageQueue);
         }
     }
 
@@ -137,10 +132,11 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
     /// </summary>
     public void CompleteRun()
     {
-        StopDrainThread();
+        _drain.Stop();
 
         lock (_lock)
         {
+            _drain.Abandon();
             FlushPendingMessages();
             CloseWriter();
         }
@@ -156,11 +152,11 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
         _messageQueue.TryAdd(json);
     }
 
-    private void ProcessMessageQueue()
+    private void ProcessMessageQueue(CancellationToken token)
     {
         try
         {
-            foreach (var json in _messageQueue.GetConsumingEnumerable(_cts!.Token))
+            foreach (var json in _messageQueue.GetConsumingEnumerable(token))
             {
                 lock (_lock)
                 {
@@ -187,39 +183,6 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
         }
     }
 
-    /// <summary>
-    /// Signals the drain thread to stop and waits for it to finish the entry it may already have
-    /// dequeued.
-    /// </summary>
-    /// <remarks>
-    /// <b>Must be called WITHOUT holding <c>_lock</c>.</b> <see cref="ProcessMessageQueue"/> takes an
-    /// entry off the queue and then acquires <c>_lock</c> to write it, so joining that thread while
-    /// holding the lock deadlocks the two until the timeout elapses — and the writer is disposed
-    /// immediately afterwards, silently dropping the in-flight entry. Cancelling the token only
-    /// unblocks the queue wait; a thread that has already dequeued still writes its entry first, which
-    /// is exactly why the join has to happen out here where it can actually make progress.
-    /// </remarks>
-    private void StopDrainThread()
-    {
-        Thread? thread;
-        lock (_lock)
-        {
-            _cts?.Cancel();
-            thread = _backgroundThread;
-            _backgroundThread = null;
-        }
-
-        thread?.Join(TimeSpan.FromSeconds(2));
-
-        // Dispose the token only after the join: this method owns the drain thread and the token that
-        // stops it, start to finish, so no other method has to reason about their lifetime.
-        lock (_lock)
-        {
-            _cts?.Dispose();
-            _cts = null;
-        }
-    }
-
     /// <summary>Disposes the current run's output file. Callers hold <c>_lock</c>.</summary>
     private void CloseWriter()
     {
@@ -241,7 +204,10 @@ public sealed class StructuredJsonLoggerProvider : ILoggerProvider, IStoreRetent
             return;
 
         CompleteRun();
-        _messageQueue.Dispose();
+
+        // A drain thread from any run that outlived its stop may still be reading the queue; see LogDrainThread.
+        if (!_drain.ThreadOutlivedStop)
+            _messageQueue.Dispose();
     }
 
     private int _disposed;

@@ -18,12 +18,32 @@ namespace Infrastructure.AI.Permissions;
 /// for any key reaches <see cref="Domain.Common.Config.AI.Permissions.PermissionsConfig.DenialRateLimitThreshold"/>,
 /// future requests for that tool+operation are auto-denied.
 /// </para>
+/// <para>
+/// The operation is lower-cased (invariant) in the key, because permission rules match operations
+/// ignoring case and tools lower-case the operation themselves: <c>write</c>, <c>Write</c> and
+/// <c>WRITE</c> are one operation, and counting them apart would let a caller dodge the limit by
+/// changing case.
+/// </para>
+/// <para>
+/// Operation names come from the caller, so the number of operation keys one agent may hold per tool is
+/// capped at <see cref="MaxOperationKeysPerTool"/>. A denial under a new operation past the cap is counted
+/// against the tool as a whole (<c>{toolName}:*</c>), and <see cref="IsRateLimited"/> checks that key for
+/// every operation. Inventing operation names therefore neither grows memory without bound nor dodges the
+/// limit: it soon rate-limits the whole tool.
+/// </para>
 /// <para>State is ephemeral and lost on application restart.</para>
 /// </remarks>
 public sealed class InMemoryDenialTracker : IDenialTracker
 {
     private readonly IOptionsMonitor<AppConfig> _options;
     private readonly ILogger<InMemoryDenialTracker> _logger;
+
+    /// <summary>
+    /// The most distinct operations one agent's denials are counted under per tool, before further new
+    /// operations are counted against the tool as a whole. Well above the operation count of any
+    /// first-party tool.
+    /// </summary>
+    internal const int MaxOperationKeysPerTool = 16;
 
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, DenialState>> _denials = new();
 
@@ -45,6 +65,9 @@ public sealed class InMemoryDenialTracker : IDenialTracker
     {
         var agentDenials = _denials.GetOrAdd(agentId, _ => new ConcurrentDictionary<string, DenialState>());
         var key = BuildKey(toolName, operation);
+        if (!agentDenials.ContainsKey(key) && CountOperationKeys(agentDenials, toolName) >= MaxOperationKeysPerTool)
+            key = BuildKey(toolName, null);
+
         var now = DateTimeOffset.UtcNow;
 
         var state = agentDenials.AddOrUpdate(
@@ -68,13 +91,20 @@ public sealed class InMemoryDenialTracker : IDenialTracker
         if (!_denials.TryGetValue(agentId, out var agentDenials))
             return false;
 
-        var key = BuildKey(toolName, operation);
-
-        if (!agentDenials.TryGetValue(key, out var state))
-            return false;
-
         var threshold = _options.CurrentValue.AI.Permissions.DenialRateLimitThreshold;
-        return state.Count >= threshold;
+        return ReachedThreshold(agentDenials, BuildKey(toolName, operation), threshold)
+            || (operation is not null && ReachedThreshold(agentDenials, BuildKey(toolName, null), threshold));
+    }
+
+    private static bool ReachedThreshold(
+        ConcurrentDictionary<string, DenialState> agentDenials, string key, int threshold) =>
+        agentDenials.TryGetValue(key, out var state) && state.Count >= threshold;
+
+    private static int CountOperationKeys(ConcurrentDictionary<string, DenialState> agentDenials, string toolName)
+    {
+        var toolWide = BuildKey(toolName, null);
+        var prefix = toolName + ":";
+        return agentDenials.Keys.Count(k => k != toolWide && k.StartsWith(prefix, StringComparison.Ordinal));
     }
 
     /// <inheritdoc />
@@ -104,7 +134,7 @@ public sealed class InMemoryDenialTracker : IDenialTracker
     }
 
     private static string BuildKey(string toolName, string? operation) =>
-        $"{toolName}:{operation ?? "*"}";
+        $"{toolName}:{operation?.ToLowerInvariant() ?? "*"}";
 
     private static (string ToolName, string? Operation) ParseKey(string key)
     {

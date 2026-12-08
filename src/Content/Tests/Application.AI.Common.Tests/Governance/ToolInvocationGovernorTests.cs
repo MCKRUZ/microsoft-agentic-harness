@@ -60,7 +60,7 @@ public sealed class ToolInvocationGovernorTests
         _context.Setup(x => x.AgentId).Returns(Agent);
         _permissions
             .Setup(x => x.ResolvePermissionAsync(It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(PermissionDecision.Allow("allowed by default"));
         _capabilities
             .Setup(x => x.EnforceAsync(It.IsAny<string>(), It.IsAny<Domain.AI.Sandbox.ToolCapability>(),
@@ -126,7 +126,7 @@ public sealed class ToolInvocationGovernorTests
         Assert.True(decision.IsAllowed);
         Assert.Same(GovernanceTrace.Empty, Trace);
         _permissions.Verify(x => x.ResolvePermissionAsync(It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -160,7 +160,7 @@ public sealed class ToolInvocationGovernorTests
     {
         _permissions
             .Setup(x => x.ResolvePermissionAsync(It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(PermissionDecision.Deny("not allowed for this agent"));
         var governor = Build();
 
@@ -179,7 +179,7 @@ public sealed class ToolInvocationGovernorTests
     {
         _permissions
             .Setup(x => x.ResolvePermissionAsync(It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(PermissionDecision.Ask("needs human sign-off"));
         var governor = Build();
 
@@ -305,7 +305,7 @@ public sealed class ToolInvocationGovernorTests
     private void AskingPermission() =>
         _permissions
             .Setup(x => x.ResolvePermissionAsync(It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(PermissionDecision.Ask("needs human sign-off"));
 
     [Fact]

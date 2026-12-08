@@ -146,7 +146,7 @@ public class AgentFrameworkSpanProcessorTests : IDisposable
     {
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
         sanitizer
-            .Setup(s => s.Sanitize("secret is AKIA<split>ABCDEFGHIJ123456", It.IsAny<string?>()))
+            .Setup(s => s.Sanitize("secret is AKIA<split>ABCDEFGHIJ123456", It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
             .Returns(SanitizationResult.Clean("secret is AKIAABCDEFGHIJ123456"));
         var processor = new AgentFrameworkSpanProcessor(sanitizer.Object, TestRedactionFilter.Instance);
 

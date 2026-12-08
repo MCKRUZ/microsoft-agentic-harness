@@ -157,7 +157,8 @@ public sealed partial class ToolInvocationGovernor : IToolInvocationGovernor
         CancellationToken cancellationToken,
         IReadOnlyDictionary<string, object?>? arguments = null,
         ToolCompositionTaint? composition = null,
-        Domain.AI.Sandbox.ToolCallResourceRequest? resourceRequest = null)
+        Domain.AI.Sandbox.ToolCallResourceRequest? resourceRequest = null,
+        ToolCallOperation? operation = null)
     {
         // Opt-in: when enforcement is off the governor never engages — pure pass-through, no record,
         // no behaviour change for existing deployments. Read live rather than from the trace's sticky
@@ -198,7 +199,7 @@ public sealed partial class ToolInvocationGovernor : IToolInvocationGovernor
         }
 
         var permission = await _toolPermissionService
-            .ResolvePermissionAsync(agentId, toolName, cancellationToken: cancellationToken)
+            .ResolvePermissionAsync(agentId, toolName, operation, cancellationToken)
             .ConfigureAwait(false);
 
         // Graded-autonomy risk gate: can only tighten an Allow, never loosen.
@@ -207,7 +208,8 @@ public sealed partial class ToolInvocationGovernor : IToolInvocationGovernor
         // Every gate that can decide on its own runs first; the human is asked last, once.
         // See AuthorizeInOrderAsync for why that ordering is the design and not an accident.
         return await AuthorizeInOrderAsync(
-                agentId, toolName, permission, profile, arguments, composition, resourceRequest, cancellationToken)
+                agentId, toolName, operation?.Name, permission, profile, arguments, composition, resourceRequest,
+                cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -241,7 +243,7 @@ public sealed partial class ToolInvocationGovernor : IToolInvocationGovernor
     /// </para>
     /// </remarks>
     private async ValueTask<ToolInvocationDecision> AuthorizeInOrderAsync(
-        string agentId, string toolName, PermissionDecision permission, ToolRiskProfile profile,
+        string agentId, string toolName, string? operation, PermissionDecision permission, ToolRiskProfile profile,
         IReadOnlyDictionary<string, object?>? arguments, ToolCompositionTaint? composition,
         Domain.AI.Sandbox.ToolCallResourceRequest? resourceRequest,
         CancellationToken cancellationToken)
@@ -259,7 +261,7 @@ public sealed partial class ToolInvocationGovernor : IToolInvocationGovernor
         switch (permission.Behavior)
         {
             case PermissionBehaviorType.Deny:
-                _denialTracker.RecordDenial(agentId, toolName);
+                _denialTracker.RecordDenial(agentId, toolName, operation);
                 return Blocked(toolName, ToolDecisionOutcome.Denied, permission.Reason, profile.Radius,
                     requiredApproval: false, agentId);
 
@@ -294,7 +296,7 @@ public sealed partial class ToolInvocationGovernor : IToolInvocationGovernor
         // see EnvelopeGrantsToolWhenArmed's remarks for the two occasions that arbitration was wrong.
         if (!EnvelopeGrantsToolWhenArmed(toolName))
         {
-            _denialTracker.RecordDenial(agentId, toolName);
+            _denialTracker.RecordDenial(agentId, toolName, operation);
             return Blocked(toolName, ToolDecisionOutcome.Denied,
                 GovernanceDenials.NotPermitted(toolName), profile.Radius,
                 requiredApproval: false, agentId);
@@ -342,7 +344,7 @@ public sealed partial class ToolInvocationGovernor : IToolInvocationGovernor
                 }
                 else
                 {
-                    _denialTracker.RecordDenial(agentId, toolName);
+                    _denialTracker.RecordDenial(agentId, toolName, operation);
                     return Blocked(toolName, ToolDecisionOutcome.Denied, decision.Reason, profile.Radius,
                         requiredApproval: false, agentId);
                 }
@@ -354,7 +356,7 @@ public sealed partial class ToolInvocationGovernor : IToolInvocationGovernor
         ApprovedCall? approvedCall = null;
         if (approvalReasons is not null)
         {
-            var gate = await RequestApprovalAsync(agentId, toolName,
+            var gate = await RequestApprovalAsync(agentId, toolName, operation,
                 string.Join("; ", approvalReasons), profile, arguments, cancellationToken)
                 .ConfigureAwait(false);
 

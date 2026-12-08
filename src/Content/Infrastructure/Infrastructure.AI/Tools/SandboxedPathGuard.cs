@@ -67,7 +67,13 @@ internal sealed class SandboxedPathGuard
     private readonly HashSet<string> _protectedPaths;
 
     private readonly ILogger _logger;
-    private readonly HashSet<string> _allowedBasePaths;
+    private readonly SandboxFileProbe _probe;
+    private readonly SandboxPathCanonicalizer _canonicalizer;
+    private readonly SandboxRootAvailability _availability;
+    // Each allowed base path in canonical form, mapped to the configured path made absolute (links not resolved).
+    // Ordered, because the first configured base path where a relative path exists, or else the first one, wins;
+    // a plain Dictionary does not promise to enumerate in the order entries were added.
+    private readonly OrderedDictionary<string, string> _allowedBasePaths;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SandboxedPathGuard"/> class.
@@ -75,46 +81,89 @@ internal sealed class SandboxedPathGuard
     /// <param name="logger">Receives a warning for every refusal, and the path that caused it.</param>
     /// <param name="allowedBasePaths">
     /// The set of absolute directory paths this guard permits. Paths are canonicalized and normalized
-    /// once, here. An empty set denies everything — see <see cref="AllowedPathCount"/>.
+    /// once, here. One that is not a usable path, or leads somewhere it may not, is left out with a
+    /// logged error, so it cannot stop the others from working. An empty set denies everything — see
+    /// <see cref="AllowedPathCount"/>.
     /// </param>
     /// <param name="protectedPaths">
     /// Absolute directory paths denied even when they fall inside <paramref name="allowedBasePaths"/>.
     /// The deny check wins over the allowlist. Optional; omit for callers with no protected state.
     /// </param>
+    /// <param name="probe">Answers every path question. Optional; tests replace it.</param>
+    /// <param name="previous">
+    /// The guard this one replaces after a settings change. Optional. What it knew about where a root leads
+    /// is used only to explain a refusal, and only while that root cannot be found. It never allows access.
+    /// </param>
+    /// <exception cref="ArgumentException">
+    /// A protected path is not a usable path, or cannot be resolved to its real location. Leaving it
+    /// out would leave that location open, so nothing is allowed until it is corrected.
+    /// </exception>
     public SandboxedPathGuard(
         ILogger logger,
         IEnumerable<string> allowedBasePaths,
-        IEnumerable<string>? protectedPaths = null)
+        IEnumerable<string>? protectedPaths = null,
+        SandboxFileProbe? probe = null,
+        SandboxedPathGuard? previous = null)
     {
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(allowedBasePaths);
 
         _logger = logger;
+        _probe = probe ?? SandboxFileProbe.Default;
+        _canonicalizer = new SandboxPathCanonicalizer(allowedBasePaths, _probe);
+        _availability = new SandboxRootAvailability(_canonicalizer, _probe, previous?._availability);
 
         // PathScope.Comparer, never a hardcoded StringComparer.OrdinalIgnoreCase: on Linux
         // "/srv/state" and "/srv/State" are two different directories, and case-insensitive
         // hashing would collapse them into one entry. For the deny set that collapse is
         // fail-OPEN — the second protected directory silently stops being protected.
-        _allowedBasePaths = new HashSet<string>(PathScope.Comparer);
+        _allowedBasePaths = new OrderedDictionary<string, string>(PathScope.Comparer);
         _protectedPaths = new HashSet<string>(PathScope.Comparer);
 
-        // Both sets are stored in canonical, PathScope-normalized form (absolute, links resolved,
-        // trailing separator trimmed). Normalized because every comparison against them goes
-        // through PathScope.IsSameOrUnderNormalized, which requires normalized inputs on both
-        // sides; canonical because the paths a comparison is fed at runtime are canonicalized, and
-        // comparing a canonical target against a literal base misses whenever the configured base
-        // is itself reached through a link.
+        // Both sets are stored in canonical form (absolute, links resolved, trailing separator
+        // trimmed), because the paths compared with them at runtime are in that form too. A literal
+        // base would miss whenever it is itself reached through a link.
         foreach (var path in protectedPaths ?? [])
         {
             if (!string.IsNullOrWhiteSpace(path))
-                _protectedPaths.Add(SandboxPathCanonicalizer.Canonicalize(PathScope.Normalize(path)));
+                _protectedPaths.Add(ResolveProtected(path));
         }
 
-        foreach (var path in allowedBasePaths)
+        foreach (var root in _canonicalizer.Roots)
+            AddAllowed(root);
+    }
+
+    private string ResolveProtected(string path) =>
+        _canonicalizer.CanonicalizeSetting(path)
+        ?? throw new ArgumentException(
+            $"The protected sandbox path '{path}' is not a usable path, or cannot be resolved to its real location. " +
+            "On Windows, this account needs the \"Read attributes\" permission on each directory and link in it.");
+
+    private void AddAllowed(SandboxRoot root)
+    {
+        if (root.Location is null)
         {
-            if (!string.IsNullOrWhiteSpace(path))
-                _allowedBasePaths.Add(SandboxPathCanonicalizer.Canonicalize(PathScope.Normalize(path)));
+            _logger.LogError(
+                "Nothing in sandbox root {Path} is allowed. It is not a usable path, or a link in its path " +
+                "leads to a network location, or a drive Windows does not list as a local disk, that " +
+                "must also be configured in the same list as this root. If its links lead to several, " +
+                "configure each one, spelled as the link spells it",
+                root.Setting);
+            return;
         }
+
+        if (!root.IsResolved)
+        {
+            _logger.LogError(
+                "Sandbox root {Path} could not be resolved to its real location, so access to it may be " +
+                "refused. Check that it is available. On Windows, this account needs the " +
+                "\"Read attributes\" permission on each directory and link in it",
+                root.Setting);
+        }
+
+        _allowedBasePaths.TryAdd(
+            root.Location,
+            ConfiguredPath.TryNormalize(root.Setting, out var configured) ? configured : root.Setting);
     }
 
     /// <summary>
@@ -137,8 +186,14 @@ internal sealed class SandboxedPathGuard
     /// </summary>
     /// <param name="path">The caller-supplied path, absolute or relative to an allowed base.</param>
     /// <param name="write">When <see langword="true"/>, additionally refuses system directories.</param>
-    /// <returns>The validated absolute path.</returns>
+    /// <returns>
+    /// The absolute, link-free path that was checked. Callers must open this value and not
+    /// <paramref name="path"/>, so that what is opened is what was checked.
+    /// </returns>
     /// <exception cref="ArgumentException">The path is empty or contains traversal patterns.</exception>
+    /// <exception cref="SandboxPathUnavailableException">
+    /// The path belongs to the sandbox, but cannot be checked right now.
+    /// </exception>
     /// <exception cref="UnauthorizedAccessException">The path is refused by the sandbox.</exception>
     public string ResolveAndValidate(string path, bool write = false)
     {
@@ -148,18 +203,12 @@ internal sealed class SandboxedPathGuard
         if (!SecureInputValidatorHelper.ValidateFilePath(path))
             throw new ArgumentException("Path contains invalid characters or traversal patterns.");
 
-        var fullPath = Path.IsPathRooted(path)
-            ? Path.GetFullPath(path)
-            : ResolveRelative(path);
+        // Nothing here may touch the file system before the resolver has checked the path's text.
+        var decision = Path.IsPathRooted(path) ? Decide(path) : DecideRelative(path).Decision;
+        if (!decision.Verdict.IsAllowed)
+            throw Refuse(decision);
 
-        // Resolve symlinks/junctions to real target, then re-validate
-        fullPath = ResolveSymlinks(fullPath);
-
-        if (!IsPathAllowed(fullPath))
-        {
-            _logger.LogWarning("Blocked access to path outside sandbox: {Path}", fullPath);
-            throw new UnauthorizedAccessException("Path is outside the allowed sandbox.");
-        }
+        var fullPath = PathSyntax.RestoreRoot(decision.Verdict.CanonicalPath);
 
         // Identity, after path. Everything above reasons about what the path spells; this asks the
         // operating system what file it actually names. Only the second question sees a hard link.
@@ -209,7 +258,7 @@ internal sealed class SandboxedPathGuard
         if (_protectedPaths.Count == 0)
             return true;
 
-        var linkCount = HardLinkInspector.Inspect(fullPath);
+        var linkCount = _probe.CountLinks(fullPath);
         if (linkCount == HardLinkInspector.LinkCount.Single)
             return true;
 
@@ -220,122 +269,140 @@ internal sealed class SandboxedPathGuard
         return false;
     }
 
-    private string ResolveRelative(string path)
+    // The caller gets the same message either way, so it learns nothing about what is on disk.
+    private UnauthorizedAccessException Refuse(Decision decision)
     {
-        foreach (var basePath in _allowedBasePaths)
+        const string message = "Path is outside the allowed sandbox.";
+        if (!IsUnavailable(decision))
         {
-            var combined = Path.GetFullPath(Path.Combine(basePath, path));
-            if (IsPathAllowed(combined) && (File.Exists(combined) || Directory.Exists(combined)))
-                return combined;
+            _logger.LogWarning("Blocked access to path outside sandbox: {Path}", decision.Verdict.CanonicalPath);
+            return new UnauthorizedAccessException(message);
         }
 
-        // Default to first allowed base path (caller configured these explicitly)
-        return _allowedBasePaths.Count > 0
-            ? Path.GetFullPath(Path.Combine(_allowedBasePaths.First(), path))
-            : throw new UnauthorizedAccessException("No allowed base paths configured.");
-    }
-
-    private static string ResolveSymlinks(string path)
-    {
-        // Check the file itself for symlink
-        var info = new FileInfo(path);
-        if (info.LinkTarget is not null)
-            return Path.GetFullPath(info.LinkTarget, Path.GetDirectoryName(path)!);
-
-        // Walk parent directories checking for junction points
-        var dir = new DirectoryInfo(Path.GetDirectoryName(path)!);
-        while (dir is not null)
-        {
-            if (dir.LinkTarget is not null)
-            {
-                var resolvedDir = Path.GetFullPath(dir.LinkTarget);
-                return Path.GetFullPath(Path.Combine(resolvedDir, Path.GetRelativePath(dir.FullName, path)));
-            }
-            dir = dir.Parent;
-        }
-
-        return path;
+        var error = decision.Resolution.Obstacle?.Error;
+        _logger.LogWarning(error, "Blocked access to a path that cannot be checked right now: {Path}", decision.Requested);
+        return new SandboxPathUnavailableException(message, error);
     }
 
     /// <summary>
-    /// The sandbox decision for one path: whether it is denied outright, and the canonical
-    /// location the allowlist comparison must be made against.
+    /// The allowed base path, as configured but made absolute (links not resolved), that <see cref="ResolveAndValidate"/> would choose
+    /// for <paramref name="relativePath"/> now.
     /// </summary>
+    /// <returns>
+    /// The base path, or null when the path is rooted, blank or refused by the text check <see cref="ResolveAndValidate"/>
+    /// makes first, or when no base path is configured. A path refused only after that choice still gets the chosen base
+    /// path.
+    /// </returns>
     /// <remarks>
-    /// The two travel together because they are answers to the same question — "what does this
-    /// path actually name?" — and separating them is what let a symlink escape the sandbox: the
-    /// deny arm consumed the canonical form while the allow arm compared the literal one.
+    /// <para>
+    /// The same choice <see cref="ResolveAndValidate"/> makes, after the same text check, so it touches nothing that
+    /// method would not. It may check whether the path exists under each base path, as that method does.
+    /// </para>
+    /// <para>
+    /// A base path that cannot be checked right now does not make it throw: the path counts as refused, as above. It
+    /// does inspect the file system, though, so an error of a kind the guard does not expect can still escape. A caller
+    /// that must not fail has to catch it.
+    /// </para>
     /// </remarks>
-    /// <param name="IsProtected">
-    /// <see langword="true"/> when the path is, or lives under, a protected harness-state directory.
-    /// </param>
-    /// <param name="CanonicalPath">
-    /// The path's canonical absolute form, with links resolved. Valid on both arms.
-    /// </param>
-    public readonly record struct DirectoryVerdict(bool IsProtected, string CanonicalPath);
-
-    /// <param name="fullPath">An absolute path.</param>
-    /// <param name="directoryVerdicts">
-    /// Optional per-operation sandbox-verdict memo; see <see cref="ResolveVerdict"/>.
-    /// </param>
-    public bool IsPathAllowed(string fullPath, Dictionary<string, DirectoryVerdict>? directoryVerdicts = null)
+    public string? FindBaseFolder(string relativePath)
     {
-        var verdict = ResolveVerdict(PathScope.Normalize(fullPath), directoryVerdicts);
+        if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath)
+            || !SecureInputValidatorHelper.ValidateFilePath(relativePath) || _allowedBasePaths.Count == 0)
+            return null;
 
-        // Deny list wins over the allowlist. Protected directories hold the harness's own
-        // governance state — the SQLite database of approval verdicts — and typically sit
-        // under a configured base path, so allowlisting alone would leave them reachable.
-        // An agent able to read that file could mine approval payloads, and one able to write it
-        // could truncate or corrupt the harness's own state; the HMAC seal on every row is what
-        // stops it forging a verdict. The tool must not reach it under any configuration.
-        if (verdict.IsProtected)
+        return _allowedBasePaths[DecideRelative(relativePath).BasePath];
+    }
+
+    private (Decision Decision, string BasePath) DecideRelative(string path)
+    {
+        (Decision Decision, string BasePath)? first = null;
+        foreach (var basePath in _allowedBasePaths.Keys)
         {
-            _logger.LogWarning(
-                "Blocked access to protected harness state directory: {Path}", verdict.CanonicalPath);
+            var decision = Decide(Path.Join(PathSyntax.RestoreRoot(basePath), path));
+            if (decision.Verdict.IsAllowed && Exists(PathSyntax.RestoreRoot(decision.Verdict.CanonicalPath)))
+                return (decision, basePath);
+
+            // Nothing matched yet, so a new file would go under the first configured root.
+            first ??= (decision, basePath);
+        }
+
+        return first ?? throw new UnauthorizedAccessException("No allowed base paths configured.");
+    }
+
+    private bool Exists(string checkedPath)
+    {
+        try
+        {
+            _probe.GetAttributes(checkedPath);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
             return false;
         }
+    }
 
-        // Compared against the CANONICAL path, never the literal one. A junction at
-        // workspace\notes pointing at C:\Users\victim\.ssh yields files whose literal paths all
-        // look like workspace\notes\..., which satisfy any workspace-rooted allowlist; only the
-        // resolved target reveals that they are outside the sandbox.
-        return IsUnderAllowedBase(verdict.CanonicalPath);
+    /// <inheritdoc cref="SandboxFileProbe.IsDrivePresent"/>
+    /// <param name="checkedPath">A path returned by <see cref="ResolveAndValidate"/>.</param>
+    /// <param name="error">What the operating system reported. Set only when the drive is not there.</param>
+    public bool IsDrivePresent(string checkedPath, out IOException? error) =>
+        _probe.IsDrivePresent(checkedPath, out error);
+
+    /// <summary>
+    /// The sandbox decision for one path, and the location that decision was made about.
+    /// </summary>
+    /// <remarks>
+    /// The two travel together because separating them is what lets a path escape the sandbox: one
+    /// spelling is approved and another is opened.
+    /// </remarks>
+    /// <param name="IsAllowed">
+    /// <see langword="true"/> when the location is inside an allowed root and not protected.
+    /// </param>
+    /// <param name="CanonicalPath">
+    /// The absolute, link-free location without a trailing separator. When the path could not be
+    /// resolved safely, <paramref name="IsAllowed"/> is <see langword="false"/> and this is the
+    /// original text, which is only suitable for a log.
+    /// </param>
+    public readonly record struct DirectoryVerdict(bool IsAllowed, string CanonicalPath);
+
+    /// <summary>
+    /// A verdict with what led to it. Examining the path again to explain the verdict could give a
+    /// different answer.
+    /// </summary>
+    private readonly record struct Decision(
+        string Requested, SandboxPathResolution Resolution, DirectoryVerdict Verdict);
+
+    /// <summary>
+    /// Decides whether an existing entry is inside the sandbox, telling one that cannot be checked
+    /// right now from one that is refused. Only <see cref="SandboxAccess.Allowed"/> grants access.
+    /// </summary>
+    /// <param name="entryPath">The entry's absolute path, exactly as it was found.</param>
+    public SandboxAccess CheckEntry(string entryPath)
+    {
+        if (PathSyntax.HasAmbiguousName(Path.GetFileName(entryPath)))
+            return SandboxAccess.Refused;
+
+        var decision = Decide(entryPath);
+        if (decision.Verdict.IsAllowed)
+            return SandboxAccess.Allowed;
+
+        return IsUnavailable(decision) ? SandboxAccess.Unavailable : SandboxAccess.Refused;
     }
 
     /// <summary>
-    /// True when <paramref name="canonicalPath"/> sits inside a configured allowed base path.
+    /// Decides whether an existing entry, such as one found by listing a directory, is inside the
+    /// sandbox, and returns the location to open.
     /// </summary>
     /// <remarks>
-    /// PathScope matches on a directory boundary, so a sibling whose name merely starts with an
-    /// allowed root (<c>C:\workspace-backup</c> against <c>C:\workspace</c>) is not mistaken for a
-    /// child. Both operands are canonical: the argument by contract, the base paths because the
-    /// constructor canonicalizes them once.
+    /// An entry whose own name ends in a space or dot, or contains a colon, is refused on Windows.
+    /// Cleaning its path could drop that character and so decide about a different entry.
     /// </remarks>
-    /// <param name="canonicalPath">A canonical absolute path.</param>
-    public bool IsUnderAllowedBase(string canonicalPath) =>
-        _allowedBasePaths.Any(basePath => PathScope.IsSameOrUnderNormalized(canonicalPath, basePath));
-
-    /// <summary>
-    /// Canonicalizes <paramref name="normalizedPath"/> and decides whether it is protected,
-    /// returning both halves of the sandbox decision.
-    /// </summary>
-    /// <remarks>
-    /// Compares canonicalized absolute paths on a directory boundary, so a legitimate sibling
-    /// such as <c>.agent-state-docs</c> is unaffected while an alias that merely spells the
-    /// protected directory differently (a Windows 8.3 short name, a symlink, a junctioned parent)
-    /// still matches.
-    /// </remarks>
-    /// <param name="normalizedPath">
-    /// An absolute path, already <see cref="PathScope.Normalize"/>d — the precondition
-    /// <see cref="SandboxPathCanonicalizer.Canonicalize"/> documents.
-    /// </param>
+    /// <param name="entryPath">The entry's absolute path, exactly as it was found.</param>
     /// <param name="directoryVerdicts">
     /// <para>
-    /// Optional memo of directory path to verdict, scoped to a <em>single</em> search operation and
-    /// threaded through the walk by <c>FileSystemService.EnumerateFilesSkippingIgnored</c>.
-    /// Canonicalizing a path costs a stat plus a link-resolution handle open; without the memo a
-    /// recursive search pays that for every file it scans rather than for every directory it
-    /// descends into.
+    /// Optional memo of canonical directory path to verdict, scoped to a <em>single</em> search
+    /// operation. Without it a recursive search resolves every name in the path of every file it
+    /// scans, rather than only in the path of every directory it enters.
     /// </para>
     /// <para>
     /// The scope is deliberately per-operation and must NOT be promoted to a process-lifetime cache.
@@ -346,74 +413,103 @@ internal sealed class SandboxedPathGuard
     /// </para>
     /// </param>
     public DirectoryVerdict ResolveVerdict(
-        string normalizedPath, Dictionary<string, DirectoryVerdict>? directoryVerdicts = null)
+        string entryPath, IReadOnlyDictionary<string, DirectoryVerdict>? directoryVerdicts = null)
     {
-        if (directoryVerdicts is not null
-            && TryInheritParentVerdict(normalizedPath, directoryVerdicts, out var inherited))
+        if (PathSyntax.HasAmbiguousName(Path.GetFileName(entryPath)))
+            return new DirectoryVerdict(false, entryPath);
+
+        return directoryVerdicts is not null
+            && TryInheritParentVerdict(entryPath, directoryVerdicts, out var inherited)
+                ? inherited
+                : Decide(entryPath).Verdict;
+    }
+
+    private Decision Decide(string path)
+    {
+        var resolution = _canonicalizer.ExamineRequest(path);
+        var verdict = resolution.Location is { } canonical
+            ? DecideLocation(canonical)
+            : new DirectoryVerdict(false, path);
+
+        return new Decision(path, resolution, verdict);
+    }
+
+    private DirectoryVerdict DecideLocation(string canonical)
+    {
+        // Deny list wins over the allowlist. Protected directories hold the harness's own
+        // governance state — the SQLite database of approval verdicts — and typically sit
+        // under a configured base path, so allowlisting alone would leave them reachable.
+        // An agent able to read that file could mine approval payloads, and one able to write it
+        // could truncate or corrupt the harness's own state; the HMAC seal on every row is what
+        // stops it forging a verdict. The tool must not reach it under any configuration.
+        if (IsProtected(canonical))
         {
-            return inherited;
+            _logger.LogWarning("Blocked access to protected harness state directory: {Path}", canonical);
+            return new DirectoryVerdict(false, canonical);
         }
 
-        var canonical = SandboxPathCanonicalizer.Canonicalize(normalizedPath);
-        var isProtected = _protectedPaths.Any(protectedPath =>
-            PathScope.IsSameOrUnderNormalized(canonical, protectedPath));
+        // Compared against the CANONICAL path, never the literal one. A junction at
+        // workspace\notes pointing at C:\Users\victim\.ssh yields files whose literal paths all
+        // look like workspace\notes\..., which satisfy any workspace-rooted allowlist; only the
+        // resolved target reveals that they are outside the sandbox. PathScope matches on a
+        // directory boundary, so C:\workspace-backup is not mistaken for a child of C:\workspace.
+        return new DirectoryVerdict(IsInsideBase(canonical), canonical);
+    }
 
-        return new DirectoryVerdict(isProtected, canonical);
+    private bool IsProtected(string canonical) =>
+        _protectedPaths.Any(denied => PathScope.IsSameOrUnderNormalized(canonical, denied));
+
+    private bool IsInsideBase(string canonical) =>
+        _allowedBasePaths.Keys.Any(basePath => PathScope.IsSameOrUnderNormalized(canonical, basePath));
+
+    /// <summary>
+    /// Whether a refused path belongs to the sandbox but cannot be checked right now. Callers use this
+    /// to decide how serious a refusal is, never to allow access.
+    /// </summary>
+    /// <remarks>
+    /// A path is unavailable when something inside an allowed root cannot be inspected, or when the path
+    /// belongs to a root that is itself unavailable. Otherwise it is refused outright, such as when it is
+    /// known to lead elsewhere. So is anything protected, so no detail about protected state is logged.
+    /// </remarks>
+    private bool IsUnavailable(Decision decision)
+    {
+        var resolution = decision.Resolution;
+        if (resolution.StoppedAt is { } stoppedAt && IsProtected(stoppedAt))
+            return false;
+
+        return (resolution.Obstacle is { } obstacle && IsInsideBase(obstacle.Path))
+            || _availability.BelongsToUnavailableRoot(decision.Requested, resolution);
     }
 
     /// <summary>
-    /// Resolves <paramref name="normalizedPath"/>'s verdict from its already-canonicalized parent
-    /// directory when that is sound, avoiding a link resolution per file.
+    /// Decides about a plain file from its already-resolved parent directory, avoiding a walk of the
+    /// whole path for every file in a search.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// Inheritance is only sound for a plain file: a subdirectory can itself be a protected root,
-    /// and a reparse point resolves somewhere its parent says nothing about. Both are rejected
-    /// here, by the method rather than by convention, and fall through to full canonicalization.
-    /// Reading the attributes costs a stat but no handle open, which is the syscall being avoided.
-    /// </para>
-    /// <para>
-    /// For an entry that passes that test the composed path is exact, not an approximation: a
-    /// non-reparse-point entry genuinely lives inside its parent directory, so appending its leaf
-    /// name to the parent's canonical directory names the same location a full canonicalization
-    /// would return. That exactness is what makes the memo safe to feed the allowlist comparison —
-    /// inheriting only the boolean, as this method used to, left the allow arm with a literal path
-    /// whose parent had been canonicalized but which had not.
-    /// </para>
-    /// <para>
-    /// A parent verdict of <see langword="true"/> transfers unconditionally — everything under a
-    /// protected directory is protected, including a link planted there — but is canonicalized in
-    /// full rather than composed, because a reparse point in that position does not occupy the
-    /// composed location. That branch is effectively unreachable during a search (protected
-    /// directories are never enqueued), so the extra resolve costs nothing in practice.
-    /// </para>
+    /// Sound only for a plain file. A subdirectory can itself be a protected root, and a link leads
+    /// somewhere its parent says nothing about, so both fall through to the full check. This is
+    /// enforced here, because a caller that got it wrong would fail open without any sign. A plain
+    /// file really is inside its parent, so adding its name to the parent's canonical path gives the
+    /// same location a full check would.
     /// </remarks>
-    private static bool TryInheritParentVerdict(
-        string normalizedPath,
-        Dictionary<string, DirectoryVerdict> directoryVerdicts,
+    private bool TryInheritParentVerdict(
+        string entryPath,
+        IReadOnlyDictionary<string, DirectoryVerdict> directoryVerdicts,
         out DirectoryVerdict verdict)
     {
         verdict = default;
 
-        var parent = Path.GetDirectoryName(normalizedPath);
+        var parent = Path.GetDirectoryName(entryPath);
         if (parent is null
-            || !directoryVerdicts.TryGetValue(PathScope.Normalize(parent), out var parentVerdict))
+            || !directoryVerdicts.TryGetValue(PathSyntax.TrimSeparators(parent), out var parentVerdict)
+            || !parentVerdict.IsAllowed)
         {
             return false;
         }
 
-        if (parentVerdict.IsProtected)
-        {
-            verdict = new DirectoryVerdict(true, SandboxPathCanonicalizer.Canonicalize(normalizedPath));
-            return true;
-        }
-
         try
         {
-            // Directory: a subdirectory can itself be a protected root. ReparsePoint: a link
-            // resolves somewhere its parent says nothing about. Enforced here rather than left as a
-            // caller contract, because a caller that gets it wrong fails open and fails silently.
-            var attributes = File.GetAttributes(normalizedPath);
+            var attributes = _probe.GetAttributes(entryPath);
             if (attributes.HasFlag(FileAttributes.Directory)
                 || attributes.HasFlag(FileAttributes.ReparsePoint))
             {
@@ -425,16 +521,12 @@ internal sealed class SandboxedPathGuard
                                       or ArgumentException
                                       or NotSupportedException)
         {
-            // Unreadable, already gone, or a path shape the runtime rejects outright: fall through
-            // to the full check rather than guess. NotSupportedException is in the filter so it
-            // produces a clean deny instead of escaping SearchFilesAsync unhandled.
+            // Unreadable, already gone, or not a usable path: use the full check instead of guessing.
             return false;
         }
 
         verdict = new DirectoryVerdict(
-            false,
-            PathScope.Normalize(Path.Combine(
-                parentVerdict.CanonicalPath, Path.GetFileName(normalizedPath))));
+            true, Path.Join(PathSyntax.RestoreRoot(parentVerdict.CanonicalPath), Path.GetFileName(entryPath)));
         return true;
     }
 

@@ -193,6 +193,7 @@ public sealed partial class ConversationOrchestrator
         {
             AgentName = dispatchAgentName,
             UserMessage = pending.Text,
+            IsUserTurn = true,
             ConversationHistory = ToMeaiHistory(history),
             ConversationId = conversationId,
             TurnNumber = turnNumber,
@@ -331,7 +332,9 @@ public sealed partial class ConversationOrchestrator
             return await RejectTurnAsync(conversationId, callerId, pending, failure, admitted);
 
         _healthTracker.RecordError(agentName);
-        var kind = failure is AiProviderNotConfiguredException ? AgentTurnErrorKind.Configuration : AgentTurnErrorKind.Internal;
+        var kind = AiProviderNotConfiguredException.FindIn(failure) is not null
+            ? AgentTurnErrorKind.Configuration
+            : AgentTurnErrorKind.Internal;
         return await HandleTurnErrorAsync(conversationId, callerId, failure, kind, pending, admitted, ct);
     }
 
@@ -550,13 +553,15 @@ public sealed partial class ConversationOrchestrator
     {
         _logger.LogError(ex, "Agent turn failed for conversation {ConversationId}.", conversationId);
 
-        // A provider-configuration failure carries an actionable, secret-free message. Surface it in
-        // Development so the chat explains what to fix; keep it generic in Production to avoid leaking
-        // configuration detail. Mirrors AgUiRunHandler so both transports behave the same.
+        // A configuration failure's own message says what to fix and is free of secrets, so show it in Development
+        // and keep it generic elsewhere. A thrown settings error may be wrapped, and a wrapper's message can hold
+        // secrets, so only the settings error's message is shown. A failure the agent turn returned has nothing to
+        // unwrap: its message is already the one to show.
+        var configurationMessage = (AiProviderNotConfiguredException.FindIn(ex) ?? ex).Message;
         var clientMessage = errorKind == AgentTurnErrorKind.Configuration
             && _environment.IsDevelopment()
-            && !string.IsNullOrWhiteSpace(ex.Message)
-                ? ex.Message
+            && !string.IsNullOrWhiteSpace(configurationMessage)
+                ? configurationMessage
                 : "An error occurred processing your request.";
 
         if (!admitted)

@@ -145,7 +145,7 @@ public sealed class EnvelopeEnforcementIntegrationTests
                 firstPartyToolLookup,
                 NullLogger<PluginPermissionRuleProvider>.Instance),
             new EnvelopePermissionRuleProvider(NullLogger<EnvelopePermissionRuleProvider>.Instance),
-            new ConfigBasedRuleProvider(options)
+            new ConfigBasedRuleProvider(options, NullLogger<ConfigBasedRuleProvider>.Instance)
         ];
 
         return new ThreePhasePermissionResolver(

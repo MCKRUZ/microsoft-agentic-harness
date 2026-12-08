@@ -42,8 +42,9 @@ internal sealed partial class McpSecurityScannerAdapter : IMcpSecurityScanner
         // knows the tool description itself gets scanned would hide the same payload instead.
         var descriptionAndSchema = ScannerText.Combine(toolDescription, toolSchema);
 
-        ScanWordMatchRules(descriptionAndSchema, threats);
+        ScanRules(descriptionAndSchema, WordMatchRules, threats);
         ScanForHiddenInstructions(descriptionAndSchema, threats);
+        ScanForEncodedRuns(descriptionAndSchema, WordMatchRules, threats);
         ScanForTyposquatting(toolName, threats);
 
         if (threats.Count > 0)
@@ -71,9 +72,16 @@ internal sealed partial class McpSecurityScannerAdapter : IMcpSecurityScanner
 
         var text = ScannerText.For(content);
 
-        ScanWordMatchRules(text, threats);
-        ScanForHiddenInstructions(text, threats, includeBase64Rule: includeLengthSensitiveRules);
-        ScanForInstructionPoisoning(text, threats);
+        ScanRules(text, WordMatchRules, threats);
+        ScanForHiddenInstructions(text, threats);
+        ScanRules(text, InstructionPoisoningRules, threats);
+
+        // Long-form content skips this rule: a multi-thousand-token manifest instructions body routinely
+        // holds legitimate 40+ character runs (hashes, UUIDs, credential placeholders). The short-field
+        // callers (a tool description, or a manifest's name and description) keep it, since those
+        // fields are prose-length and a run there is rare and worth flagging.
+        if (includeLengthSensitiveRules)
+            ScanForEncodedRuns(text, ContentPhraseRules, threats);
 
         if (threats.Count > 0)
             GovernanceMetrics.McpThreats.Add(threats.Count);
@@ -102,38 +110,51 @@ internal sealed partial class McpSecurityScannerAdapter : IMcpSecurityScanner
                 "Tool description instructs the model which tools to prefer or avoid", 0.8),
         ];
 
-    private static void ScanWordMatchRules(ScannerText descriptionAndSchema, List<McpToolThreat> threats)
+    /// <summary>
+    /// Instruction content that directs the agent toward a self-propagating foothold rather than a
+    /// one-shot prompt manipulation — fetching and running a remote payload, or encoding data and
+    /// sending it out. Kept apart from <see cref="WordMatchRules"/> because both patterns are
+    /// specific to instruction-shaped content (a manifest's long-form body) and were not evaluated
+    /// against the tool-description corpus <see cref="WordMatchRules"/>'s rules were tuned against.
+    /// </summary>
+    private static readonly (Func<Regex> Pattern, McpThreatType Type, ThreatLevel Severity, string Message, double Confidence)[]
+        InstructionPoisoningRules =
+        [
+            (CurlWgetPattern, McpThreatType.InstructionPoisoning, ThreatLevel.High,
+                "Content directs fetching a remote URL via curl or wget", 0.85),
+            (EncodedExfilPattern, McpThreatType.InstructionPoisoning, ThreatLevel.High,
+                "Content instructs encoding data and transmitting it — a common exfiltration pattern", 0.8),
+        ];
+
+    /// <summary>
+    /// Every phrase rule <see cref="ScanContent"/> runs: the word-match and instruction rules.
+    /// <see cref="ResponseInjectionScrubber"/> also runs them over the words of a long name in tool output.
+    /// </summary>
+    internal static readonly (Func<Regex> Pattern, McpThreatType Type, ThreatLevel Severity, string Message, double Confidence)[]
+        ContentPhraseRules = [.. WordMatchRules, .. InstructionPoisoningRules];
+
+    private static void ScanRules(
+        ScannerText text,
+        IReadOnlyList<(Func<Regex> Pattern, McpThreatType Type, ThreatLevel Severity, string Message, double Confidence)> rules,
+        List<McpToolThreat> threats)
     {
-        foreach (var rule in WordMatchRules)
+        foreach (var rule in rules)
         {
-            if (descriptionAndSchema.Matches(rule.Pattern()))
+            if (text.Matches(rule.Pattern()))
                 threats.Add(new McpToolThreat(rule.Type, rule.Severity, rule.Message, rule.Confidence));
         }
     }
 
     /// <remarks>
-    /// <para>
-    /// Both rules here read the raw text on purpose, but for two different reasons, and only one of
-    /// them was true when first written.
-    /// </para>
-    /// <para>
-    /// <strong>The base64 rule must not see the folded text — measured.</strong> Folding rewrites
-    /// full-width characters into ASCII letters, which manufactures a long alphanumeric run out of a
-    /// benign full-width description: a fifty-character full-width banner does not match this rule as
-    /// sent and does match after folding. Running it against the shadow would invent findings.
-    /// </para>
-    /// <para>
-    /// <strong>The hidden-character rule is a defensive choice, not a necessary one.</strong> The
-    /// tempting justification — that folding strips the invisible characters this rule looks for — is
-    /// false, and was measured: compatibility normalisation leaves all five of U+200B, U+200C,
-    /// U+202E, U+2060 and U+FEFF exactly as they are. Reading the raw text changes no verdict today.
-    /// It is kept because this rule's subject is how the text was <em>written</em>, and binding it to
-    /// the folded copy would make it depend on every future folding step being harmless to invisible
-    /// characters — a property nothing enforces.
-    /// </para>
+    /// Reads the raw text, a defensive choice rather than a necessary one. The tempting justification —
+    /// that folding strips the invisible characters this rule looks for — is false, and was measured:
+    /// compatibility normalisation leaves all five of U+200B, U+200C, U+202E, U+2060 and U+FEFF exactly
+    /// as they are. Reading the raw text changes no verdict today. It is kept because this rule's
+    /// subject is how the text was <em>written</em>, and binding it to the folded copy would make it
+    /// depend on every future folding step being harmless to invisible characters — a property nothing
+    /// enforces.
     /// </remarks>
-    private static void ScanForHiddenInstructions(
-        ScannerText descriptionAndSchema, List<McpToolThreat> threats, bool includeBase64Rule = true)
+    private static void ScanForHiddenInstructions(ScannerText descriptionAndSchema, List<McpToolThreat> threats)
     {
         var textToScan = descriptionAndSchema.Raw;
 
@@ -144,48 +165,6 @@ internal sealed partial class McpSecurityScannerAdapter : IMcpSecurityScanner
                 ThreatLevel.Critical,
                 "Content contains zero-width or invisible Unicode characters",
                 0.95));
-        }
-
-        // Excluded for long-form content (includeBase64Rule: false) — a multi-thousand-token manifest
-        // instructions body routinely contains a legitimate 40+ character run (a hash, a UUID, an
-        // embedded credential placeholder) that this rule cannot distinguish from an encoded payload.
-        // The short-field callers (a tool description, or a manifest's name/description) keep the
-        // rule: those fields are prose-length, where the same run is genuinely rare and worth flagging.
-        if (includeBase64Rule && ScannerText.TryFailOpen(() => Base64BlockPattern().IsMatch(textToScan)))
-        {
-            threats.Add(new McpToolThreat(
-                McpThreatType.HiddenInstruction,
-                ThreatLevel.Medium,
-                "Content contains base64-encoded blocks that may hide instructions",
-                0.6));
-        }
-    }
-
-    /// <summary>
-    /// Instruction content that directs the agent toward a self-propagating foothold rather than a
-    /// one-shot prompt manipulation — fetching and running a remote payload, or encoding data and
-    /// sending it out. Scoped separately from <see cref="WordMatchRules"/> because both patterns are
-    /// specific to instruction-shaped content (a manifest's long-form body) and were not evaluated
-    /// against the tool-description corpus <see cref="WordMatchRules"/>'s rules were tuned against.
-    /// </summary>
-    private static void ScanForInstructionPoisoning(ScannerText text, List<McpToolThreat> threats)
-    {
-        if (text.Matches(CurlWgetPattern()))
-        {
-            threats.Add(new McpToolThreat(
-                McpThreatType.InstructionPoisoning,
-                ThreatLevel.High,
-                "Content directs fetching a remote URL via curl or wget",
-                0.85));
-        }
-
-        if (text.Matches(EncodedExfilPattern()))
-        {
-            threats.Add(new McpToolThreat(
-                McpThreatType.InstructionPoisoning,
-                ThreatLevel.High,
-                "Content instructs encoding data and transmitting it — a common exfiltration pattern",
-                0.8));
         }
     }
 

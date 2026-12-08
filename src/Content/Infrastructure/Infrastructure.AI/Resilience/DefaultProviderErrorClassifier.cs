@@ -2,6 +2,8 @@ using System.ClientModel;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using Anthropic.Exceptions;
+using Application.AI.Common.Exceptions;
 using Application.AI.Common.Interfaces.Resilience;
 using Azure;
 using Domain.AI.Resilience;
@@ -20,19 +22,31 @@ namespace Infrastructure.AI.Resilience;
 /// <para>
 /// Three SDKs, three exception types for the same HTTP status: Azure OpenAI and OpenAI throw
 /// <see cref="ClientResultException"/>, Azure AI Inference throws
-/// <see cref="RequestFailedException"/>, and Anthropic throws <see cref="HttpRequestException"/>.
+/// <see cref="RequestFailedException"/>, and Anthropic throws <see cref="AnthropicApiException"/>.
 /// This class reads the status out of whichever shape arrived, so the resilience pipeline can
 /// make one decision for all of them.
 /// </para>
 /// <para>
+/// <b>A settings error outranks everything except a confirmed caller cancellation.</b> An
+/// <see cref="AiProviderNotConfiguredException"/> anywhere among the causes is fatal for this provider only, because
+/// another one has its own settings. Repeating the call cannot fix a setting, so this holds even when a transient
+/// fault is also present. A caller cancellation that comes with a transient fault does not outrank it.
+/// </para>
+/// <para>
 /// <b>Positive evidence wins over message text, in one direction only.</b> A status that
 /// indicates a transient failure (429, any 5xx), or an unambiguous transport fault such as a
-/// failed TLS handshake, returns immediately and is never overridden by a message match.
+/// failed TLS handshake, is never overridden by a message match.
 /// Message patterns are consulted only for client errors (4xx) and for failures that carry
 /// neither. This asymmetry is deliberate: a false "fatal" is far more damaging than a false
 /// "transient", because it both skips retries and stops the fallback chain, so a broad pattern
 /// such as <c>"expired"</c> must not be able to turn a genuine rate limit — or a network blip —
 /// into a hard stop.
+/// </para>
+/// <para>
+/// <b>A credential failure is read from its type.</b> Azure.Identity reports a token it could not get as an
+/// exception with no HTTP status, and most of its wordings match no pattern. Its type says which kind it is: a
+/// credential that was rejected stops the chain, one that could not be reached at all may recover. See
+/// <see cref="ReadCredentialFailure"/>.
 /// </para>
 /// <para>
 /// Anything not positively recognised is <see cref="ProviderFailureKind.Unknown"/>: not
@@ -43,7 +57,7 @@ namespace Infrastructure.AI.Resilience;
 /// provider at all.
 /// </para>
 /// </remarks>
-public class DefaultProviderErrorClassifier : IProviderErrorClassifier
+public partial class DefaultProviderErrorClassifier : IProviderErrorClassifier
 {
     private const int MaxInnerExceptionDepth = 5;
 
@@ -125,37 +139,56 @@ public class DefaultProviderErrorClassifier : IProviderErrorClassifier
     {
         ArgumentNullException.ThrowIfNull(exception);
 
-        // One bounded walk of the exception chain gathers everything the decision needs. It used
-        // to take three (status, then messages, then network shape), which meant three iterator
-        // allocations and three traversals on every failed attempt — on the path that only runs
-        // during an incident.
+        // One bounded walk of the exception chain gathers everything except a settings error. It
+        // used to take three (status, then messages, then network shape), which meant three
+        // iterator allocations and three traversals on every failed attempt — on the path that
+        // only runs during an incident. A settings error is searched for separately, because it
+        // can be in any branch, at any depth.
         var facts = Inspect(exception);
 
-        // A transient status or an unambiguous transport fault outranks everything below,
-        // including a confirmed caller cancellation. Both are direct signals the round trip
-        // itself never completed cleanly — an HttpClient timeout racing a Stop button must still
-        // retry and count, and a 5xx already tells the breaker this provider is unwell regardless
-        // of who walked away. (This also disposes of an HttpClient timeout specifically: it
-        // surfaces as TaskCanceledException wrapping TimeoutException, and the walk below finds
-        // the inner TimeoutException — an unambiguous transport fault — before IsCancellation
-        // ever gets a say.)
-        if (facts.Status is int status && IsTransientStatus(status))
-            return ProviderFailureClassification.Transient;
+        var isTransient = facts.IsTransportFault || (facts.Status is int status && IsTransientStatus(status));
 
-        if (facts.IsTransportFault)
-            return ProviderFailureClassification.Transient;
-
-        // A confirmed caller cancellation outranks everything from here down: a status this
-        // provider returned, or wording anywhere in the chain, is still real evidence about that
-        // provider — but nobody is waiting for the answer, so acting on it (retrying, naming a
-        // fatal reason, rotating to the next provider) serves no one. Confirmed against ground
-        // truth — cancellationToken.IsCancellationRequested, the caller's own token — never
-        // assumed from exception shape alone: a hypothetical provider SDK could raise
-        // OperationCanceledException for an unrelated reason while the caller's own token stays
-        // healthy, and shape cannot tell the two apart. Unconfirmed, it falls through to the
-        // network-level/Unknown default below like any other unrecognised failure.
-        if (facts.IsCancellation && cancellationToken.IsCancellationRequested)
+        // A transient status or an unambiguous transport fault outranks a confirmed caller
+        // cancellation. Both are direct signals the round trip itself never completed cleanly — an
+        // HttpClient timeout racing a Stop button must still retry and count, and a 5xx already
+        // tells the breaker this provider is unwell regardless of who walked away. (This also
+        // disposes of an HttpClient timeout specifically: it surfaces as TaskCanceledException
+        // wrapping TimeoutException, and the walk above finds the inner TimeoutException — an
+        // unambiguous transport fault — so IsCancellation never gets a say.)
+        //
+        // Without one, a confirmed caller cancellation outranks everything: a settings error, a
+        // status this provider returned, or wording anywhere in the chain, is still real evidence —
+        // but nobody is waiting for the answer, so acting on it (retrying, naming a fatal reason,
+        // rotating to the next provider) serves no one. Confirmed against ground truth —
+        // cancellationToken.IsCancellationRequested, the caller's own token — never assumed from
+        // exception shape alone: a hypothetical provider SDK could raise OperationCanceledException
+        // for an unrelated reason while the caller's own token stays healthy, and shape cannot tell
+        // the two apart. Unconfirmed, it is classified like any other failure.
+        if (!isTransient && facts.IsCancellation && cancellationToken.IsCancellationRequested)
             return ProviderFailureClassification.CallerCancelled;
+
+        if (AiProviderNotConfiguredException.FindIn(exception) is not null)
+            return ProviderFailureClassification.FatalForProvider(ProviderFatalReason.Configuration);
+
+        return isTransient ? ProviderFailureClassification.Transient : ClassifyOtherFailure(facts);
+    }
+
+    /// <summary>
+    /// Classifies a failure that is not a caller cancellation or a settings error, and has no transient status or
+    /// transport fault.
+    /// </summary>
+    private ProviderFailureClassification ClassifyOtherFailure(FailureFacts facts)
+    {
+        // A credential failure's type names its cause better than the token service's own 4xx status, or than its
+        // wording: DefaultAzureCredential lists every credential it tried in one message, so a chain where nothing
+        // was reachable can still read "authentication failed".
+        switch (facts.CredentialFailure)
+        {
+            case CredentialFailure.Unavailable:
+                return ProviderFailureClassification.Transient;
+            case CredentialFailure.Rejected:
+                return ProviderFailureClassification.FatalForChain(ProviderFatalReason.InvalidCredentials);
+        }
 
         if (facts.Status is int nonTransientStatus)
         {
@@ -189,6 +222,7 @@ public class DefaultProviderErrorClassifier : IProviderErrorClassifier
         var isNetworkLevel = false;
         var isTransportFault = false;
         var isCancellation = false;
+        var credentialFailure = CredentialFailure.None;
         var current = exception;
 
         for (var depth = 0; current is not null && depth < MaxInnerExceptionDepth; depth++)
@@ -197,6 +231,8 @@ public class DefaultProviderErrorClassifier : IProviderErrorClassifier
             isNetworkLevel |= IsNetworkLevelFailure(current);
             isTransportFault |= IsTransportFault(current);
             isCancellation |= current is OperationCanceledException;
+            if (credentialFailure is CredentialFailure.None)
+                credentialFailure = ReadCredentialFailure(current);
 
             if (!string.IsNullOrEmpty(current.Message))
                 messages.Add(current.Message);
@@ -206,12 +242,17 @@ public class DefaultProviderErrorClassifier : IProviderErrorClassifier
                 : current.InnerException;
         }
 
-        return new FailureFacts(status, messages, isNetworkLevel, isTransportFault, isCancellation);
+        return new FailureFacts(status, messages, isNetworkLevel, isTransportFault, isCancellation, credentialFailure);
     }
 
     /// <summary>What one walk of the exception chain yielded.</summary>
     private readonly record struct FailureFacts(
-        int? Status, IReadOnlyList<string> Messages, bool IsNetworkLevel, bool IsTransportFault, bool IsCancellation);
+        int? Status,
+        IReadOnlyList<string> Messages,
+        bool IsNetworkLevel,
+        bool IsTransportFault,
+        bool IsCancellation,
+        CredentialFailure CredentialFailure);
 
     /// <summary>
     /// Reads the HTTP status out of a single exception, whichever provider SDK shape it is.
@@ -227,7 +268,13 @@ public class DefaultProviderErrorClassifier : IProviderErrorClassifier
     /// <returns>The status, or <see langword="null"/> when this exception carries none.</returns>
     protected virtual int? TryGetHttpStatus(Exception exception) => exception switch
     {
-        // Anthropic.SDK and any HttpClient-based provider.
+        // The Claude SDK, when the API answers with an error status.
+        AnthropicApiException anthropic => (int)anthropic.StatusCode,
+
+        // The Claude SDK, when a stream that began with a 200 then reports an error.
+        AnthropicSseException { Type: { } errorType } => AnthropicErrorTypeToStatus(errorType.Raw()),
+
+        // Any HttpClient-based provider.
         HttpRequestException { StatusCode: { } code } => (int)code,
 
         // Azure OpenAI and OpenAI (System.ClientModel). Status is 0 when no response was
@@ -237,6 +284,25 @@ public class DefaultProviderErrorClassifier : IProviderErrorClassifier
         // Azure AI Inference and other Azure.Core clients. Same zero-means-absent rule.
         RequestFailedException { Status: > 0 } requestFailed => requestFailed.Status,
 
+        _ => null
+    };
+
+    /// <summary>
+    /// The status Claude documents for each error type. A type that is not listed has none, so it stays
+    /// unrecognised rather than being guessed at.
+    /// </summary>
+    private static int? AnthropicErrorTypeToStatus(string? errorType) => errorType switch
+    {
+        "invalid_request_error" => 400,
+        "authentication_error" => 401,
+        "billing_error" => 402,
+        "permission_error" => 403,
+        "not_found_error" => 404,
+        "request_too_large" => 413,
+        "rate_limit_error" => 429,
+        "api_error" => 500,
+        "timeout_error" => 504,
+        "overloaded_error" => 529,
         _ => null
     };
 
@@ -323,7 +389,7 @@ public class DefaultProviderErrorClassifier : IProviderErrorClassifier
     /// <remarks>
     /// <para>
     /// The distinction exists because <see cref="HttpRequestException"/> is overloaded: the HTTP
-    /// stack raises it for transport faults, and Anthropic's SDK also authors it by hand to report
+    /// stack raises it for transport faults, and a provider SDK may also author it by hand to report
     /// ordinary API errors. Its <see cref="HttpRequestException.HttpRequestError"/> separates the
     /// two — the stack sets a category such as <c>SecureConnectionError</c>, while a hand-built
     /// instance leaves it <c>Unknown</c>. So the property, not the type, is the signal.
@@ -360,7 +426,7 @@ public class DefaultProviderErrorClassifier : IProviderErrorClassifier
     /// after <see cref="IsTransportFault"/> has claimed everything unambiguous.
     /// </summary>
     /// <remarks>
-    /// A bare <see cref="HttpRequestException"/> is how Anthropic's SDK reports an ordinary API
+    /// A bare <see cref="HttpRequestException"/> may also be how a provider SDK reports an ordinary API
     /// error, so it is ambiguous and consulted only after message text, where a recognised
     /// wording can still overrule it.
     /// <para>

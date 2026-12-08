@@ -38,9 +38,24 @@ describe('AiProviderBanner', () => {
     render(<AiProviderBanner />);
 
     expect(screen.getByRole('alert')).toBeInTheDocument();
-    expect(screen.getByText(/not configured/i)).toBeInTheDocument();
+    expect(screen.getByText(/not configured/i)).toHaveTextContent('agent turns that need it will fail');
     expect(screen.getByText('AppConfig:AI:AgentFramework:Endpoint')).toBeInTheDocument();
     expect(screen.getByText('AppConfig:AI:AgentFramework:ApiKey')).toBeInTheDocument();
+  });
+
+  it('does not tell people to set a setting they have to remove', () => {
+    withData({
+      configured: false,
+      clientType: 'Anthropic',
+      defaultDeployment: 'claude',
+      missingSettings: ['ANTHROPIC_CUSTOM_HEADERS (remove it)'],
+    });
+
+    render(<AiProviderBanner />);
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Check ANTHROPIC_CUSTOM_HEADERS (remove it), then restart AgentHub.');
+    expect(alert).not.toHaveTextContent(/\bset\b/i);
   });
 
   it('can be dismissed for the session', () => {

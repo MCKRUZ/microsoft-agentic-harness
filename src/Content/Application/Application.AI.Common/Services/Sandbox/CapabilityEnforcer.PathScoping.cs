@@ -48,7 +48,8 @@ public sealed partial class CapabilityEnforcer
         var deniedBoundaries = profile.DeniedPaths.Select(NormalizeAndCanonicalize).ToList();
         var allowedBoundaries = profile.AllowedPaths.Select(NormalizeBoundary).ToList();
 
-        if (ValidatePaths(requestedPaths, deniedBoundaries, allowedBoundaries) is { } pathViolation)
+        if (ValidatePaths(requestedPaths, deniedBoundaries, allowedBoundaries, profile.AllowedPaths)
+            is { } pathViolation)
         {
             _logger.LogWarning("Tool {ToolName} path denied: {Path}", toolName, pathViolation);
             return Result.Forbidden($"Tool '{toolName}' path denied: {pathViolation}");
@@ -64,7 +65,8 @@ public sealed partial class CapabilityEnforcer
     /// (#418, restored from pre-#405 history).
     /// </summary>
     private string? ValidatePaths(
-        IReadOnlyList<string> requestedPaths, IReadOnlyList<string?> deniedBoundaries, IReadOnlyList<string> allowedBoundaries)
+        IReadOnlyList<string> requestedPaths, IReadOnlyList<string?> deniedBoundaries,
+        IReadOnlyList<string> allowedBoundaries, IReadOnlyList<string> trustedPaths)
     {
         foreach (var path in requestedPaths)
         {
@@ -76,7 +78,7 @@ public sealed partial class CapabilityEnforcer
             // resolve a relative path against (that is IFileSystemService's own, separately-configured
             // concern), so refusing outright — mirroring SandboxedPathGuard.ResolveAndValidate's own
             // first check — is the only answer that cannot be tricked into comparing the wrong path.
-            if (NormalizeRequestedPath(path) is not { } normalized)
+            if (NormalizeRequestedPath(path, trustedPaths) is not { } normalized)
                 return path;
 
             // A configured deny entry the runtime could not normalize (null) is treated as matching
@@ -108,7 +110,8 @@ public sealed partial class CapabilityEnforcer
     /// prefixes via <see cref="PathScope.IsSameOrUnderNormalized"/> — the same primitive
     /// <c>SandboxedPathGuard</c> compares real file access against, so the two cannot disagree about
     /// which file a path names. Both inputs are expected to be already normalized (and, when a
-    /// canonicalizer is available, link-resolved) via <see cref="NormalizeAndCanonicalize"/>.
+    /// canonicalizer is available, link-resolved): the candidate by <see cref="NormalizeRequestedPath"/>
+    /// and the boundary by <see cref="NormalizeAndCanonicalize"/>.
     /// </summary>
     private static bool IsPathWithin(string candidate, string boundary) =>
         // An empty boundary (root, fully trimmed) confines everything — preserved as an explicit
@@ -119,7 +122,8 @@ public sealed partial class CapabilityEnforcer
     /// <summary>
     /// Normalizes and canonicalizes a model-supplied path for a scoping comparison, refusing
     /// (returning <see langword="null"/>) rather than guessing when the input carries a traversal
-    /// pattern, is not fully qualified, or the runtime cannot parse it at all.
+    /// pattern, is not fully qualified, names a device or a place that must not be contacted, or
+    /// the runtime cannot parse it at all.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -127,31 +131,50 @@ public sealed partial class CapabilityEnforcer
     /// resolving it against <see cref="PathScope.Normalize"/>'s implicit base (the process's current
     /// directory) answers a different question than the one that matters, because the tool that
     /// actually opens the file resolves the identical string against its own, separately-configured
-    /// sandbox base path (<c>SandboxedPathGuard.ResolveRelative</c>) — a base this class has no
+    /// sandbox base path (<c>SandboxedPathGuard.ResolveAndValidate</c>) — a base this class has no
     /// visibility into and no business assuming. The two resolutions can name different files
     /// entirely, so a relative path is unsafe to compare here at all, exactly like a traversal
     /// pattern is.
     /// </para>
     /// <para>
-    /// The fully-qualified check lives inside <see cref="NormalizeAndCanonicalize"/> itself, applied
-    /// identically to a requested path and a configured boundary — CI caught the alternative: checking
+    /// <see cref="NormalizeAndCanonicalize"/> makes the same fully-qualified check for a configured
+    /// boundary — CI caught the alternative: checking
     /// it only here left a <em>relative</em> <c>DeniedPaths</c>/<c>AllowedPaths</c> config entry to
     /// silently resolve against the process's CWD via <see cref="PathScope.Normalize"/>, the exact
     /// fail-open shape this guard exists to prevent, just on the configured side instead of the
     /// requested side.
     /// </para>
     /// </remarks>
-    private string? NormalizeRequestedPath(string path) =>
-        SecureInputValidatorHelper.ValidateFilePath(path) ? NormalizeAndCanonicalize(path) : null;
+    private string? NormalizeRequestedPath(string path, IReadOnlyList<string> trustedPaths)
+    {
+        if (!SecureInputValidatorHelper.ValidateFilePath(path) || !Path.IsPathFullyQualified(path))
+            return null;
+
+        // Separate from NormalizeAndCanonicalize, which may inspect any path it is given. This path
+        // came from a model, and inspecting a network path contacts its host, so the text must be
+        // checked against the configured paths first.
+        try
+        {
+            return _pathCanonicalizer is null
+                ? RequestedPathText.Normalize(path, trustedPaths)
+                : _pathCanonicalizer.CanonicalizeRequest(path, trustedPaths);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException
+                                      or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Normalizes and canonicalizes an operator-configured <em>allow</em> boundary the same way as a
     /// requested path (#418) — both sides must go through identical treatment, or a boundary reached
     /// only through a symlink would compare unequal to an already-resolved candidate. Falls back to
-    /// the raw configured string on a normalization failure, which for an allow entry safely excludes
-    /// it (a raw, non-normalized string will not match a normalized candidate) rather than throwing —
-    /// a typo in one operator entry should degrade that one comparison, not take down every call that
-    /// consults the list. Deny entries are handled directly in <see cref="ValidatePaths"/> instead,
+    /// the raw configured string when that fails, rather than throwing — a typo in one operator entry
+    /// should degrade that one comparison, not take down every call that consults the list. This is
+    /// safe for an allow entry. A string that is not normalized matches nothing, except that a bare
+    /// drive such as <c>C:</c> matches everything on that drive. A normalized one whose real location
+    /// cannot be found matches only a request that is really inside the path the operator allowed. Deny entries are handled directly in <see cref="ValidatePaths"/> instead,
     /// where the same fallback would be fail-open rather than fail-closed.
     /// </summary>
     private string NormalizeBoundary(string configuredPath)
@@ -159,42 +182,52 @@ public sealed partial class CapabilityEnforcer
         if (NormalizeAndCanonicalize(configuredPath) is { } normalized)
             return normalized;
 
-        // The raw-string fallback above only safely excludes a malformed entry because a raw,
-        // non-normalized string won't match a normalized candidate — except when that raw string is
-        // itself empty or whitespace, which collides with IsPathWithin's own, legitimate "root, fully
-        // normalized" empty-boundary case and would silently match every candidate instead of none.
-        // A NUL never appears in a real normalized path, so it is never mistaken for one.
+        // The raw string is not safe when it is empty or whitespace. It would collide with
+        // IsPathWithin's own, legitimate "root, fully normalized" empty-boundary case and silently
+        // match every candidate instead of none. A NUL never appears in a real normalized path, so it
+        // is never mistaken for one.
         return string.IsNullOrWhiteSpace(configuredPath) ? "\0" : configuredPath;
     }
 
     /// <summary>
-    /// Resolves <paramref name="path"/> to its absolute form via <see cref="PathScope.Normalize"/> —
-    /// the same routine <c>SandboxedPathGuard</c> normalizes real file access through, so a genuine
-    /// <c>..</c> segment is actually resolved rather than silently discarded, and platform quirks
-    /// (e.g. a Windows trailing-dot path component) are handled identically on both sides of the
-    /// comparison — then link-resolves through <see cref="_pathCanonicalizer"/> when one is
-    /// registered. Returns <see langword="null"/> on any input that is not already fully qualified
+    /// Resolves a configured <paramref name="path"/> to its absolute form via
+    /// <see cref="ConfiguredPath.TryNormalize"/> — the same routine <c>SandboxedPathGuard</c> reads its
+    /// own settings through, so a genuine <c>..</c> segment is actually resolved rather than silently
+    /// discarded, and a Windows extended prefix means the same thing in both — then link-resolves
+    /// through <see cref="_pathCanonicalizer"/> when one is registered.
+    /// Returns <see langword="null"/> on any input that is not already fully qualified
     /// (checked via <c>Path.IsPathFullyQualified</c>, not <c>Path.IsPathRooted</c> — the latter answers
     /// <see langword="true"/> for a Windows drive-relative path like <c>"C:secrets\creds.txt"</c>,
     /// which still resolves against the current directory on that drive, not an absolute location) or
-    /// that the runtime cannot parse at all. Applied to both a requested path and a configured boundary
-    /// identically: neither side has any base directory of its own to resolve a relative path against
-    /// that the other side would agree with.
+    /// that the runtime cannot parse at all. A relative boundary has no base directory that the tool
+    /// opening the file would agree with. Only for configured paths, because this may touch the disk;
+    /// a requested path goes through <see cref="NormalizeRequestedPath"/>. Also returns
+    /// <see langword="null"/> for a device path or a name that Windows could read two ways: no request
+    /// can match either one, so a deny rule written that way would otherwise do nothing. The same
+    /// applies when the path's real location cannot be found.
     /// </summary>
     private string? NormalizeAndCanonicalize(string? path)
     {
         // A null entry can reach here from a configured list — a literal JSON `null` in
         // DeniedPaths/AllowedPaths binds to a null List<string> element despite the non-nullable
         // element type — and Path.IsPathFullyQualified throws on null rather than answering false.
-        if (path is null || !Path.IsPathFullyQualified(path))
+        if (path is null
+            || !Path.IsPathFullyQualified(path)
+            || !ConfiguredPath.TryNormalize(path, out var normalized))
+        {
             return null;
+        }
 
         try
         {
-            var normalized = PathScope.Normalize(path);
-            return _pathCanonicalizer?.Canonicalize(normalized) ?? normalized;
+            if (_pathCanonicalizer is not null)
+                return _pathCanonicalizer.Canonicalize(normalized);
+
+            // Nothing here can expand a short name, so this could name any folder.
+            return OperatingSystem.IsWindows() && normalized.Contains('~') ? null : normalized;
         }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException
+                                      or IOException or UnauthorizedAccessException)
         {
             return null;
         }

@@ -22,8 +22,8 @@ public sealed class ToolCallReplayTreatmentTests
     private static Mock<ICompositeResponseSanitizer> PassthroughSanitizer()
     {
         var mock = new Mock<ICompositeResponseSanitizer>();
-        mock.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns((string content, string? _) => SanitizationResult.Clean(content));
+        mock.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns((string content, string? _, SanitizationBudget? _) => SanitizationResult.Clean(content));
         return mock;
     }
 
@@ -83,7 +83,7 @@ public sealed class ToolCallReplayTreatmentTests
     public void Treat_ShortText_SanitizesThenRedacts_InOrder()
     {
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
-        sanitizer.Setup(s => s.Sanitize("raw", "search")).Returns(SanitizationResult.Clean("sanitized"));
+        sanitizer.Setup(s => s.Sanitize("raw", "search", It.IsAny<SanitizationBudget?>())).Returns(SanitizationResult.Clean("sanitized"));
         var filter = new Mock<IContentRedactionFilter>();
         filter.Setup(f => f.Redact("sanitized", It.IsAny<IReadOnlyList<RedactionCategory>>()))
             .Returns("redacted");
@@ -146,7 +146,7 @@ public sealed class ToolCallReplayTreatmentTests
     public void Treat_SanitizerEmptiesContent_ReturnsEmptyAfterSanitizationPlaceholder()
     {
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
-        sanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
+        sanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
             .Returns(SanitizationResult.Clean(string.Empty));
         var treatment = CreateTreatment(sanitizer.Object, IdentityFilter().Object);
 
@@ -159,7 +159,7 @@ public sealed class ToolCallReplayTreatmentTests
     public void Treat_SanitizerThrows_ReturnsProcessingFailedPlaceholder_NeverThrows()
     {
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
-        sanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
+        sanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
             .Throws(new InvalidOperationException("boom"));
         var treatment = CreateTreatment(sanitizer.Object, IdentityFilter().Object);
 
@@ -266,8 +266,8 @@ public sealed class ToolCallReplayTreatmentTests
         // with a longer placeholder. Input sits just under the ceiling; output crosses it.
         var expandingSanitizer = new Mock<ICompositeResponseSanitizer>();
         expandingSanitizer
-            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns((string content, string? _) => SanitizationResult.Clean(content + new string('x', 4096)));
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns((string content, string? _, SanitizationBudget? _) => SanitizationResult.Clean(content + new string('x', 4096)));
 
         var treatment = CreateTreatment(expandingSanitizer.Object, IdentityFilter().Object);
 
@@ -289,8 +289,8 @@ public sealed class ToolCallReplayTreatmentTests
         // just as well against a method that withheld everything.
         var expandingSanitizer = new Mock<ICompositeResponseSanitizer>();
         expandingSanitizer
-            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns((string content, string? _) => SanitizationResult.Clean(content + new string('x', 4096)));
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns((string content, string? _, SanitizationBudget? _) => SanitizationResult.Clean(content + new string('x', 4096)));
 
         var treatment = CreateTreatment(expandingSanitizer.Object, IdentityFilter().Object);
 

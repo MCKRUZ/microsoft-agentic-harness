@@ -1,4 +1,5 @@
 using Application.AI.Common.Interfaces;
+using Domain.AI.SkillEvidence;
 using Domain.Common.Extensions;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -40,6 +41,7 @@ public partial class ExecuteAgentTurnCommandHandler
 			Error = error,
 			ErrorKind = errorKind,
 			SkillIds = skillIds,
+			SkillActivity = new TurnSkillActivity { Outcome = ToSkillEvidenceOutcome(errorKind) },
 		}.WithUsage(usage);
 
 		if (!assistantRowWritten)
@@ -47,6 +49,20 @@ public partial class ExecuteAgentTurnCommandHandler
 
 		return failed;
 	}
+
+	/// <summary>
+	/// Maps a failed turn's error kind to how skill evidence records the ending. An unmapped
+	/// <see cref="AgentTurnErrorKind"/> member throws rather than defaulting, and a test pins the enum's
+	/// members, so adding a kind fails that test until it is mapped here.
+	/// </summary>
+	internal static SkillEvidenceOutcome ToSkillEvidenceOutcome(AgentTurnErrorKind errorKind) => errorKind switch
+	{
+		AgentTurnErrorKind.Cancelled => SkillEvidenceOutcome.Cancelled,
+		AgentTurnErrorKind.Configuration => SkillEvidenceOutcome.ConfigurationError,
+		AgentTurnErrorKind.Internal => SkillEvidenceOutcome.InternalError,
+		AgentTurnErrorKind.None => SkillEvidenceOutcome.InternalError,
+		_ => throw new ArgumentOutOfRangeException(nameof(errorKind), errorKind, "Unmapped turn error kind."),
+	};
 
 	/// <summary>
 	/// Writes the per-message row for a turn that failed or was cancelled after spending (#780), so the

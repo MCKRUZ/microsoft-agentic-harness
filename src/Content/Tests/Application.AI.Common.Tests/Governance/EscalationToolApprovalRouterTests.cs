@@ -79,8 +79,8 @@ public sealed class EscalationToolApprovalRouterTests
     {
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
         sanitizer
-            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns((string content, string? _) => SanitizationResult.Clean(content));
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns((string content, string? _, SanitizationBudget? _) => SanitizationResult.Clean(content));
         return sanitizer;
     }
 
@@ -321,6 +321,68 @@ public sealed class EscalationToolApprovalRouterTests
         // The stub sanitizer rewrites everything to "scrubbed"; the raw value must not survive.
         Assert.Equal("scrubbed", captured.Arguments["token"]);
         Assert.DoesNotContain("sk-live-secret", string.Join("|", captured.Arguments.Values), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RequestApprovalAsync_LongArgumentCutInsideAPrivateKey_ShowsNoneOfTheKey()
+    {
+        // Each argument is shortened before it is scrubbed. A shortening that lands inside a key drops
+        // its END marker, so the key rule never sees the pair: the scrubbed value is trimmed before the key.
+        EscalationRequest? captured = null;
+        _escalation
+            .Setup(x => x.RequestEscalationAsync(It.IsAny<EscalationRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<EscalationRequest, CancellationToken>((r, _) => captured = r)
+            .ReturnsAsync(Outcome(approved: true, EscalationResolutionType.Approved));
+        var key = "-----BEGIN RSA " + "PRIVATE KEY-----\n"
+            + string.Join("\n", Enumerable.Repeat("MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7MlT9dKkEqq5L8XpRnZm", 20))
+            + "\n-----END RSA PRIVATE KEY-----";
+
+        await Route(Config(), AdmissionHarness.ProductionSanitizers(),
+            arguments: new Dictionary<string, object?> { ["content"] = "config follows: " + key });
+
+        Assert.NotNull(captured);
+        Assert.Equal("config follows: … (truncated)", captured.Arguments["content"]);
+    }
+
+    [Theory]
+    [MemberData(nameof(SplitPairCases.CommentsJudgedAfterAnEarlierRewrite), MemberType = typeof(SplitPairCases))]
+    public async Task RequestApprovalAsync_LongArgumentCutInsideACommentRecognisedAfterARewrite_ShowsNoneOfIt(
+        string comment, string payload)
+    {
+        // The comment rule only recognises these after an earlier rule has rewritten them, so the shown
+        // value is trimmed by what the filters produced, not by a guess from the raw argument.
+        EscalationRequest? captured = null;
+        _escalation
+            .Setup(x => x.RequestEscalationAsync(It.IsAny<EscalationRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<EscalationRequest, CancellationToken>((r, _) => captured = r)
+            .ReturnsAsync(Outcome(approved: true, EscalationResolutionType.Approved));
+        var argument = "config follows: " + comment + SplitPairCases.Filler(600) + SplitPairCases.Closer;
+
+        await Route(Config(), AdmissionHarness.ProductionSanitizers(),
+            arguments: new Dictionary<string, object?> { ["content"] = argument });
+
+        Assert.NotNull(captured);
+        Assert.DoesNotContain(payload, (string)captured.Arguments["content"]!);
+        Assert.Equal("config follows: … (truncated)", captured.Arguments["content"]);
+    }
+
+    [Theory]
+    [MemberData(nameof(SplitPairCases.CommentsJudgedAfterAnEarlierRewrite), MemberType = typeof(SplitPairCases))]
+    public async Task RequestApprovalAsync_ShortArgumentHoldingACommentRecognisedAfterARewrite_ShowsNoneOfIt(
+        string comment, string payload)
+    {
+        EscalationRequest? captured = null;
+        _escalation
+            .Setup(x => x.RequestEscalationAsync(It.IsAny<EscalationRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<EscalationRequest, CancellationToken>((r, _) => captured = r)
+            .ReturnsAsync(Outcome(approved: true, EscalationResolutionType.Approved));
+        var argument = "config follows: " + comment + SplitPairCases.Filler(100) + SplitPairCases.Closer;
+
+        await Route(Config(), AdmissionHarness.ProductionSanitizers(),
+            arguments: new Dictionary<string, object?> { ["content"] = argument });
+
+        Assert.NotNull(captured);
+        Assert.DoesNotContain(payload, (string)captured.Arguments["content"]!);
     }
 
     [Fact]
@@ -1047,7 +1109,7 @@ public sealed class EscalationToolApprovalRouterTests
         // round (and the next approver's card) still reflects that a revision happened.
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
         sanitizer
-            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
             .Returns(SanitizationResult.WithFindings(string.Empty, "redacted everything", []));
         _escalation
             .Setup(x => x.RequestEscalationAsync(It.IsAny<EscalationRequest>(), It.IsAny<CancellationToken>()))

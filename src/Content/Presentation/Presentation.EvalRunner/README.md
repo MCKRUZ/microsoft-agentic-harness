@@ -36,7 +36,7 @@ dotnet run --project src/Content/Presentation/Presentation.EvalRunner -- \
 | `--parallel N` | `1` | Concurrent cases. Tune to your provider's rate limits. |
 | `--tags tag1,tag2` | — | Run only cases whose tags intersect this set. Case-insensitive. |
 | `--fail-rate F` | `0.0` | Max acceptable failure fraction for overall `Pass`. |
-| `--deterministic` | off | Force `temperature=0` on every invocation. Used for trace replay. |
+| `--deterministic` | off | Force `temperature=0` on every invocation. Used for trace replay. No effect on Claude, whose API rejects the setting, so Claude runs are not deterministic. |
 
 Multi-emit example — one run, two artifacts, no double cost:
 ```bash
@@ -44,6 +44,14 @@ evalrun ds.yaml --out junit:eval.xml --out json:eval.json --deterministic
 ```
 
 **Exit codes:** `0` overall verdict Pass · `1` Fail / Warn · `2` argument or load error · `130` cancelled (SIGINT).
+
+**Standard error:** report warnings, and every error the harness logs during the run, with its exception. This host
+ships with `AppConfig:Logging:SuppressConsoleOutput` on so a `--out console` report owns stdout; error-level log
+entries still go to stderr (redacted like every other local log sink), so a case that errored with "An internal error
+occurred" has its real cause there. Warnings found before the first case runs, such as a dataset naming an agent this
+host does not have, are printed as soon as they are found, then again with the report's warnings at the end. Other
+warnings stay out. With `SuppressConsoleOutput` off, the normal console logger prints everything and nothing extra is
+added.
 
 ## Dataset YAML schema
 
@@ -86,6 +94,7 @@ cases:
 | `contains_all` | Score 1.0 when output contains every pipe-separated substring. | `values` |
 | `does_not_contain` | Score 0.0 if any pipe-separated substring is present. | `values` |
 | `is_valid_json` | Score 1.0 when output parses as JSON. | _none_ |
+| `grounded_answer` | Score 1.0 when the reply's one `ANSWER:` equals `expected_output`, its one `SOURCE:` is the right file, and the agent's own `file_system` calls found that file. Reports write, outside-root and unreadable `file_system` requests separately, as JSON in `reasoning`. It checks a private, unredacted copy of the tool calls, so it prints no text from them, not even a path: each call shows only a known tool and operation and yes/no values. Loose-text parameters, a path that starts with a straight quote, `[` or `{`, and any path or pattern that the file tool's path rule refuses count as unreadable. A harmless request can therefore raise that flag, such as `a/../b.cs` or the pattern `*.cs;*.md`. If checking one call fails, that call counts as unreadable, a write is still flagged if its operation could be read, and no other call's flags are affected. If the copy is missing or might not show every call (over 64 calls, unclear call IDs, provider-run tools, approval requests, unrecognized content, or delegated, nested or multi-agent work), `complete` is `false` and the result always warns, even when the reply is wrong. A repeated case then can't pass either. `incomplete_because` lists why, in fixed words (`no_copy`, `calls_not_copied`, `too_many_calls`, `unmatched_calls`, `unrecognized_content`, `unseen_work`, `claimed_twice`), so a case that always warns can be traced to its cause. The agent's relative paths, including its `SOURCE:`, are resolved as the host's file tool resolves them, under the base folder it would use; the result warns when the host's file service can't say which one that is. | `allowed_root` (absolute, not only slashes; the folder the case allows, which may be inside the tool's base folder); `expected_source` (under `allowed_root`), or `not_found: "true"` |
 | `llm_judge` | Asks a judge model to score against `rubric`. | `rubric`; optional `verdict_contract`, `trajectory`, `include_expected_output` |
 
 All metrics fail soft: malformed parameters or judge errors produce `Verdict.Warn` rather than throwing.
@@ -116,7 +125,17 @@ See `documentation/security/judged-behavior-eval-fixtures.md` for the fixture ma
 
 ## Seed datasets
 
-`eval-datasets/seed/` ships seven datasets that map to the `ConsoleUI/Examples/*.cs` demos plus RAG fixtures. Customize them in-place or use as templates for your own. Each case uses `agent_name: default` as a placeholder — change to your real agent name before running.
+`eval-datasets/seed/` ships seven datasets that map to the `ConsoleUI/Examples/*.cs` demos plus RAG fixtures. Customize them in-place or use as templates for your own. Each case uses `agent_name: default`, the repo's general-purpose agent. Change it to the agent you want to evaluate.
+
+## Agents and skills
+
+`agent_name` is the `id` in an agent's `AGENT.md`. The build copies the repo's `agents/` and `skills/` folders into the output, and `appsettings.json` points `AI:Agents:BasePath` and `AI:Skills:BasePath` at them. Relative paths resolve against the output folder, so the runner finds them whatever directory you start it from. To evaluate your own agents, add their folders to `AdditionalPaths`.
+
+Some tools are registered in every host but can only be built where their dependency exists. The `render_*` and `dashboard_control` tools need the browser bridge that only AgentHub registers. Here they are left out of the agent's tool set, with a warning in the log. So an eval of an agent that declares them runs with a smaller tool set than the same agent in AgentHub.
+
+A case whose agent turn the harness could not run at all is reported as **errored**, with the reason, and is not scored as a wrong answer. Examples: an agent or skill that is not found, or an AI provider that is not configured. A turn the content-safety screen refused is still scored, because metrics can test for a refusal.
+
+When a turn starts and then fails, a metric that reads tool calls (such as `grounded_answer`) still reports what the turn did before it failed, including its flags. The report is kept in the case's `failed_turn_reports`, apart from its scores: it never counts toward the verdict, and it is never a pass. The console report lists it under the case's reason, and the JUnit report puts it in the case's `<error>` text. A turn that returns an unsuccessful result instead of failing outright is still scored, like a refusal; such a metric scores it from the same failed turn's calls, so that score is never a pass either.
 
 ## Cost tracking
 

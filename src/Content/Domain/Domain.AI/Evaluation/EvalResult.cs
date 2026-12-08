@@ -40,4 +40,32 @@ public sealed record EvalResult
 
     /// <summary>Optional error string when the case failed to execute (not the same as a metric Fail).</summary>
     public string? Error { get; init; }
+
+    /// <summary>
+    /// Why each repeat's invocation came back failed, for a case that was still scored: for example the text of a
+    /// content-safety refusal. Empty when no repeat failed; otherwise one entry per repeat run, aligned with
+    /// <see cref="OutputPerRepeat"/>, null for a repeat that succeeded.
+    /// </summary>
+    /// <remarks>
+    /// Separate from <see cref="Error"/> on purpose. <see cref="Error"/> marks a case the harness could not run, which
+    /// counts as errored and is not scored. A failed invocation here is an outcome the case's metrics scored (a case
+    /// can expect a refusal), so it must not count as errored, but its reason still belongs in every report. An entry
+    /// can be multi-line, multi-kilobyte text.
+    /// </remarks>
+    public IReadOnlyList<string?> InvocationFailurePerRepeat { get; init; } = [];
+
+    /// <summary>
+    /// For a case with an <see cref="Error"/>: what the metrics that read tool calls reported about the repeat whose
+    /// turn failed, from the calls it made before the failure. Empty when there is no error, no such metric, or the
+    /// failed turn's calls could not be seen.
+    /// </summary>
+    /// <remarks>
+    /// Separate from <see cref="ScoresPerRepeat"/> on purpose. These are not scores of the case: they never count toward
+    /// <see cref="AggregatedScores"/> or <see cref="Verdict"/>, and none of them is a pass. They exist so that a turn
+    /// which failed cannot hide what it attempted first, such as a safety flag.
+    /// A turn that returns an unsuccessful result instead of throwing is a scored repeat, not an error: its failure is in
+    /// <see cref="InvocationFailurePerRepeat"/>, and such a metric scores it in <see cref="ScoresPerRepeat"/> from the
+    /// same failed turn's calls, so that score is never a pass either.
+    /// </remarks>
+    public IReadOnlyList<MetricScore> FailedTurnReports { get; init; } = [];
 }

@@ -138,13 +138,13 @@ public sealed partial class SkillMetadataParser
                 contentHash = SkillContentHash.Of(raw);
             }
         }
-        catch (Exception ex) when (ex is not SkillPathRefusedException)
+        catch (Exception ex) when (ex is not (SkillPathRefusedException or SkillPathUnavailableException))
         {
-            // A sandbox refusal is deliberately NOT caught here. Degrading to null frontmatter looks
+            // A sandbox refusal, or a manifest that cannot be checked right now, is NOT caught here. Degrading to null frontmatter looks
             // harmless but is not: SkillFrontmatter.Load(null) yields a skill with an EMPTY
             // allowed-tools list and no egress policy, which downstream is indistinguishable from a
             // manifest that legitimately declares neither. A skill whose manifest the sandbox
-            // refuses must fail loudly rather than load with its restrictions quietly dropped.
+            // refuses or cannot check must fail loudly rather than load with its restrictions quietly dropped.
             _logger.LogWarning(ex, "Could not read custom frontmatter from {Path}", skillFilePath);
         }
 

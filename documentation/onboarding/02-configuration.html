@@ -235,7 +235,7 @@
 
     public void DoThing()
     {
-        var budget = Cfg.Agent.DefaultTokenBudget;
+        var budget = Cfg.AI.AgentFramework.DefaultTokenBudget;
         // ...
     }
 }</div>
@@ -280,7 +280,7 @@
 ├── <span class="ft-dir">Http</span>            <span class="ft-comment">// CORS, JWT auth, OpenAPI/Swagger</span>
 ├── <span class="ft-dir">Infrastructure</span>  <span class="ft-comment">// FileSystem sandbox, state mgmt, content providers</span>
 ├── <span class="ft-dir">Connectors</span>      <span class="ft-comment">// GitHub, Jira, Azure DevOps, Slack credentials</span>
-├── <span class="ft-dir">Observability</span>   <span class="ft-comment">// sampling, PII filter, exporters (Jaeger, Prom, AzMon)</span>
+├── <span class="ft-dir">Observability</span>   <span class="ft-comment">// sampling, PII filter, exporters (OTLP, Prom, AzMon)</span>
 ├── <span class="ft-dir">AI</span>              <span class="ft-comment">// the big one — agents, MCP, RAG, governance, resilience</span>
 │   ├── AgentFramework
 │   ├── AIFoundry
@@ -402,7 +402,10 @@
                     </table>
 
                     <h2 id="section-agent">AppConfig.Agent</h2>
-                    <p>Defaults applied to every agent conversation. Most sub-systems can override per agent.</p>
+                    <p>Defaults applied to every agent conversation. Most sub-systems can override per agent.
+                    Only <code>DefaultRequestTimeoutSec</code> lives in <code>AppConfig.Agent</code>. The two token
+                    budgets are listed here because they apply to every conversation, but you set them under
+                    <code>AppConfig:AI:AgentFramework</code>.</p>
 
                     <table>
                         <thead>
@@ -552,7 +555,9 @@
                                     <code>https://my-resource.openai.azure.com/</code>). Leave blank for plain OpenAI.
                                     The client calls the resource's <code>/openai/v1/</code> route with the key as a bearer
                                     credential, so the URL must be https with no query string, and any gateway in front of
-                                    the resource must serve that route.
+                                    the resource must serve that route. For Claude on Azure Foundry
+                                    (<code>Anthropic</code>), use the resource's final https address with no user
+                                    name, password, query string or fragment. Redirects are not followed.
                                     <strong>Always stored in User Secrets / Key Vault, never in JSON.</strong>
                                 </td>
                             </tr>
@@ -581,9 +586,10 @@
                                 <td><code>EnablePromptCaching</code></td>
                                 <td>bool</td>
                                 <td>
-                                    Turns on prompt caching for the configured provider. Default <code>false</code>.
-                                    See the "Claude without Azure" callout below for how this differs between the
-                                    OpenRouter and <code>AnthropicDirect</code> paths.
+                                    Turns on Claude's prompt caching for <code>OpenAI</code> (through a gateway such
+                                    as OpenRouter) and <code>AnthropicDirect</code>. Other client types ignore it.
+                                    Default <code>false</code>. See the "Claude without Azure" callout below for how
+                                    the two differ.
                                 </td>
                             </tr>
                         </tbody>
@@ -603,7 +609,10 @@
                                     <code>Endpoint</code> set to an OpenAI-compatible gateway such as
                                     <a href="https://openrouter.ai">OpenRouter</a>. Prompt caching goes through
                                     <code>EnablePromptCaching</code>, which rewrites the request body into the
-                                    gateway's OpenAI-shaped <code>cache_control</code> format.
+                                    gateway's OpenAI-shaped <code>cache_control</code> format. It caches an agent's
+                                    fixed instructions, but not the text added after them, which can change on every
+                                    turn. It must be on when the app starts, and turning it off takes effect only
+                                    after a restart.
                                 </li>
                                 <li>
                                     <strong>Direct to Anthropic</strong> —
@@ -611,11 +620,46 @@
                                     <code>api.anthropic.com</code> with only <code>ApiKey</code> set (no
                                     <code>Endpoint</code> needed — unlike <code>Anthropic</code>, which requires one
                                     because it relays through a Foundry resource). <code>EnablePromptCaching</code>
-                                    here enables Anthropic's own native caching directly, with no request-rewriting
-                                    step in between. This is the option for a self-hosted, non-Azure deployment that
-                                    still wants Claude's caching discount.
+                                    here enables Anthropic's own native caching, without rewriting the request body.
+                                    It caches the tools, an agent's fixed instructions and the text added after them.
+                                    Each time that added text changes, saving it again costs more than normal input.
+                                    The setting is read on every call. This is the option for a self-hosted,
+                                    non-Azure deployment that still wants Claude's caching discount.
                                 </li>
                             </ul>
+                        </div>
+                    </div>
+
+                    <div class="callout callout-warn">
+                        <span class="callout-icon">!</span>
+                        <div class="callout-body">
+                            <div class="callout-title">ANTHROPIC_CUSTOM_HEADERS blocks Claude calls</div>
+                            <p style="margin: 0">
+                                The Claude SDK adds the headers in this environment variable to every request, and one
+                                can be another login. If the variable has any value that isn't blank when the app checks
+                                it, calls through <code>Anthropic</code> and <code>AnthropicDirect</code> fail before
+                                anything is sent. The app still starts, and a fallback chain can still use another
+                                model. To clear the block, remove the variable from the app's environment, then restart
+                                the app. Removing it while the app runs isn't enough. Other tools can use the same
+                                variable, so check the machine's environment too. The error names the variable but never
+                                shows its value.
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="callout callout-info">
+                        <span class="callout-icon">i</span>
+                        <div class="callout-body">
+                            <div class="callout-title">Claude retries, and the 60-second limit</div>
+                            <p style="margin: 0">
+                                Outside a fallback chain, the Claude SDK can try a failed call again up to 2 times. If the
+                                server asks for a wait of more than 60 seconds first, the call isn't tried again. It ends
+                                with the reply it already has, which is usually the server's own error, and a log warning
+                                gives the requested wait and the limit. The warning shows a wait longer than about 24.8
+                                days as "at least" that long. This doesn't limit the total time or cost. The SDK's
+                                10-minute limit on each try may not cover reading the reply, and each try sends the whole
+                                prompt. A fallback chain turns these retries off and uses its own.
+                            </p>
                         </div>
                     </div>
 
@@ -829,11 +873,31 @@
                                 <td><code>TierPolicies</code></td>
                                 <td>—</td>
                                 <td>
-                                    Per-tier overrides. Each entry has a <code>DefaultBehavior</code> and a
+                                    Per-tier defaults. Each entry has a <code>DefaultBehavior</code> and a
                                     <code>ToolOverrides</code> map keyed by tool name. The
                                     <code>Autonomous</code> tier typically defaults to <code>Allow</code>;
-                                    <code>Restricted</code> defaults to <code>Ask</code> with only safe reads
-                                    pre-approved.
+                                    <code>Restricted</code> and <code>Supervised</code> default to
+                                    <code>Ask</code>. An override can only tighten a tier (<code>Deny</code>, or
+                                    <code>Ask</code> under an <code>Allow</code> default); an <code>Allow</code>
+                                    override has no effect and is warned about at startup. Grant with
+                                    <code>Rules</code>.
+                                </td>
+                            </tr>
+                            <tr>
+                                <td><code>Rules</code></td>
+                                <td><code>[]</code></td>
+                                <td>
+                                    Per-agent, per-operation permissions. Each entry has <code>Agents</code>
+                                    (empty = every agent), <code>Tool</code> (exact name, trailing wildcard or
+                                    <code>*</code>), <code>Operations</code> (empty = all) and
+                                    <code>Behavior</code>. Beats the tier default for the calls it names, in
+                                    both directions; safety gates, plugin <code>DeniedTools</code> and a bundle's
+                                    capability envelope still apply. A rule is weighed against a plugin's
+                                    <code>AutonomyLevel</code> by how specific it is: an exact tool name beats a
+                                    wildcard, then a rule naming an operation beats one that does not. The
+                                    shipped hosts set no rules. The host refuses to
+                                    start on an unknown behavior or an operation the named tool lacks. See
+                                    <a href="11-extending.html">Extending</a> for a read-only agent.
                                 </td>
                             </tr>
                             <tr>
@@ -844,7 +908,7 @@
                             <tr>
                                 <td><code>SafetyGatePaths</code></td>
                                 <td><code>.git/, .claude/, .ssh/, .env</code></td>
-                                <td>Paths that always require explicit approval regardless of other rules.</td>
+                                <td>Paths that always require explicit approval regardless of other rules. Checked against the path parameters of each governed tool call; a call whose parameters cannot be read is treated as if it named one.</td>
                             </tr>
                         </tbody>
                     </table>
@@ -875,7 +939,16 @@
                                     failure. Each entry declares its <code>ClientType</code>,
                                     <code>DeploymentId</code>, and <code>Capabilities</code> (tool calling, streaming,
                                     vision, max tokens). The orchestrator uses capabilities to skip providers that
-                                    can't satisfy a given request.
+                                    can't satisfy a given request. If an entry can't be set up (a missing API key, for
+                                    example, or its provider is down or too slow), the app logs a warning and the
+                                    other entries still answer. Each call that reaches that entry tries its setup
+                                    again, so a temporary problem clears without a restart. Some setting changes do
+                                    need one: for example, fixing a Claude key or address that was set but unusable,
+                                    removing <code>ANTHROPIC_CUSTOM_HEADERS</code> so Claude can be used again, or
+                                    changing any OpenAI or Azure OpenAI setting that is read at startup. A call still fails,
+                                    without trying a backup, when the entry it reaches has an unexpected setup error,
+                                    or one that is fatal for the whole chain, such as rejected credentials (see
+                                    <code>ErrorClassification</code> below).
                                 </td>
                             </tr>
                             <tr>
@@ -913,7 +986,7 @@
                             </tr>
                             <tr>
                                 <td><code>Timeout</code></td>
-                                <td>Per-attempt timeout. Distinct from the conversation-level timeout in <code>AppConfig.Agent</code>.</td>
+                                <td>Per-attempt timeout, for calls and for setting up each chain entry. Distinct from the conversation-level timeout in <code>AppConfig.Agent</code>.</td>
                             </tr>
                             <tr>
                                 <td><code>DegradedMode</code></td>
@@ -973,7 +1046,7 @@
                     <h2 id="section-observability">AppConfig.Observability</h2>
                     <p>
                         OpenTelemetry pipeline configuration. See <a href="10-observability.html">Observability &amp;
-                        Safety</a> for the conceptual model and the Jaeger setup.
+                        Safety</a> for the conceptual model and the trace viewer setup.
                     </p>
 
                     <table>
@@ -1009,7 +1082,7 @@
                             <tr>
                                 <td><code>Exporters</code></td>
                                 <td>
-                                    Sub-config for each destination — Jaeger / OTLP, Prometheus, Azure Monitor, and
+                                    Sub-config for each destination — OTLP, Prometheus, Azure Monitor, and
                                     the opt-in Microsoft Agent 365 exporter (<code>Agent365</code>, off by default;
                                     see <a href="10-observability.html">Observability &amp; Safety</a>). Each has its
                                     own <code>Enabled</code> flag; the network exporters also take an endpoint, while

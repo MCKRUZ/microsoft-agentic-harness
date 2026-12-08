@@ -40,6 +40,12 @@ public sealed record RunBundleCommand : IRequest<Result<RunBundleResult>>
     /// </summary>
     public required string OwnerId { get; init; }
 
+    /// <summary>
+    /// Tenant of the calling principal, when the host resolves one. Resolved at the transport boundary
+    /// alongside <see cref="OwnerId"/>; the run executes under both.
+    /// </summary>
+    public string? TenantId { get; init; }
+
     /// <summary>The maximum number of turns the conversation may run.</summary>
     public int MaxTurns { get; init; } = 10;
 

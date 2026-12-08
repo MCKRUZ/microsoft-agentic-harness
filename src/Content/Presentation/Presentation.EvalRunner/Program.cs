@@ -3,10 +3,13 @@ using Application.AI.Common.Evaluation.Interfaces;
 using Application.AI.Common.Evaluation.Models;
 using Application.Core.CQRS.Evaluation.RunEvalSuite;
 using Domain.AI.Evaluation;
+using Domain.Common.Config;
 using Infrastructure.AI.Evaluation;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Presentation.Common.Extensions;
+using Presentation.Common.Helpers;
 
 namespace Presentation.EvalRunner;
 
@@ -23,7 +26,7 @@ namespace Presentation.EvalRunner;
 ///         [--parallel N]               # cases run concurrently (default 1)
 ///         [--tags tag1,tag2]           # only run cases with at least one matching tag
 ///         [--fail-rate F]              # 0.0..1.0 acceptable failure fraction (default 0)
-///         [--deterministic]            # force temperature=0 on every invocation
+///         [--deterministic]            # force temperature=0 on every invocation (no effect on Claude)
 /// </code>
 /// <para>
 /// <b>--out form:</b>
@@ -105,6 +108,11 @@ public static class Program
         var services = new ServiceCollection();
         services.GetServices(includeHealthChecksUI: false);
         services.AddEvaluationDependencies();
+
+        // Console logging is off in this host so reports own stdout; errors still need somewhere to go (#1070).
+        var loggingConfig = AppConfigHelper.LoadAppConfig().GetSection("AppConfig:Logging").Get<LoggingConfig>()
+            ?? new LoggingConfig();
+        services.AddErrorsToStandardError(loggingConfig, Console.Error);
 
         // BuildValidatedServiceProvider enables ValidateScopes + ValidateOnBuild (audit H2).
         // The real IEvalRunner registered by AddEvaluationDependencies above wins over the
@@ -427,7 +435,7 @@ public static class Program
               --parallel N          concurrent cases (default 1)
               --tags tag1,tag2      only run cases matching at least one tag
               --fail-rate F         max failed-case fraction for overall Pass (default 0.0)
-              --deterministic       force temperature=0 on every invocation
+              --deterministic       force temperature=0 on every invocation (no effect on Claude)
               --ingest-url URL      POST the run report to a dashboard ingest endpoint
                                     after the reporters emit. Bearer token via
                                     EVAL_INGEST_TOKEN env var. Non-fatal on failure —
