@@ -66,14 +66,14 @@
           <div class="chat-avatar" style="background: var(--color-actor-3)">P</div>
           <div class="chat-bubble">
             <span class="chat-sender" style="color: var(--color-actor-3)">MediatR Pipeline</span>
-            <p>I am twenty-two checkpoints in a row. Every command passes through me before reaching its handler &mdash; validation, authorization, caching, tracing, timeout, exception capture, audit, prompt-injection scan, content safety, token budget, response sanitization, and the post-turn memory capture.</p>
+            <p>I am twenty-three checkpoints in a row. Every command passes through me before reaching its handler &mdash; validation, authorization, caching, tracing, timeout, exception capture, audit, prompt-injection scan, content safety, token budget, and the post-turn memory capture.</p>
           </div>
         </div>
         <div class="chat-message" data-msg="3" data-sender="actor-4" style="display:none">
           <div class="chat-avatar" style="background: var(--color-actor-4)">F</div>
           <div class="chat-bubble">
             <span class="chat-sender" style="color: var(--color-actor-4)">AgentFactory</span>
-            <p>I build the agent on demand from a <span class="term" data-definition="A skill is a folder containing a SKILL.md file (instructions, tools, settings) plus optional reference and template files. The agent loads the SKILL.md and behaves according to it.">skill</span>. I wire up the LLM client, the middleware stack (OpenTelemetry, function invocation, tool diagnostics, distributed cache), and hand back a ready-to-run agent.</p>
+            <p>I build the agent on demand from a <span class="term" data-definition="A skill is a folder containing a SKILL.md file (instructions, tools, settings) plus optional reference and template files. The agent loads the SKILL.md and behaves according to it.">skill</span>. I wire up the LLM client, the middleware stack (function invocation, OpenTelemetry, tool diagnostics, distributed cache), and hand back a ready-to-run agent.</p>
           </div>
         </div>
         <div class="chat-message" data-msg="4" data-sender="actor-5" style="display:none">
@@ -131,7 +131,7 @@
       <div class="callout-icon">&#x1F4A1;</div>
       <div class="callout-content">
         <strong class="callout-title">The transport split &mdash; AG-UI vs SignalR</strong>
-        <p>In <code>ChatPanel.tsx:148</code> the WebUI calls <code>agUiSend(...)</code> for every user message &mdash; chat sends and the response stream both ride AG-UI SSE. SignalR is still wired (<code>MapHub&lt;AgentTelemetryHub&gt;("/hubs/agent")</code>) but the browser only uses it for lifecycle operations: <code>StartConversation</code>, <code>RetryFromMessage</code>, <code>EditAndResubmit</code>, <code>SetConversationSettings</code>. <code>AgentTelemetryHub.SendMessage</code> is fully implemented but the WebUI never invokes it &mdash; it&rsquo;s dead code from the client&rsquo;s perspective.</p>
+        <p>In <code>hooks/useSendUserMessage.ts</code> the WebUI calls <code>agUiSend(...)</code> for every user message &mdash; chat sends and the response stream both ride AG-UI SSE. SignalR is still wired (<code>MapHub&lt;AgentTelemetryHub&gt;("/hubs/agent")</code>) but the browser only uses it for lifecycle operations: <code>StartConversation</code>, <code>RetryFromMessage</code>, <code>EditAndResubmit</code>, <code>SetConversationSettings</code>. <code>AgentTelemetryHub.SendMessage</code> is fully implemented but the WebUI never invokes it &mdash; it&rsquo;s dead code from the client&rsquo;s perspective.</p>
       </div>
     </div>
 
@@ -159,9 +159,9 @@
       <div class="step-card" style="border-left-color: var(--color-actor-3)">
         <div class="step-num" style="background: var(--color-actor-3)">3</div>
         <div class="step-body">
-          <strong>The MediatR pipeline &mdash; twenty-two checkpoints</strong>
-          <p><code>Application.Common/DependencyInjection.cs:74&ndash;80</code> + <code>Application.AI.Common/DependencyInjection.cs:94&ndash;127</code></p>
-          <p>Every command is wrapped, outer to inner, in 22 behaviors. The six from <code>Application.Common</code> are outermost, because the composition root registers that layer first and MediatR runs behaviors in registration order: <code>RequestValidation</code> &rarr; <code>Authorization</code> &rarr; <code>Idempotency</code> &rarr; <code>Caching</code> &rarr; <code>RequestTracing</code> &rarr; <code>Timeout</code> &rarr; <code>UnhandledException</code> &rarr; <code>AmbientRequestScope</code> &rarr; <code>AgentContextPropagation</code> &rarr; <code>AgentIdentityResolution</code> &rarr; <code>AuditTrail</code> &rarr; <code>PromptInjection</code> &rarr; <code>ContentSafety</code> &rarr; <code>TokenBudget</code> &rarr; <code>Hook</code> &rarr; <code>RetrievalAudit</code> &rarr; <code>ResponseSanitization</code> &rarr; <code>ToolOutputCompression</code> &rarr; <code>KnowledgeExtraction</code> &rarr; <code>WorkEpisodeCapture</code> &rarr; <code>SkillEffectivenessTracking</code> &rarr; <code>PromptUsageTracking</code> &rarr; <strong>Handler</strong>. Most act only on requests that opt in through a marker interface. PromptInjection and ResponseSanitization were added in Phase 2 of the harness work and form the security spine alongside ContentSafety. Tool permission and governance policy are no longer pipeline behaviors: they run on the live tool-call path, inside <code>GovernedAIFunction</code>.</p>
+          <strong>The MediatR pipeline &mdash; twenty-three checkpoints</strong>
+          <p><code>Application.Common/DependencyInjection.cs:74&ndash;80</code> + <code>Application.AI.Common/DependencyInjection.cs:97&ndash;130</code></p>
+          <p>Every command is wrapped, outer to inner, in 23 behaviors. The six from <code>Application.Common</code> are outermost, because the composition root registers that layer first and MediatR runs behaviors in registration order: <code>RequestValidation</code> &rarr; <code>Authorization</code> &rarr; <code>Idempotency</code> &rarr; <code>Caching</code> &rarr; <code>RequestTracing</code> &rarr; <code>Timeout</code> &rarr; <code>UnhandledException</code> &rarr; <code>AmbientRequestScope</code> &rarr; <code>AgentContextPropagation</code> &rarr; <code>AgentIdentityResolution</code> &rarr; <code>AuditTrail</code> &rarr; <code>PromptInjection</code> &rarr; <code>ContentSafety</code> &rarr; <code>TokenBudget</code> &rarr; <code>Hook</code> &rarr; <code>RetrievalAudit</code> &rarr; <code>ResponseSanitization</code> &rarr; <code>ToolOutputCompression</code> &rarr; <code>KnowledgeExtraction</code> &rarr; <code>WorkEpisodeCapture</code> &rarr; <code>SkillEffectivenessTracking</code> &rarr; <code>SkillEvidenceCapture</code> &rarr; <code>PromptUsageTracking</code> &rarr; <strong>Handler</strong>. Most act only on requests that opt in through a marker interface. PromptInjection and ContentSafety form the security spine. ResponseSanitization and ToolOutputCompression are registered, but they act only on tool requests sent through MediatR, and no request is sent that way today; tool output is sanitized and size-capped on the live tool-call path instead. Tool permission and governance policy are no longer pipeline behaviors: they run on the live tool-call path, inside <code>GovernedAIFunction</code>.</p>
         </div>
       </div>
 
@@ -169,7 +169,7 @@
         <div class="step-num" style="background: var(--color-actor-4)">4</div>
         <div class="step-body">
           <strong>The handler resolves the skill, asks the agent cache</strong>
-          <p><code>Application.Core/CQRS/Agents/ExecuteAgentTurn/ExecuteAgentTurnCommandHandler.cs:42&ndash;96</code></p>
+          <p><code>Application.Core/CQRS/Agents/ExecuteAgentTurn/ExecuteAgentTurnCommandHandler.cs:106&ndash;245</code></p>
           <p>The handler asks <code>IAgentRegistry</code> for the agent record by name &mdash; falling back to the agent name as the skill ID if no record exists. It then asks the <code>IAgentConversationCache</code> for an agent for this conversation: on the first turn the cache builds one via the factory; on later turns it returns the cached instance, unless the turn&rsquo;s skills or build options changed, in which case it rebuilds. Same agent, same conversation.</p>
         </div>
       </div>
@@ -178,8 +178,8 @@
         <div class="step-num" style="background: var(--color-actor-5)">5</div>
         <div class="step-body">
           <strong>On a cache miss: <code>AgentFactory</code> builds the agent</strong>
-          <p><code>Application.AI.Common/Factories/AgentFactory.cs:199&ndash;212</code> + <code>71&ndash;147</code></p>
-          <p>Fires on the first turn of a conversation, after the cache evicts or invalidates the agent, or when a turn&rsquo;s skills or build options changed. The factory looks up the <code>SkillDefinition</code>, maps it to an <code>AgentExecutionContext</code> (instructions, tools, temperature, deployment), then asks <code>ChatClientFactory</code> for an <code>IChatClient</code> and wraps it in a middleware tower: <code>UseOpenTelemetry</code>, <code>UseFunctionInvocation</code> (the inner tool-call loop), <code>ObservabilityMiddleware</code>, <code>ToolDiagnosticsMiddleware</code>, <code>UseDistributedCache</code>. The fully-wrapped client becomes a <code>ChatClientAgent</code>.</p>
+          <p><code>Application.AI.Common/Factories/AgentFactory.cs:127&ndash;180</code> + <code>AgentFactory.ChatClient.cs:173&ndash;251</code></p>
+          <p>Fires on the first turn of a conversation, after the cache evicts or invalidates the agent, or when a turn&rsquo;s skills or build options changed. The factory looks up the <code>SkillDefinition</code>, maps it to an <code>AgentExecutionContext</code> (instructions, tools, temperature, deployment), then asks <code>ChatClientFactory</code> for an <code>IChatClient</code> and wraps it in a middleware tower: <code>UseFunctionInvocation</code> (the inner tool-call loop), <code>ToolCallEvidenceObserver</code>, <code>UseOpenTelemetry</code>, <code>ObservabilityMiddleware</code>, <code>ToolDiagnosticsMiddleware</code>, <code>UseDistributedCache</code>. The fully-wrapped client becomes a <code>ChatClientAgent</code>.</p>
         </div>
       </div>
 
@@ -196,7 +196,7 @@
         <div class="step-num" style="background: var(--color-actor-2)">7</div>
         <div class="step-body">
           <strong>The agent runs &mdash; tools handled invisibly</strong>
-          <p><code>ExecuteAgentTurnCommandHandler.cs:79&ndash;99</code> (calls <code>agent.RunAsync</code>)</p>
+          <p><code>ExecuteAgentTurnCommandHandler.cs:245</code> (calls <code>agent.RunAsync</code>)</p>
           <p>The handler arms <code>_usageCapture</code> to record token counts, then calls <code>agent.RunAsync(messages, ct)</code>. Inside, the <code>UseFunctionInvocation</code> middleware loops: if the LLM emits a <code>FunctionCallContent</code>, the middleware finds the matching <code>AIFunction</code>, runs it, appends a <code>FunctionResultContent</code> to the messages, and calls the LLM again &mdash; up to <code>MaximumIterationsPerRequest = 5</code> times.</p>
         </div>
       </div>
@@ -214,8 +214,8 @@
         <div class="step-num" style="background: var(--color-actor-4)">9</div>
         <div class="step-body">
           <strong>The response streams back over SSE</strong>
-          <p><code>Presentation.AgentHub/AgUi/AgUiRunHandler.cs:261&ndash;270</code> (<code>TEXT_MESSAGE_CONTENT</code> emission) + <code>AgUiEventWriter</code></p>
-          <p>Once <code>_mediator.Send</code> returns the full <code>AgentTurnResult</code>, the AG-UI handler chops the response into 50-character chunks and emits AG-UI-protocol <code>TEXT_MESSAGE_CONTENT</code> delta events, followed by a <code>RUN_FINISHED</code> event. Worth being precise here: the harness itself <em>does</em> stream real tokens on its turn path &mdash; the engine hands out each word as the model produces it. What you&rsquo;re watching in <em>this browser chat</em> is a different, older transport: the AG-UI handler waits for the whole answer, then re-chops it into evenly sized chunks so it still &ldquo;types in.&rdquo; So the capability is real inside the harness; carrying those live tokens all the way through to the browser is the one remaining step.</p>
+          <p><code>Presentation.AgentHub/AgUi/AgUiRunHandler.cs:341&ndash;367</code> + <code>AgUiTurnStreamSink</code></p>
+          <p>While the turn runs, the AG-UI handler attaches a stream sink (<code>AgUiTurnStreamSink</code>). Each piece of text the model produces goes to the browser straight away as an AG-UI <code>TEXT_MESSAGE_CONTENT</code> event, so the &ldquo;typing in&rdquo; you see is the real answer arriving live. When <code>_mediator.Send</code> returns, the handler closes the message and sends a <code>RUN_FINISHED</code> event. If a model cannot stream, the whole answer goes out as one event instead.</p>
         </div>
       </div>
 
@@ -327,13 +327,13 @@
       </div>
 
       <div class="quiz-question-block"
-           data-correct="opt-c2"
-           data-explanation-right="Right — for this browser path. AgUiRunHandler awaits the full LLM response, then chops it into 50-char AG-UI TEXT_MESSAGE_CONTENT delta events, so what you see typing in is re-chunked, not live. (The harness engine itself does stream real tokens on its turn path; the open item is carrying those live tokens all the way out to the browser transport.)"
-           data-explanation-wrong="Careful: two different paths. The harness engine streams real tokens as the model produces them. But the AG-UI browser handler around AgUiRunHandler.cs line 261 waits for the full response first, then slices it into evenly sized 50-char SSE events — so what the browser shows is re-chunked, not live.">
+           data-correct="opt-c1"
+           data-explanation-right="Right. While the turn runs, AgUiRunHandler attaches an AgUiTurnStreamSink, and each piece of text the model produces goes out at once as an AG-UI TEXT_MESSAGE_CONTENT event. Only a model that cannot stream sends the whole answer as one event."
+           data-explanation-wrong="Look at AgUiRunHandler.cs around line 358: it attaches an AgUiTurnStreamSink, which forwards each piece of text as the model produces it. Nothing waits for the full answer or re-chops it into 50-character pieces.">
         <h3 class="quiz-question">3. The WebUI shows the response &ldquo;typing in&rdquo; chunk by chunk over SSE. Is this real token streaming?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="opt-c1" onclick="selectOption(this)">
-            <div class="quiz-option-radio"></div><span>Yes &mdash; each AG-UI event carries a real LLM token streamed from Azure OpenAI</span>
+            <div class="quiz-option-radio"></div><span>Yes &mdash; each AG-UI event carries text as the model produces it</span>
           </button>
           <button class="quiz-option" data-value="opt-c2" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div><span>No &mdash; the full response is awaited first, then sliced into 50-char AG-UI events</span>
@@ -367,7 +367,7 @@
         <div class="ft-children">
           <div class="ft-folder open">
             <span class="ft-name">orchestrator-agent/</span>
-            <span class="ft-desc">Folder name is the kebab-case skill ID</span>
+            <span class="ft-desc">By convention, named after the skill&rsquo;s kebab-case name (its ID)</span>
             <div class="ft-children">
               <div class="ft-file">
                 <span class="ft-name">SKILL.md</span>
@@ -394,8 +394,8 @@
         <div class="step-num" style="background: var(--color-actor-1)">1</div>
         <div class="step-body">
           <strong>Registration at startup</strong>
-          <p><code>Infrastructure.AI/DependencyInjection.cs:149&ndash;160</code></p>
-          <p>Two services are added to the DI container: <code>ISkillMetadataRegistry</code> as a singleton (one shared instance for the whole app) and <code>FileSystemSkillContentProvider</code> as the default <code>ISkillContentProvider</code>. The registry is lazy &mdash; it does not walk disk until someone asks for skills.</p>
+          <p><code>Infrastructure.AI/Skills/SkillDiscoveryServiceCollectionExtensions.cs:64&ndash;79</code></p>
+          <p><code>AddSkillDiscovery</code> adds three pieces together: the sandboxed skill file reader, the <code>SKILL.md</code> parser, and <code>ISkillMetadataRegistry</code> as a singleton (one shared instance for the whole app). The registry is lazy &mdash; it does not walk disk until someone asks for skills.</p>
         </div>
       </div>
 
@@ -403,7 +403,7 @@
         <div class="step-num" style="background: var(--color-actor-2)">2</div>
         <div class="step-body">
           <strong>First request triggers the filesystem walk</strong>
-          <p><code>Infrastructure.AI/Skills/SkillMetadataRegistry.cs:105&ndash;180</code> &mdash; method <code>Discover</code></p>
+          <p><code>Infrastructure.AI/Skills/ContentDiscovery.cs:112&ndash;130</code> &mdash; method <code>ScanFolder</code></p>
           <p>The registry reads <code>AppConfig.AI.Skills.AllPaths</code>, then for each root path recursively walks subdirectories up to 3 levels deep. When it finds a folder containing <code>SKILL.md</code> it stops recursing (a skill cannot nest another skill) and hands the file to the parser.</p>
         </div>
       </div>
@@ -412,8 +412,8 @@
         <div class="step-num" style="background: var(--color-actor-3)">3</div>
         <div class="step-body">
           <strong>Parsing SKILL.md &mdash; the Index Card</strong>
-          <p><code>Infrastructure.AI/Skills/SkillMetadataParser.cs:31&ndash;61</code></p>
-          <p>The parser slices out the YAML <span class="term" data-definition="Frontmatter is a YAML block at the top of a markdown file, fenced by --- lines. It carries structured metadata like name, description, tags &mdash; while the rest of the file is the body.">frontmatter</span> between <code>---</code> delimiters, parses key-value lines by hand (no YAML library), and builds a <code>SkillDefinition</code> record: <code>Id</code>, <code>Name</code>, <code>Description</code>, <code>Category</code>, <code>Tags</code>, <code>AllowedTools</code>, plus the markdown body as <code>Instructions</code>.</p>
+          <p><code>Infrastructure.AI/Skills/SkillMetadataParser.cs:97&ndash;113</code></p>
+          <p>The parser slices out the YAML <span class="term" data-definition="Frontmatter is a YAML block at the top of a markdown file, fenced by --- lines. It carries structured metadata like name, description, tags &mdash; while the rest of the file is the body.">frontmatter</span> between <code>---</code> delimiters, parses it with the YamlDotNet library, and builds a <code>SkillDefinition</code> record (its <code>Id</code> is the frontmatter <code>name</code>): <code>Id</code>, <code>Name</code>, <code>Description</code>, <code>Category</code>, <code>Tags</code>, <code>AllowedTools</code>, plus the markdown body as <code>Instructions</code>.</p>
         </div>
       </div>
 
@@ -422,16 +422,16 @@
         <div class="step-body">
           <strong>The three-tier <code>SkillDefinition</code></strong>
           <p><code>Domain.AI/Skills/SkillDefinition.cs:26&ndash;316</code></p>
-          <p>Level 1 (Index Card) = <code>Id</code>, <code>Name</code>, <code>Description</code> &mdash; the &asymp; 50-token summary. Level 2 (Folder) = <code>Instructions</code>, <code>Objectives</code>, <code>TraceFormat</code> &mdash; &asymp; 5,000 tokens of behavior. Level 3 (Filing Cabinet) = lists of <code>Templates</code>, <code>References</code>, <code>Scripts</code>, <code>Assets</code> &mdash; loaded on demand via filesystem paths.</p>
+          <p>Level 1 (Index Card) = <code>Id</code>, <code>Name</code>, <code>Description</code> &mdash; the &asymp; 50-token summary. Level 2 (Folder) = <code>Instructions</code>, <code>Objectives</code>, <code>TraceFormat</code> &mdash; &asymp; 5,000 tokens of behavior. Level 3 (Filing Cabinet) = lists of <code>Templates</code>, <code>References</code>, <code>Scripts</code>, <code>Assets</code> &mdash; supporting files the agent would read on demand with <code>read_skill_resource</code>. Today no loader fills these lists, so there is nothing for it to serve yet.</p>
         </div>
       </div>
 
       <div class="step-card" style="border-left-color: var(--color-actor-5)">
         <div class="step-num" style="background: var(--color-actor-5)">5</div>
         <div class="step-body">
-          <strong>Skills exposed to the LLM as MCP tools</strong>
-          <p><code>Infrastructure.AI.MCPServer/Tools/SkillTools.cs:13&ndash;108</code></p>
-          <p><code>list_skills</code> returns only Level 1 fields (id, name, description, category, tags) &mdash; the menu. <code>get_skill</code> returns Level 1 plus the full <code>instructions</code> body (Level 2). This two-step pattern <em>is</em> progressive disclosure as seen from the LLM: pick by summary, then load full details only for the one you picked.</p>
+          <strong>How the agent sees skills</strong>
+          <p><code>Application.AI.Common/Factories/AgentExecutionContextFactory.ContextProviders.cs:85&ndash;94</code></p>
+          <p>The agent&rsquo;s prompt carries only each assigned skill&rsquo;s Level 1 card (name and description) &mdash; the menu. When the model picks a skill, it calls <code>load_skill</code>, which returns that skill&rsquo;s full instructions (Level 2). This two-step pattern <em>is</em> progressive disclosure as seen from the LLM: pick by summary, then load full details only for the one you picked.</p>
         </div>
       </div>
 
@@ -440,16 +440,16 @@
         <div class="step-body">
           <strong>Context budget tracking</strong>
           <p><code>Application.AI.Common/Services/Context/ContextBudgetTracker.cs:91&ndash;108</code></p>
-          <p>A thread-safe <code>ConcurrentDictionary</code> keyed by agent name records how many tokens each component (tier1_context, tier2_context, etc.) has allocated. Before adding more, callers must invoke <code>EnsureBudget</code>; if the projected total would exceed the cap, <code>ContextBudgetExceededException</code> is thrown.</p>
+          <p>A thread-safe <code>ConcurrentDictionary</code> keyed by agent name records how many tokens each part of the context (system prompt, tool schemas, loaded skills, recalled memory) has used. Code can call <code>EnsureBudget</code> before adding more; if the projected total would exceed the cap, <code>ContextBudgetExceededException</code> is thrown. Nothing on the normal turn path calls it today, so the tracker is a meter, not a gate.</p>
         </div>
       </div>
 
       <div class="step-card" style="border-left-color: var(--color-actor-2)">
         <div class="step-num" style="background: var(--color-actor-2)">7</div>
         <div class="step-body">
-          <strong>Tier 1/2 enforcement happens in the budget tracker</strong>
-          <p><code>Application.AI.Common/Services/Context/ContextBudgetTracker.cs</code> (configured via <code>AppConfig.AI.Context</code>)</p>
-          <p>The dedicated <code>TieredContextAssembler</code> class has been retired; tier-based file loading is now governed by per-tier budget allocations registered in <code>ContextBudgetTracker</code> and consumed at compose time by the agent factory's middleware. The Tier 1 / Tier 2 / Tier 3 model is unchanged conceptually &mdash; only the enforcement plumbing moved.</p>
+          <strong>Who feeds the meter</strong>
+          <p><code>Application.AI.Common/Services/Agent/PerTurnBudgetContextProvider.cs</code> + <code>Services/Skills/BudgetChargingSkill.cs</code></p>
+          <p>The agent factory records the system prompt and tool schemas when it builds the agent. On each turn, <code>PerTurnBudgetContextProvider</code> records the context other providers add (the skills menu, recalled memory, learnings), and <code>BudgetChargingSkill</code> records each skill body the model pulls with <code>load_skill</code>. These only record tokens; they do not cut or drop anything.</p>
         </div>
       </div>
 
@@ -457,14 +457,14 @@
         <div class="step-num" style="background: var(--color-actor-3)">8</div>
         <div class="step-body">
           <strong>The agent receives instructions + tools</strong>
-          <p><code>Application.AI.Common/Factories/AgentFactory.cs:127&ndash;135</code></p>
+          <p><code>Application.AI.Common/Factories/AgentFactory.cs:203&ndash;211</code></p>
           <p>The factory passes the skill's <code>Instructions</code> as <code>ChatOptions.Instructions</code> and the resolved <code>AITool[]</code> as <code>ChatOptions.Tools</code>. From this point the agent is ready: it knows who it is (instructions), what it can do (tools), and how to remember (conversation history).</p>
         </div>
       </div>
     </div>
 
     <h3 style="margin-top: var(--space-12);">The parser, in code</h3>
-    <p>The parser at stop 3 is small but does the heavy lifting. Notice how everything maps directly to fields on <code>SkillDefinition</code> &mdash; no fancy YAML library, just careful string slicing.</p>
+    <p>The parser at stop 3 is small but does the heavy lifting. Notice how everything maps directly to fields on <code>SkillDefinition</code> &mdash; the YamlDotNet library reads the frontmatter, and each field is copied across.</p>
 
     <div class="translation-block animate-in">
       <div class="translation-code">
@@ -472,58 +472,58 @@
         <pre><code>
 <span class="code-line"><span class="code-keyword">public</span> SkillDefinition <span class="code-function">ParseFromFile</span>(<span class="code-keyword">string</span> skillFilePath, <span class="code-keyword">string</span> sourcePath)</span>
 <span class="code-line">{</span>
-<span class="code-line">    <span class="code-keyword">var</span> raw = File.<span class="code-function">ReadAllText</span>(skillFilePath);</span>
-<span class="code-line">    <span class="code-keyword">var</span> frontmatter = <span class="code-function">ExtractFrontmatter</span>(raw);</span>
-<span class="code-line">    <span class="code-keyword">var</span> body = <span class="code-function">ExtractBody</span>(raw, frontmatter);</span>
+<span class="code-line">    <span class="code-keyword">var</span> raw = _fileReader.<span class="code-function">ReadText</span>(skillFilePath);</span>
+<span class="code-line">    <span class="code-keyword">var</span> (rawFrontmatter, body) = <span class="code-function">ExtractFrontmatterAndBody</span>(raw);</span>
+<span class="code-line">    <span class="code-keyword">var</span> frontmatter = SkillFrontmatter.<span class="code-function">Load</span>(rawFrontmatter);</span>
 <span class="code-line"></span>
 <span class="code-line">    <span class="code-keyword">var</span> (objectives, traceFormat, instructions) = <span class="code-function">ExtractStructuredSections</span>(body);</span>
-<span class="code-line"></span>
+<span class="code-line">    <span class="code-keyword">var</span> name = frontmatter.<span class="code-function">String</span>(<span class="code-string">"name"</span>) ?? Path.<span class="code-function">GetFileName</span>(sourcePath);</span>
+<span class="code-line">    <span class="code-keyword">var</span> description = frontmatter.<span class="code-function">String</span>(<span class="code-string">"description"</span>) ?? <span class="code-keyword">string</span>.Empty;</span>
 <span class="code-line">    <span class="code-keyword">return new</span> SkillDefinition</span>
 <span class="code-line">    {</span>
 <span class="code-line">        Id = name,  Name = name,  Description = description,</span>
 <span class="code-line">        Instructions = instructions,</span>
-<span class="code-line">        Category = <span class="code-function">ParseString</span>(frontmatter, <span class="code-string">"category"</span>),</span>
-<span class="code-line">        Tags = <span class="code-function">ParseList</span>(frontmatter, <span class="code-string">"tags"</span>),</span>
-<span class="code-line">        AllowedTools = <span class="code-function">ParseList</span>(frontmatter, <span class="code-string">"allowed-tools"</span>),</span>
-<span class="code-line">        FilePath = skillFilePath, IsFullyLoaded = <span class="code-keyword">true</span></span>
+<span class="code-line">        Category = frontmatter.<span class="code-function">String</span>(<span class="code-string">"category"</span>),</span>
+<span class="code-line">        Tags = frontmatter.<span class="code-function">StringList</span>(<span class="code-string">"tags"</span>),</span>
+<span class="code-line">        AllowedTools = frontmatter.<span class="code-function">StringList</span>(<span class="code-string">"allowed-tools"</span>),</span>
+<span class="code-line">        FilePath = skillFilePath, BaseDirectory = sourcePath</span>
 <span class="code-line">    };</span>
 <span class="code-line">}</span>
 <span class="code-line"></span>
-<span class="code-line"><span class="code-keyword">private static string</span>? <span class="code-function">ExtractFrontmatter</span>(<span class="code-keyword">string</span> raw)</span>
+<span class="code-line"><span class="code-keyword">private static</span> (<span class="code-keyword">string</span>? Frontmatter, <span class="code-keyword">string</span> Body) <span class="code-function">ExtractFrontmatterAndBody</span>(<span class="code-keyword">string</span> raw)</span>
 <span class="code-line">{</span>
-<span class="code-line">    <span class="code-keyword">if</span> (!raw.<span class="code-function">StartsWith</span>(<span class="code-string">"---"</span>, StringComparison.Ordinal)) <span class="code-keyword">return null</span>;</span>
-<span class="code-line">    <span class="code-keyword">var</span> end = raw.<span class="code-function">IndexOf</span>(<span class="code-string">"---"</span>, 3, StringComparison.Ordinal);</span>
-<span class="code-line">    <span class="code-keyword">return</span> end &lt; 0 ? <span class="code-keyword">null</span> : raw[3..end];</span>
+<span class="code-line">    <span class="code-keyword">var</span> (yaml, body) = YamlFrontmatterHelper.<span class="code-function">ExtractFrontmatter</span>(raw);</span>
+<span class="code-line">    <span class="code-keyword">return</span> (<span class="code-keyword">string</span>.<span class="code-function">IsNullOrEmpty</span>(yaml) ? <span class="code-keyword">null</span> : yaml, body.<span class="code-function">Trim</span>());</span>
 <span class="code-line">}</span>
         </code></pre>
       </div>
       <div class="translation-english">
         <span class="translation-label">PLAIN ENGLISH</span>
         <div class="translation-lines">
-          <p class="tl">Parse one SKILL.md file from disk into a structured object.</p>
+          <p class="tl">Parse one SKILL.md file from disk into a structured object (simplified: the real code shares the second half with a <code>Build</code> method).</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Read the entire file into memory.</p>
-          <p class="tl">Pull out the YAML block at the top.</p>
-          <p class="tl">The rest is the markdown body &mdash; the agent's actual instructions.</p>
+          <p class="tl">Read the file through the sandboxed skill file reader.</p>
+          <p class="tl">Split the YAML block at the top from the markdown body &mdash; the agent&rsquo;s actual instructions.</p>
+          <p class="tl">Hand the YAML block to the YamlDotNet library to parse.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">Split the body into three structured pieces: a "## Trace Format" section, a "## Objectives" section, and everything else as the main instructions.</p>
-          <p class="tl">&nbsp;</p>
+          <p class="tl">The skill&rsquo;s name comes from the frontmatter <code>name</code>; the folder name is only a fallback.</p>
+          <p class="tl">The description comes from the frontmatter too.</p>
           <p class="tl">Build the final skill record.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">ID and Name come from frontmatter. Description is the one-line summary the LLM sees in <code>list_skills</code>.</p>
-          <p class="tl">Instructions are the agent's full behavior brief &mdash; what the LLM gets when it calls <code>get_skill</code>.</p>
+          <p class="tl">ID and Name are the same value. Description is the one-line summary the LLM sees in its skills menu.</p>
+          <p class="tl">Instructions are the agent&rsquo;s full behavior brief &mdash; what the LLM gets when it calls <code>load_skill</code>.</p>
           <p class="tl">Pull a single string for the category field.</p>
           <p class="tl">Tags are a YAML list &mdash; same for allowed tools.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Remember where this skill came from on disk, mark it fully loaded.</p>
+          <p class="tl">Remember where this skill came from on disk.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Helper: pull the frontmatter block out of the raw file.</p>
+          <p class="tl">Helper: split the frontmatter block from the body.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">If the file does not start with <code>---</code>, there is no frontmatter.</p>
-          <p class="tl">Otherwise find the closing <code>---</code> and return everything between.</p>
-          <p class="tl">Use a range expression to slice the string &mdash; cheap, no allocations.</p>
+          <p class="tl">A shared helper finds the opening and closing <code>---</code> lines.</p>
+          <p class="tl">Return the YAML text (or nothing if the file has none) and the trimmed body.</p>
           <p class="tl">&nbsp;</p>
         </div>
       </div>
@@ -533,7 +533,7 @@
       <div class="callout-icon">&#x1F4A1;</div>
       <div class="callout-content">
         <strong class="callout-title">Honest about the implementation</strong>
-        <p>The parser sets <code>IsFullyLoaded = true</code> immediately &mdash; meaning the in-memory registry actually holds the Level 2 instructions from startup. Progressive disclosure is enforced at the <em>API surface</em> (<code>list_skills</code> hides instructions, <code>get_skill</code> reveals them) and at <em>file resource access</em> via the budget tracker. The Level 3 resources are never preloaded.</p>
+        <p>The parser keeps each skill&rsquo;s full instructions in memory from startup. Progressive disclosure happens in what the model is shown: the prompt carries only each skill&rsquo;s name and description, and the model pulls the full instructions with <code>load_skill</code>. Level 3 files would come through <code>read_skill_resource</code>, but today no loader fills those lists.</p>
       </div>
     </div>
 
@@ -542,8 +542,8 @@
 
       <div class="quiz-question-block"
            data-correct="opt-d3"
-           data-explanation-right="Exactly. The LLM first calls list_skills to scan summaries, then list_skills returns metadata only, and get_skill loads the full instructions for the chosen skill. That two-step pattern is progressive disclosure on the API surface."
-           data-explanation-wrong="Look at SkillTools.cs:13-108. The LLM is given two MCP tools — list_skills and get_skill — and the harness chooses which fields to serialize for each.">
+           data-explanation-right="Exactly. The prompt carries only each skill's name and description; the model calls load_skill to pull the full instructions for the one it chose. That two-step pattern is progressive disclosure."
+           data-explanation-wrong="Look at how the agent is built: AgentSkillsProvider puts only each skill's name and description in the prompt, and load_skill returns the full instructions on demand.">
         <h3 class="quiz-question">1. The LLM gets a "menu" of skills. Which mechanism keeps the menu small?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="opt-d1" onclick="selectOption(this)">
@@ -553,7 +553,7 @@
             <div class="quiz-option-radio"></div><span>The LLM streams skill files lazily over an HTTP range request</span>
           </button>
           <button class="quiz-option" data-value="opt-d3" onclick="selectOption(this)">
-            <div class="quiz-option-radio"></div><span>list_skills returns only Level 1 metadata; get_skill returns Level 2 instructions on demand</span>
+            <div class="quiz-option-radio"></div><span>The prompt lists only Level 1 metadata; load_skill returns the Level 2 instructions on demand</span>
           </button>
         </div>
         <div class="quiz-feedback"></div>
@@ -562,7 +562,7 @@
       <div class="quiz-question-block"
            data-correct="opt-e2"
            data-explanation-right="Yes. The recursion bottoms out as soon as SKILL.md is found in a directory — that directory becomes one skill, and its subdirectories are treated as the Filing Cabinet, not nested skills."
-           data-explanation-wrong="Look at DiscoverInDirectory in SkillMetadataRegistry.cs. The 'return' after finding SKILL.md is what stops nesting. The depth cap is a safety, but the real boundary is one SKILL.md per folder = one skill.">
+           data-explanation-wrong="Look at ScanFolder in ContentDiscovery.cs. The 'return' after finding SKILL.md is what stops nesting. The depth cap is a safety, but the real boundary is one SKILL.md per folder = one skill.">
         <h3 class="quiz-question">2. Can one skill folder contain another skill folder inside it?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="opt-e1" onclick="selectOption(this)">
@@ -580,15 +580,15 @@
 
       <div class="quiz-question-block"
            data-correct="opt-f2"
-           data-explanation-right="Correct. ContextBudgetTracker.EnsureBudget throws ContextBudgetExceededException when projected + current > limit. The tiered assembler also truncates oversize files at the budget boundary so the agent gets partial context rather than nothing."
-           data-explanation-wrong="Re-read ContextBudgetTracker.cs:91-108. The behavior is hard-throw at the cap (with an 80% warn). Truncation happens earlier in the assembler when a single file would exceed the remaining budget.">
-        <h3 class="quiz-question">3. An agent tries to load too many Tier 1 context files. What happens?</h3>
+           data-explanation-right="Correct. EnsureBudget throws ContextBudgetExceededException when the tokens already used plus the new ones would pass the cap. Nothing is truncated or dropped. On the normal turn path the tracker only records usage; the check runs only where code calls EnsureBudget."
+           data-explanation-wrong="Re-read ContextBudgetTracker.cs:91-108. EnsureBudget does not drop or truncate anything, and it does not switch models: it throws ContextBudgetExceededException at the cap.">
+        <h3 class="quiz-question">3. Code calls <code>EnsureBudget</code>, and the new tokens would push the agent past its cap. What happens?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="opt-f1" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div><span>The agent silently drops the lowest-priority files</span>
           </button>
           <button class="quiz-option" data-value="opt-f2" onclick="selectOption(this)">
-            <div class="quiz-option-radio"></div><span>Files are truncated as needed; a hard exception fires if the total would still exceed the cap</span>
+            <div class="quiz-option-radio"></div><span>It throws a <code>ContextBudgetExceededException</code></span>
           </button>
           <button class="quiz-option" data-value="opt-f3" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div><span>The harness automatically upgrades to a higher-context model</span>
@@ -627,8 +627,8 @@
         <div class="step-num" style="background: var(--color-actor-2)">2</div>
         <div class="step-body">
           <strong>Keyed DI registration at startup</strong>
-          <p><code>Infrastructure.AI/DependencyInjection.cs:113&ndash;115</code></p>
-          <p>One line: <code>services.AddKeyedSingleton&lt;ITool&gt;("file_system", (sp, _) =&gt; new FileSystemTool(sp.GetRequiredService&lt;IFileSystemService&gt;()))</code>. The key <code>"file_system"</code> is the same string the LLM will use to call this tool &mdash; that string is the only coupling between the agent declaration and the implementation.</p>
+          <p><code>Infrastructure.AI/DependencyInjection.Tools.cs:79&ndash;80</code></p>
+          <p>One line: <code>services.AddKeyedSingleton&lt;ITool&gt;(FileSystemTool.ToolName, (sp, _) =&gt; new FileSystemTool(sp.GetRequiredService&lt;IFileSystemService&gt;()))</code>. The key (<code>FileSystemTool.ToolName</code>, which is <code>"file_system"</code>) is the same string the LLM will use to call this tool &mdash; that string is the only coupling between the agent declaration and the implementation.</p>
         </div>
       </div>
 
@@ -636,8 +636,8 @@
         <div class="step-num" style="background: var(--color-actor-3)">3</div>
         <div class="step-body">
           <strong>Skill declares the tool, factory resolves it</strong>
-          <p><code>Application.AI.Common/Factories/AgentExecutionContextFactory.cs:323&ndash;337</code></p>
-          <p>When a skill's frontmatter lists <code>tools: [{name: "file_system"}]</code>, <code>BuildToolsAsync</code> calls <code>ResolveToolByName("file_system")</code>. That method does <code>_serviceProvider.GetKeyedService&lt;ITool&gt;("file_system")</code> and hands the result to the converter.</p>
+          <p><code>Application.AI.Common/Services/Tools/KeyedToolResolution.cs:47&ndash;56</code></p>
+          <p>When a skill's frontmatter lists <code>tools: [{name: "file_system"}]</code>, the harness looks the name up with <code>KeyedToolResolution.Resolve</code>, which does <code>GetKeyedService&lt;ITool&gt;("file_system")</code> and hands the result to the converter.</p>
         </div>
       </div>
 
@@ -654,7 +654,7 @@
         <div class="step-num" style="background: var(--color-actor-5)">5</div>
         <div class="step-body">
           <strong>Tool sits in <code>ChatOptions.Tools</code></strong>
-          <p><code>Application.AI.Common/Factories/AgentFactory.cs:127&ndash;135</code></p>
+          <p><code>Application.AI.Common/Factories/AgentFactory.cs:203&ndash;211</code></p>
           <p>The converted <code>AITool[]</code> is attached to <code>ChatOptions.Tools</code> when the <code>ChatClientAgent</code> is built. On every LLM call the framework sends the tool schemas alongside the messages so the model knows what is available.</p>
         </div>
       </div>
@@ -663,7 +663,7 @@
         <div class="step-num" style="background: var(--color-actor-1)">6</div>
         <div class="step-body">
           <strong>LLM emits a tool call; middleware dispatches</strong>
-          <p><code>AgentFactory.cs:100&ndash;115</code> (the <code>.UseFunctionInvocation</code> middleware)</p>
+          <p><code>AgentFactory.ChatClient.cs:173&ndash;182</code> (the <code>.UseFunctionInvocation</code> middleware)</p>
           <p>The model returns <code>FunctionCallContent { Name = "file_system", Arguments = {"operation":"read","parameters":{"path":"README.md"}} }</code>. <code>Microsoft.Extensions.AI</code>'s <code>UseFunctionInvocation</code> middleware finds the matching <code>AIFunction</code> by name and invokes it &mdash; that lambda from stop 4 runs.</p>
         </div>
       </div>
@@ -672,8 +672,8 @@
         <div class="step-num" style="background: var(--color-actor-2)">7</div>
         <div class="step-body">
           <strong>The sandbox check (defense in depth)</strong>
-          <p><code>Infrastructure.AI/Tools/FileSystemService.cs:258&ndash;283</code> &mdash; method <code>ResolveAndValidate</code></p>
-          <p>Five layers fire before any file IO: (a) <code>SecureInputValidatorHelper</code> rejects traversal sequences and null bytes; (b) <code>GetFullPath</code> resolves to an absolute path; (c) <code>ResolveSymlinks</code> chases <span class="term" data-definition="A symbolic link (symlink) is a file that points to another file or folder somewhere else on the filesystem. Without resolving symlinks before the sandbox check, an attacker could place a symlink inside the sandbox pointing to /etc/passwd and the harness would happily read it.">symlinks</span> so a link inside the sandbox cannot point outside it; (d) <code>IsPathAllowed</code> verifies the resolved path begins with an <code>AllowedBasePath</code>; (e) for writes, <code>ValidateWriteTarget</code> additionally blocks <code>Windows/</code>, <code>ProgramFiles/</code>, <code>System/</code>.</p>
+          <p><code>Infrastructure.AI/Tools/SandboxedPathGuard.cs:198</code> &mdash; method <code>ResolveAndValidate</code></p>
+          <p>Five layers fire before any file IO: (a) <code>SecureInputValidatorHelper</code> rejects traversal sequences and null bytes; (b) the path is resolved to its real, absolute location, following <span class="term" data-definition="A symbolic link (symlink) is a file that points to another file or folder somewhere else on the filesystem. Without resolving symlinks before the sandbox check, an attacker could place a symlink inside the sandbox pointing to /etc/passwd and the harness would happily read it.">symlinks</span> so a link inside the sandbox cannot point outside it; (c) the harness&rsquo;s protected folders are refused, and the resolved path must sit under an <code>AllowedBasePath</code>; (d) a hard-link check makes sure the file has only one name on disk; (e) for writes, <code>ValidateWriteTarget</code> additionally blocks <code>Windows/</code>, <code>ProgramFiles/</code>, <code>System/</code>.</p>
         </div>
       </div>
 
@@ -694,7 +694,7 @@
       <div class="translation-code">
         <span class="translation-label">CODE</span>
         <pre><code>
-<span class="code-line"><span class="code-keyword">private string</span> <span class="code-function">ResolveAndValidate</span>(<span class="code-keyword">string</span> path, <span class="code-keyword">bool</span> write = <span class="code-keyword">false</span>)</span>
+<span class="code-line"><span class="code-keyword">public string</span> <span class="code-function">ResolveAndValidate</span>(<span class="code-keyword">string</span> path, <span class="code-keyword">bool</span> write = <span class="code-keyword">false</span>)</span>
 <span class="code-line">{</span>
 <span class="code-line">    ArgumentException.<span class="code-function">ThrowIfNullOrWhiteSpace</span>(path);</span>
 <span class="code-line"></span>
@@ -702,18 +702,18 @@
 <span class="code-line">    <span class="code-keyword">if</span> (!SecureInputValidatorHelper.<span class="code-function">ValidateFilePath</span>(path))</span>
 <span class="code-line">        <span class="code-keyword">throw new</span> <span class="code-function">ArgumentException</span>(<span class="code-string">"Path contains invalid characters or traversal patterns."</span>);</span>
 <span class="code-line"></span>
-<span class="code-line">    <span class="code-keyword">var</span> fullPath = Path.<span class="code-function">IsPathRooted</span>(path)</span>
-<span class="code-line">        ? Path.<span class="code-function">GetFullPath</span>(path)</span>
-<span class="code-line">        : <span class="code-function">ResolveRelative</span>(path);</span>
+<span class="code-line">    <span class="code-comment">// Resolve to the real location (links followed), then deny list, then allowlist</span></span>
+<span class="code-line">    <span class="code-keyword">var</span> decision = Path.<span class="code-function">IsPathRooted</span>(path)</span>
+<span class="code-line">        ? <span class="code-function">Decide</span>(path)</span>
+<span class="code-line">        : <span class="code-function">DecideRelative</span>(path).Decision;</span>
+<span class="code-line">    <span class="code-keyword">if</span> (!decision.Verdict.IsAllowed)</span>
+<span class="code-line">        <span class="code-keyword">throw</span> <span class="code-function">Refuse</span>(decision);</span>
 <span class="code-line"></span>
-<span class="code-line">    <span class="code-comment">// Resolve symlinks/junctions to real target, then re-validate</span></span>
-<span class="code-line">    fullPath = <span class="code-function">ResolveSymlinks</span>(fullPath);</span>
+<span class="code-line">    <span class="code-keyword">var</span> fullPath = PathSyntax.<span class="code-function">RestoreRoot</span>(decision.Verdict.CanonicalPath);</span>
 <span class="code-line"></span>
-<span class="code-line">    <span class="code-keyword">if</span> (!<span class="code-function">IsPathAllowed</span>(fullPath))</span>
-<span class="code-line">    {</span>
-<span class="code-line">        _logger.<span class="code-function">LogWarning</span>(<span class="code-string">"Blocked access to path outside sandbox: {Path}"</span>, fullPath);</span>
-<span class="code-line">        <span class="code-keyword">throw new</span> <span class="code-function">UnauthorizedAccessException</span>(<span class="code-string">"Path is outside the allowed sandbox."</span>);</span>
-<span class="code-line">    }</span>
+<span class="code-line">    <span class="code-comment">// Identity, after path: a hard link is a second name for another file</span></span>
+<span class="code-line">    <span class="code-keyword">if</span> (!<span class="code-function">IsSingleLinked</span>(fullPath))</span>
+<span class="code-line">        <span class="code-keyword">throw new</span> <span class="code-function">UnauthorizedAccessException</span>(HardLinkDenialMessage);</span>
 <span class="code-line"></span>
 <span class="code-line">    <span class="code-keyword">if</span> (write) <span class="code-function">ValidateWriteTarget</span>(fullPath);</span>
 <span class="code-line">    <span class="code-keyword">return</span> fullPath;</span>
@@ -727,22 +727,25 @@
           <p class="tl">&nbsp;</p>
           <p class="tl">Cheap first check: reject empty or whitespace-only paths.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Run a pattern-based validator that catches <code>..</code> sequences, null bytes, and shell metacharacters before they ever touch the filesystem.</p>
+          <p class="tl">Run a pattern-based validator that catches <code>..</code> sequences, null bytes, and shell metacharacters before anything touches the filesystem.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">If the validator rejects the path, throw immediately. No second chances.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">If the LLM gave us an absolute path, normalize it. Otherwise resolve relative to the sandbox root.</p>
+          <p class="tl">Critical step: work out the path&rsquo;s real location, following any symbolic links to their true target. Without this, an attacker could plant a link inside the sandbox pointing to <code>/etc/passwd</code> and we would happily read it.</p>
+          <p class="tl">&nbsp;</p>
+          <p class="tl">Only then judge that real location: the harness&rsquo;s own protected folders are always refused, and anything else must sit under one of the configured allowed base paths.</p>
+          <p class="tl">&nbsp;</p>
+          <p class="tl">If the verdict is no, log a warning (security teams want to see this) and refuse.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Critical step: follow any symlinks to their real target. Without this, an attacker could plant a symlink inside the sandbox pointing to <code>/etc/passwd</code> and we would happily read it.</p>
+          <p class="tl">Keep the checked, link-free path. This is the only path the caller may open.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Now &mdash; after resolution &mdash; verify the path is rooted inside one of the configured allowed base paths.</p>
-          <p class="tl">If not, log a warning (security teams want to see this) and throw an UnauthorizedAccessException.</p>
-          <p class="tl">&nbsp;</p>
+          <p class="tl">Last check: make sure the file has only one name on disk. A hard link is a second name for some other file, and a check on the path alone cannot see it. (Skipped when no protected folders are configured.)</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Extra check for writes: also block well-known dangerous targets like the Windows directory and Program Files even if they somehow ended up inside the sandbox.</p>
-          <p class="tl">Return the resolved, validated path. Now the caller can do file IO safely.</p>
+          <p class="tl">Extra check for writes: also block well-known dangerous targets like the Windows directory and Program Files.</p>
+          <p class="tl">Return the checked path. The caller opens exactly this path.</p>
+          <p class="tl">&nbsp;</p>
           <p class="tl">&nbsp;</p>
         </div>
       </div>
@@ -752,7 +755,7 @@
       <div class="callout-icon">&#x26A0;</div>
       <div class="callout-content">
         <strong class="callout-title">Where the order is the security</strong>
-        <p>If <code>IsPathAllowed</code> ran <em>before</em> <code>ResolveSymlinks</code>, an attacker could put a symlink <code>./readme-shortcut</code> inside the sandbox pointing to <code>C:\Windows\System32</code>. The prefix check would pass (it starts with the sandbox path) and the read would happen on the real target. Resolving symlinks first is non-negotiable.</p>
+        <p>If the allowed-folder check ran on the path as typed, <em>before</em> links were resolved, an attacker could put a symlink <code>./readme-shortcut</code> inside the sandbox pointing to <code>C:\Windows\System32</code>. The prefix check would pass (it starts with the sandbox path) and the read would happen on the real target. Resolving links first is non-negotiable.</p>
       </div>
     </div>
 
@@ -761,8 +764,8 @@
 
       <div class="quiz-question-block"
            data-correct="opt-g2"
-           data-explanation-right="Exactly. The string 'file_system' is the only coupling — it appears in the DI registration, in the skill frontmatter, in ResolveToolByName's GetKeyedService call, and in the AIFunction name the LLM sees. Change it in one place without the others and the tool is invisible."
-           data-explanation-wrong="Look at AgentExecutionContextFactory.cs:323. ResolveToolByName does GetKeyedService<ITool>(toolName) — a runtime string lookup. There is no compile-time linkage between skill declarations and tool implementations.">
+           data-explanation-right="Exactly. The string 'file_system' is the only coupling — it appears in the DI registration, in the skill frontmatter, in the keyed lookup KeyedToolResolution.Resolve makes, and in the AIFunction name the LLM sees. Change it in one place without the others and the tool is invisible."
+           data-explanation-wrong="Look at KeyedToolResolution.Resolve. It looks up the ITool registered under that name at runtime — a string lookup. There is no compile-time linkage between skill declarations and tool implementations.">
         <h3 class="quiz-question">1. The skill says <code>tools: [{name: "file_system"}]</code>. What connects that string to the actual <code>FileSystemTool</code> class?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="opt-g1" onclick="selectOption(this)">
@@ -780,9 +783,9 @@
 
       <div class="quiz-question-block"
            data-correct="opt-h3"
-           data-explanation-right="Yes. ResolveSymlinks must run before IsPathAllowed. Otherwise a symlink rooted inside the sandbox but pointing outside it would pass the prefix check and grant access to the real target."
+           data-explanation-right="Yes. Links must be resolved before the allowed-folder check. Otherwise a symlink rooted inside the sandbox but pointing outside it would pass the prefix check and grant access to the real target."
            data-explanation-wrong="Re-read ResolveAndValidate. The whole point of resolving symlinks before the prefix check is to make sure the real target — not the symlink path — is what gets validated.">
-        <h3 class="quiz-question">2. Why does <code>ResolveAndValidate</code> resolve symlinks <em>before</em> calling <code>IsPathAllowed</code>?</h3>
+        <h3 class="quiz-question">2. Why does <code>ResolveAndValidate</code> resolve symlinks <em>before</em> the allowed-folder check?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="opt-h1" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div><span>Performance &mdash; symlinks are faster to resolve when the path is shorter</span>
@@ -800,7 +803,7 @@
       <div class="quiz-question-block"
            data-correct="opt-i1"
            data-explanation-right="Right. UseFunctionInvocation is the loop. It can iterate up to MaximumIterationsPerRequest = 5 times before TerminateOnUnknownCalls or the cap stops it."
-           data-explanation-wrong="Look at AgentFactory.cs:100-115. UseFunctionInvocation is the function-call loop and MaximumIterationsPerRequest = 5 is the cap. After that the call terminates regardless of what the LLM wants.">
+           data-explanation-wrong="Look at AgentFactory.ChatClient.cs:173-182. UseFunctionInvocation is the function-call loop and MaximumIterationsPerRequest = 5 is the cap. After that the call terminates regardless of what the LLM wants.">
         <h3 class="quiz-question">3. How many internal function-invocation iterations can the framework run per LLM call before stopping?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="opt-i1" onclick="selectOption(this)">
@@ -885,7 +888,7 @@
         <div class="step-num" style="background: var(--color-actor-1)">1</div>
         <div class="step-body">
           <strong>Entry: <code>RagOrchestrator.SearchAsync</code></strong>
-          <p><code>Infrastructure.AI.RAG/Orchestration/RagOrchestrator.cs:97&ndash;136</code></p>
+          <p><code>Infrastructure.AI.RAG/Orchestration/RagOrchestrator.cs:166</code></p>
           <p>Single entry point for all RAG calls (agent tools, MediatR handlers, MCP). Opens an <code>ActivitySource</code> for tracing, reads the current <code>RagConfig</code>, decides the strategy, and routes.</p>
         </div>
       </div>
@@ -894,7 +897,7 @@
         <div class="step-num" style="background: var(--color-actor-2)">2</div>
         <div class="step-body">
           <strong>Query classification</strong>
-          <p><code>Infrastructure.AI.RAG/QueryTransform/LlmQueryClassifier.cs:37&ndash;60</code></p>
+          <p><code>Infrastructure.AI.RAG/QueryTransform/LlmQueryClassifier.cs:93</code></p>
           <p>A cheap LLM is sent a few-shot prompt and returns JSON: <code>{"type": "SimpleLookup", "confidence": 0.85, ...}</code>. "What does the README say about RAG?" classifies as <code>SimpleLookup</code> at high confidence &mdash; a literal fact-finding query.</p>
         </div>
       </div>
@@ -903,8 +906,8 @@
         <div class="step-num" style="background: var(--color-actor-3)">3</div>
         <div class="step-body">
           <strong>Strategy routing</strong>
-          <p><code>Infrastructure.AI.RAG/QueryTransform/QueryRouter.cs:68&ndash;105</code></p>
-          <p>A dictionary maps query types to retrieval strategies: <code>SimpleLookup</code> &rarr; <code>HybridVectorBm25</code>, <code>MultiHop</code> &rarr; <code>MultiQueryFusion</code>, <code>GlobalThematic</code> &rarr; <code>GraphRag</code>. For our query, the router returns the original query unchanged (no transformer needed at high confidence).</p>
+          <p><code>Infrastructure.AI.RAG/QueryTransform/LlmQueryClassifier.cs:48&ndash;56</code> + <code>QueryRouter.cs:68</code></p>
+          <p>A fixed map in the classifier (<code>DefaultStrategyMap</code>) turns the query type into a retrieval strategy: <code>SimpleLookup</code> &rarr; <code>HybridVectorBm25</code>, <code>MultiHop</code> and <code>Comparative</code> &rarr; <code>MultiQueryFusion</code>, <code>GlobalThematic</code> &rarr; <code>GraphRag</code>. Then <code>QueryRouter</code> picks a query rewriter: <code>rag_fusion</code>, <code>hyde</code>, or none. For our query it picks none and passes the original query through.</p>
         </div>
       </div>
 
@@ -913,7 +916,7 @@
         <div class="step-body">
           <strong>Optional: HyDE / RAG Fusion transformation</strong>
           <p><code>RagFusionTransformer.cs:53&ndash;89</code> + <code>HydeTransformer.cs:52&ndash;88</code></p>
-          <p>If confidence had been below 0.7, <span class="term" data-definition="HyDE = Hypothetical Document Embeddings. Instead of embedding the question, you ask the LLM to write a hypothetical answer paragraph and embed that. Document-style text matches document-style text better than question-style text does.">HyDE</span> would have asked the LLM to write a 100-200-word hypothetical answer and embedded that instead. <span class="term" data-definition="RAG Fusion generates multiple rephrasings of the original query, runs each through retrieval, and combines all results. It widens the search net to catch documents that the original phrasing missed.">RAG Fusion</span> would have generated 3-5 query variants. For our high-confidence query, neither runs.</p>
+          <p>Both rewriters are settings, and the shipped AgentHub settings switch both off. With HyDE on and confidence below 0.7, <span class="term" data-definition="HyDE = Hypothetical Document Embeddings. Instead of embedding the question, you ask the LLM to write a hypothetical answer paragraph and embed that. Document-style text matches document-style text better than question-style text does.">HyDE</span> would have asked the LLM to write a 100-200-word hypothetical answer and embedded that instead. <span class="term" data-definition="RAG Fusion generates multiple rephrasings of the original query, runs each through retrieval, and combines all results. It widens the search net to catch documents that the original phrasing missed.">RAG Fusion</span> is for multi-hop and comparative questions, and makes 3 query variants by default. For our simple, high-confidence query, neither runs.</p>
         </div>
       </div>
 
@@ -921,7 +924,7 @@
         <div class="step-num" style="background: var(--color-actor-5)">5</div>
         <div class="step-body">
           <strong>Dense (vector) retrieval</strong>
-          <p><code>Infrastructure.AI.RAG/Retrieval/AzureAISearchVectorStore.cs:85&ndash;126</code></p>
+          <p><code>Infrastructure.AI.RAG/Retrieval/AzureAISearchVectorStore.cs:166&ndash;180</code></p>
           <p><code>EmbeddingService</code> turns the query into a float vector. <code>VectorizedQuery</code> with <code>KNearestNeighborsCount = topK</code> is sent to Azure AI Search. Results come back with a <code>DenseScore</code> per chunk &mdash; cosine similarity in vector space.</p>
         </div>
       </div>
@@ -930,7 +933,7 @@
         <div class="step-num" style="background: var(--color-actor-1)">6</div>
         <div class="step-body">
           <strong>Sparse (BM25) retrieval &mdash; in parallel</strong>
-          <p><code>Infrastructure.AI.RAG/Retrieval/AzureAISearchBm25Store.cs:64&ndash;98</code></p>
+          <p><code>Infrastructure.AI.RAG/Retrieval/AzureAISearchBm25Store.cs:151&ndash;251</code></p>
           <p>The raw query text is sent to the same Azure AI Search index but with <code>QueryType.Simple</code> &mdash; the engine runs BM25 keyword scoring. <span class="term" data-definition="BM25 (Best Matching 25) is a keyword scoring function used by search engines. It rewards documents that contain the query terms and penalizes common words. Unlike vector search, it has no idea what words mean — but it is very good at literal matches.">BM25</span> catches things vectors miss: exact phrases, code identifiers, rare terms. Scores are squashed to [0,1] via <code>score / (1.0 + score)</code>.</p>
         </div>
       </div>
@@ -939,7 +942,7 @@
         <div class="step-num" style="background: var(--color-actor-2)">7</div>
         <div class="step-body">
           <strong>Reciprocal Rank Fusion</strong>
-          <p><code>Infrastructure.AI.RAG/Retrieval/HybridRetriever.cs:142&ndash;188</code></p>
+          <p><code>Infrastructure.AI.RAG/Retrieval/HybridRetriever.cs:109&ndash;210</code></p>
           <p>Both lists are joined via <span class="term" data-definition="Reciprocal Rank Fusion (RRF) combines multiple ranked lists by giving each result a score of 1 / (k + rank), then summing across lists. A chunk that appears in both dense and sparse results gets a bonus, lifting it above chunks that appear in only one.">RRF</span>: each chunk earns <code>1 / (k + rank)</code> from each list (default <code>k = 60</code>). Chunks that appear in both lists get added scores and rise to the top. The math is dead simple, the effect is robust against retrieval-method bias.</p>
         </div>
       </div>
@@ -1134,7 +1137,7 @@
       <div class="pattern-card" style="border-top: 3px solid var(--color-actor-3)">
         <div class="pattern-icon" style="background: var(--color-actor-3)">&#x1F510;</div>
         <h4 class="pattern-title">Middleware Pipeline</h4>
-        <p class="pattern-desc">Two stacks. MediatR behaviors wrap each command (12 stops). Microsoft.Extensions.AI middlewares wrap each LLM call (OpenTelemetry, function invocation, observability, tool diagnostics, distributed cache). Each layer can short-circuit, transform, or observe without the next layer knowing.</p>
+        <p class="pattern-desc">Two stacks. MediatR behaviors wrap each command (23 stops). Microsoft.Extensions.AI middlewares wrap each LLM call (function invocation, OpenTelemetry, observability, tool diagnostics, distributed cache). Each layer can short-circuit, transform, or observe without the next layer knowing.</p>
         <p style="margin-top: var(--space-2); font-size: var(--text-xs); color: var(--color-text-muted);">Seen in: Walkthroughs A, C</p>
       </div>
       <div class="pattern-card" style="border-top: 3px solid var(--color-actor-4)">
@@ -1221,7 +1224,7 @@
 
       <div class="quiz-question-block"
            data-correct="opt-p1"
-           data-explanation-right="Yes. The 12 pipeline behaviors fire on every dispatch. RetrievalAuditBehavior, RequestTracingBehavior, and the activity sources inside the orchestrator all emit spans. Open the Sessions drill-down (Module 6) to see them grouped by session ID."
+           data-explanation-right="Yes. The 23 pipeline behaviors wrap every dispatch. RetrievalAuditBehavior, RequestTracingBehavior, and the activity sources inside the orchestrator all emit spans. Open the Sessions drill-down (Module 6) to see them grouped by session ID."
            data-explanation-wrong="Look at Walkthrough A stop 3 + Walkthrough D stop 1. Every command goes through tracing behaviors; every orchestrator opens an ActivitySource. The Sessions dashboard from Module 6 reads these.">
         <h3 class="quiz-question">4. You want to see exactly which files a single user's question hit through the whole harness &mdash; pipeline behaviors, RAG calls, tool calls. Where do you look?</h3>
         <div class="quiz-options">

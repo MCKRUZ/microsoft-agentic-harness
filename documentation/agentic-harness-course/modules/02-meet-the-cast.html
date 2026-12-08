@@ -58,7 +58,7 @@
           </div>
           <div class="arch-component" data-desc="The handler that executes a single turn of conversation — receives a command, talks to the LLM, dispatches tool calls, and returns the result." onclick="showArchDesc(this)">
             <div class="arch-icon" style="background: var(--color-actor-3); color: white;">H</div>
-            <span><span class="term" data-definition="A handler is the code that actually does the work for a specific command. When MediatR receives a 'run this agent turn' message, it hands it to the matching handler.">ExecuteAgentTurnHandler</span></span>
+            <span><span class="term" data-definition="A handler is the code that actually does the work for a specific command. When MediatR receives a 'run this agent turn' message, it hands it to the matching handler.">ExecuteAgentTurnCommandHandler</span></span>
           </div>
         </div>
       </div>
@@ -70,7 +70,7 @@
         <div style="display: flex; flex-wrap: wrap; gap: var(--space-3);">
           <div class="arch-component" data-desc="The blueprint for an agent — its name, system prompt, skills, subagents, and config. Think of it as a character sheet in a tabletop game." onclick="showArchDesc(this)">
             <div class="arch-icon" style="background: var(--color-actor-4); color: white;">AM</div>
-            <span><span class="term" data-definition="A manifest is a declaration file that describes what something is and what it needs — like a packing list for a trip. The AgentManifest lists an agent's name, skills, tools, and configuration.">AgentManifest</span></span>
+            <span><span class="term" data-definition="A manifest is a declaration file that describes what something is and what it needs — like a packing list for a trip. The AgentDefinition lists an agent's name, skills, tools, and configuration.">AgentDefinition</span></span>
           </div>
           <div class="arch-component" data-desc="Defines a skill the agent can use — its name, description, category, and tags. Like a page in an actor's portfolio listing their abilities." onclick="showArchDesc(this)">
             <div class="arch-icon" style="background: var(--color-actor-4); color: white;">SD</div>
@@ -78,7 +78,7 @@
           </div>
           <div class="arch-component" data-desc="Defines the telemetry conventions — standard names and tags for all the metrics and traces the system emits." onclick="showArchDesc(this)">
             <div class="arch-icon" style="background: var(--color-actor-4); color: white;">TC</div>
-            <span><span class="term" data-definition="Telemetry conventions are agreed-upon names and labels for measurements. Like how all weather stations report temperature in the same units, these conventions ensure all system metrics use consistent naming.">TelemetryConventions</span></span>
+            <span><span class="term" data-definition="Telemetry conventions are agreed-upon names and labels for measurements. Like how all weather stations report temperature in the same units, these conventions ensure all system metrics use consistent naming.">Telemetry Conventions</span></span>
           </div>
         </div>
       </div>
@@ -172,7 +172,7 @@
         <div class="chat-message" data-msg="5" data-sender="pipeline" style="display:none">
           <div class="chat-avatar" style="background: var(--color-actor-3)">EH</div>
           <div class="chat-bubble">
-            <span class="chat-sender" style="color: var(--color-actor-3)">ExecuteAgentTurnHandler</span>
+            <span class="chat-sender" style="color: var(--color-actor-3)">ExecuteAgentTurnCommandHandler</span>
             <p>Got the command. Sending user message to the LLM...</p>
           </div>
         </div>
@@ -196,8 +196,8 @@
         <div class="chat-message" data-msg="8" data-sender="tools" style="display:none">
           <div class="chat-avatar" style="background: var(--color-actor-5)">TP</div>
           <div class="chat-bubble">
-            <span class="chat-sender" style="color: var(--color-actor-5)">ToolPermission</span>
-            <p>file_system tool is allowed. Restricted to /allowed/paths only.</p>
+            <span class="chat-sender" style="color: var(--color-actor-5)">Tool Rules</span>
+            <p>file_system is on this agent's allowed-tools list, and it can only touch files inside its allowed folders.</p>
           </div>
         </div>
 
@@ -252,7 +252,7 @@
       </div>
     </div>
 
-    <p style="font-size: var(--text-sm); color: var(--color-text-secondary); margin-top: var(--space-4);">Notice how the LLM doesn't touch the file system directly. It <em>asks</em> for a tool, and the handler checks permissions before executing it. Every actor stays in its lane.</p>
+    <p style="font-size: var(--text-sm); color: var(--color-text-secondary); margin-top: var(--space-4);">Notice how the LLM doesn't touch the file system directly. It <em>asks</em> for a tool, and only tools on the agent's allowed list are offered; file tools stay inside their allowed folders. (A stricter per-call permission check also runs on Execution API bundle runs, or anywhere it is switched on in config.) Every actor stays in its lane.</p>
   </div>
 
   <!-- ============================================================
@@ -262,42 +262,42 @@
     <h2>The Domain Layer: Blueprints</h2>
     <p>The <span class="term" data-definition="The Domain layer is the innermost layer in Clean Architecture. It contains only data definitions and business rules — no connections to databases, APIs, or UIs. It's the 'what' without the 'how.'">Domain layer</span> defines <em>what things are</em> without knowing how they work. Here are two of its most important blueprints.</p>
 
-    <!-- AgentManifest Translation -->
-    <h3 style="margin-top: var(--space-6);">AgentManifest &mdash; The Character Sheet</h3>
+    <!-- AgentDefinition Translation -->
+    <h3 style="margin-top: var(--space-6);">AgentDefinition &mdash; The Character Sheet</h3>
     <div class="translation-block animate-in">
       <div class="translation-code">
         <span class="translation-label">CODE</span>
         <pre><code>
-<span class="code-line"><span class="code-keyword">public class</span> <span class="code-function">AgentManifest</span></span>
+<span class="code-line"><span class="code-keyword">public sealed record</span> <span class="code-function">AgentDefinition</span></span>
 <span class="code-line">{</span>
-<span class="code-line">    <span class="code-keyword">public</span> <span class="code-keyword">string</span> <span class="code-property">Id</span> { <span class="code-keyword">get</span>; <span class="code-keyword">set</span>; } = <span class="code-keyword">string</span>.Empty;</span>
-<span class="code-line">    <span class="code-keyword">public</span> <span class="code-keyword">string</span> <span class="code-property">Name</span> { <span class="code-keyword">get</span>; <span class="code-keyword">set</span>; } = <span class="code-keyword">string</span>.Empty;</span>
-<span class="code-line">    <span class="code-keyword">public</span> <span class="code-keyword">string</span> <span class="code-property">Description</span> { <span class="code-keyword">get</span>; <span class="code-keyword">set</span>; } = <span class="code-keyword">string</span>.Empty;</span>
-<span class="code-line">    <span class="code-keyword">public</span> <span class="code-keyword">string</span> <span class="code-property">Instructions</span> { <span class="code-keyword">get</span>; <span class="code-keyword">set</span>; } = <span class="code-keyword">string</span>.Empty;</span>
-<span class="code-line">    <span class="code-keyword">public</span> IList&lt;SkillReference&gt; <span class="code-property">Skills</span> { <span class="code-keyword">get</span>; <span class="code-keyword">set</span>; } = <span class="code-keyword">new</span> List&lt;SkillReference&gt;();</span>
-<span class="code-line">    <span class="code-keyword">public</span> IList&lt;<span class="code-keyword">string</span>&gt; <span class="code-property">AllowedTools</span> { <span class="code-keyword">get</span>; <span class="code-keyword">set</span>; } = <span class="code-keyword">new</span> List&lt;<span class="code-keyword">string</span>&gt;();</span>
-<span class="code-line">    <span class="code-keyword">public</span> IList&lt;ToolDeclaration&gt; <span class="code-property">ToolDeclarations</span> { <span class="code-keyword">get</span>; <span class="code-keyword">set</span>; } = <span class="code-keyword">new</span> List&lt;ToolDeclaration&gt;();</span>
-<span class="code-line">    <span class="code-keyword">public</span> StateConfiguration? <span class="code-property">StateConfiguration</span> { <span class="code-keyword">get</span>; <span class="code-keyword">set</span>; }</span>
-<span class="code-line">    <span class="code-keyword">public</span> DecisionFramework? <span class="code-property">DecisionFramework</span> { <span class="code-keyword">get</span>; <span class="code-keyword">set</span>; }</span>
-<span class="code-line">    <span class="code-comment">// plus Version, Author, Domain, Category, Tags, file-system metadata</span></span>
+<span class="code-line">    <span class="code-keyword">public</span> <span class="code-keyword">required</span> <span class="code-keyword">string</span> <span class="code-property">Id</span> { <span class="code-keyword">get</span>; <span class="code-keyword">init</span>; }</span>
+<span class="code-line">    <span class="code-keyword">public</span> <span class="code-keyword">required</span> <span class="code-keyword">string</span> <span class="code-property">Name</span> { <span class="code-keyword">get</span>; <span class="code-keyword">init</span>; }</span>
+<span class="code-line">    <span class="code-keyword">public</span> <span class="code-keyword">string</span> <span class="code-property">Description</span> { <span class="code-keyword">get</span>; <span class="code-keyword">init</span>; } = <span class="code-keyword">string</span>.Empty;</span>
+<span class="code-line">    <span class="code-keyword">public</span> <span class="code-keyword">string</span>? <span class="code-property">Instructions</span> { <span class="code-keyword">get</span>; <span class="code-keyword">init</span>; }</span>
+<span class="code-line">    <span class="code-keyword">public</span> IReadOnlyList&lt;<span class="code-keyword">string</span>&gt; <span class="code-property">Skills</span> { <span class="code-keyword">get</span>; <span class="code-keyword">init</span>; } = [];</span>
+<span class="code-line">    <span class="code-keyword">public</span> IReadOnlyList&lt;<span class="code-keyword">string</span>&gt; <span class="code-property">AllowedTools</span> { <span class="code-keyword">get</span>; <span class="code-keyword">init</span>; } = [];</span>
+<span class="code-line">    <span class="code-keyword">public</span> AgentOrchestrationMode <span class="code-property">OrchestrationMode</span> { <span class="code-keyword">get</span>; <span class="code-keyword">init</span>; } = AgentOrchestrationMode.Single;</span>
+<span class="code-line">    <span class="code-keyword">public</span> IReadOnlyList&lt;<span class="code-keyword">string</span>&gt; <span class="code-property">Participants</span> { <span class="code-keyword">get</span>; <span class="code-keyword">init</span>; } = [];</span>
+<span class="code-line">    <span class="code-keyword">public</span> MagenticAgentOptions? <span class="code-property">MagenticOptions</span> { <span class="code-keyword">get</span>; <span class="code-keyword">init</span>; }</span>
+<span class="code-line">    <span class="code-comment">// plus Category, Domain, Version, Author, Tags, file-system metadata</span></span>
 <span class="code-line">}</span>
         </code></pre>
       </div>
       <div class="translation-english">
         <span class="translation-label">PLAIN ENGLISH</span>
         <div class="translation-lines">
-          <p class="tl">A <span class="term" data-definition="A class in C# is a blueprint with mutable properties — you can build it up field by field at load time, then hand it around. Different from a 'record', which is immutable once created.">class</span> called AgentManifest that describes one agent.</p>
+          <p class="tl">A <span class="term" data-definition="A record in C# is a blueprint whose values are fixed once it is created — you can make a changed copy, but you cannot edit the original. Different from a mutable 'class'.">record</span> called AgentDefinition that describes one agent, read from its AGENT.md file.</p>
           <p class="tl">Opening the definition...</p>
           <p class="tl">A unique identifier for this agent.</p>
           <p class="tl">A human-readable name shown in UIs and logs.</p>
           <p class="tl">A short sentence describing what this agent does.</p>
           <p class="tl">The <span class="term" data-definition="Instructions are the system prompt for the agent — the personality, rules, and operating procedure the LLM gets before any user message. Same role as the system prompt; the codebase calls it Instructions to match the Microsoft.Extensions.AI naming.">instructions</span> field is the agent's system prompt &mdash; everything the LLM should know about its role before talking to a user.</p>
-          <p class="tl">Skills this agent can use &mdash; loaded progressively from disk.</p>
-          <p class="tl">An allow-list of tool names the agent is permitted to invoke.</p>
-          <p class="tl">Full tool declarations &mdash; richer metadata for tools (parameters, descriptions) the agent can call.</p>
-          <p class="tl">Optional configuration for stateful agents &mdash; tracking goals or progress across turns.</p>
-          <p class="tl">Optional decision framework &mdash; rubric the agent uses when picking next actions.</p>
-          <p class="tl">Plus ten more fields covering versioning, authorship, categorization, and file-system metadata.</p>
+          <p class="tl">The ids of the skills this agent uses &mdash; their full instructions load only when needed.</p>
+          <p class="tl">An upper limit on the tools the agent may use &mdash; it can only narrow what its skills grant, never widen it.</p>
+          <p class="tl">How the agent runs its turn: on its own (the default), or as a team supervisor (Magentic) that coordinates other agents.</p>
+          <p class="tl">For a supervisor, the specialist agents it can hand work to.</p>
+          <p class="tl">Optional tuning for a supervisor run &mdash; how many rounds, stalls, and resets it allows, and whether a person signs off on its plan.</p>
+          <p class="tl">Plus eight more fields covering categorization, versioning, authorship, and file-system metadata.</p>
           <p class="tl">End of the blueprint.</p>
         </div>
       </div>
@@ -305,7 +305,7 @@
 
     <!-- SkillDefinition Translation -->
     <h3 style="margin-top: var(--space-8);">SkillDefinition &mdash; Three Tiers of Detail</h3>
-    <p>Skills use <span class="term" data-definition="Progressive disclosure means showing only a summary at first, then revealing more detail when needed. Like a book index: you scan chapter titles first, then dive into the one you want. This saves the agent's limited context window.">progressive disclosure</span> across three levels: Level 1 (Index Card, ~50-100 tokens), Level 2 (Folder, ~5,000-token instructions body), and Level 3 (Filing Cabinet, on-demand resource files). The agent sees Level 1 in a menu, opens Level 2 only for the skill it picks, and never auto-loads Level 3 &mdash; it reads those files only via file-system tools.</p>
+    <p>Skills use <span class="term" data-definition="Progressive disclosure means showing only a summary at first, then revealing more detail when needed. Like a book index: you scan chapter titles first, then dive into the one you want. This saves the agent's limited context window.">progressive disclosure</span> across three levels: Level 1 (Index Card, ~50-100 tokens), Level 2 (Folder, ~5,000-token instructions body), and Level 3 (Filing Cabinet, on-demand resource files). The agent sees Level 1 in a menu and calls <code>load_skill</code> to open Level 2 only for the skill it picks. Level 3 has its own reader tool (<code>read_skill_resource</code>), but today the loader does not fill in those file lists, so nothing comes through it yet.</p>
 
     <div class="translation-block animate-in">
       <div class="translation-code">
@@ -359,11 +359,12 @@
 <span class="code-line">    <span class="code-keyword">var</span> chatClient = <span class="code-keyword">await</span> _chatClientFactory.<span class="code-function">GetChatClientAsync</span>(clientType, deploymentOrAgentId, cancellationToken);</span>
 <span class="code-line"></span>
 <span class="code-line">    <span class="code-keyword">var</span> chatClientBuilder = chatClient.<span class="code-function">AsBuilder</span>()</span>
-<span class="code-line">        .<span class="code-function">UseOpenTelemetry</span>(configure: c =&gt; c.EnableSensitiveData = <span class="code-keyword">true</span>)</span>
 <span class="code-line">        .<span class="code-function">UseFunctionInvocation</span>(configure: c =&gt; { c.AllowConcurrentInvocation = <span class="code-keyword">true</span>; c.MaximumIterationsPerRequest = 5; })</span>
+<span class="code-line">        .<span class="code-function">Use</span>(inner =&gt; <span class="code-keyword">new</span> Middleware.ToolCallEvidenceObserver(inner))</span>
+<span class="code-line">        .<span class="code-function">UseOpenTelemetry</span>(configure: c =&gt; c.EnableSensitiveData = captureSensitive)</span>
 <span class="code-line">        .<span class="code-function">Use</span>(inner =&gt; <span class="code-keyword">new</span> Middleware.ObservabilityMiddleware(inner, &hellip;))</span>
 <span class="code-line">        .<span class="code-function">Use</span>(inner =&gt; <span class="code-keyword">new</span> Middleware.ToolDiagnosticsMiddleware(inner, &hellip;))</span>
-<span class="code-line">        .<span class="code-function">UseDistributedCache</span>(_distributedCache);</span>
+<span class="code-line">        .<span class="code-function">UseDistributedCache</span>(callerScopedCache);</span>
 <span class="code-line"></span>
 <span class="code-line">    <span class="code-keyword">var</span> middlewareEnabledChatClient = chatClientBuilder.<span class="code-function">Build</span>();</span>
 <span class="code-line">    <span class="code-keyword">var</span> agent = <span class="code-keyword">new</span> ChatClientAgent(middlewareEnabledChatClient, agentOptions);</span>
@@ -382,12 +383,13 @@
           <p class="tl">Opening the method...</p>
           <p class="tl">Ask the <span class="term" data-definition="A chat client is the software component that sends messages to and receives responses from an LLM. ChatClientFactory picks the right provider (Azure OpenAI, Anthropic, Azure AI Inference, etc.) based on AppConfig.">chat client factory</span> for an IChatClient connected to the right LLM provider.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Wrap the raw chat client in a tower of middleware: tracing first, &hellip;</p>
-          <p class="tl">&hellip; OpenTelemetry exports detailed spans (with the option to include prompts/responses), &hellip;</p>
-          <p class="tl">&hellip; function-invocation middleware loops on tool calls up to 5 iterations, &hellip;</p>
+          <p class="tl">Wrap the raw chat client in a tower of middleware, outermost first: &hellip;</p>
+          <p class="tl">&hellip; function-invocation middleware loops on tool calls, up to 5 rounds per request, &hellip;</p>
+          <p class="tl">&hellip; a small observer notes which tools really ran, &hellip;</p>
+          <p class="tl">&hellip; OpenTelemetry exports detailed spans (prompts and responses included only when the content-capture policy allows it), &hellip;</p>
           <p class="tl">&hellip; observability middleware records turn-level telemetry, &hellip;</p>
           <p class="tl">&hellip; tool-diagnostics middleware traces every tool call and result, &hellip;</p>
-          <p class="tl">&hellip; distributed cache lets identical requests skip the LLM entirely.</p>
+          <p class="tl">&hellip; a per-user cache (entries expire) lets an identical repeat request from the same signed-in user skip the LLM.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">Build the final IChatClient with all that middleware baked in.</p>
           <p class="tl">Wrap it in a ChatClientAgent &mdash; the agent object the rest of the system holds onto.</p>
@@ -457,9 +459,9 @@
       <!-- Q1 -->
       <div class="quiz-question-block"
            data-correct="option-a"
-           data-explanation-right="Exactly. The AgentManifest is a data shape with no behavior and no dependencies on external services — that is the textbook definition of a Domain model."
-           data-explanation-wrong="Not quite. The Domain layer holds pure data definitions — blueprints that describe what things are. AgentManifest has no behavior, no database calls, no API connections. That makes it Domain.">
-        <h3 class="quiz-question">1. Which layer owns the AgentManifest?</h3>
+           data-explanation-right="Exactly. The AgentDefinition is a data shape with no dependencies on external services — that is the textbook definition of a Domain model."
+           data-explanation-wrong="Not quite. The Domain layer holds pure data definitions — blueprints that describe what things are. AgentDefinition has no database calls, no API connections. That makes it Domain.">
+        <h3 class="quiz-question">1. Which layer owns the AgentDefinition?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="option-a" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
@@ -504,7 +506,7 @@
       <div class="quiz-question-block"
            data-correct="option-c"
            data-explanation-right="Exactly. The factory decides what to assemble using interfaces — it never touches real services directly. That decision-making logic is Application territory. Infrastructure provides the implementations those interfaces point to."
-           data-explanation-wrong="The key question is: does AgentFactory connect to real services, or does it orchestrate through interfaces? It calls IChatClientFactory.GetChatClientAsync, then chains middleware via chatClient.AsBuilder().UseOpenTelemetry().UseFunctionInvocation()... — it never knows if the LLM is Azure, Anthropic, or local. That makes it Application-layer orchestration.">
+           data-explanation-wrong="The key question is: does AgentFactory connect to real services, or does it orchestrate through interfaces? It calls IChatClientFactory.GetChatClientAsync, then chains middleware via chatClient.AsBuilder().UseFunctionInvocation().UseOpenTelemetry()... — it never knows if the LLM is Azure, Anthropic, or local. That makes it Application-layer orchestration.">
         <h3 class="quiz-question">3. Why does the AgentFactory live in Application, not Infrastructure?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="option-a" onclick="selectOption(this)">
@@ -528,7 +530,7 @@
         <h3 class="quiz-question">4. Match each actor to the layer it belongs in:</h3>
         <div class="dnd-container">
           <div class="dnd-chips">
-            <div class="dnd-chip" draggable="true" data-answer="domain">AgentManifest</div>
+            <div class="dnd-chip" draggable="true" data-answer="domain">AgentDefinition</div>
             <div class="dnd-chip" draggable="true" data-answer="application">MediatR Pipeline</div>
             <div class="dnd-chip" draggable="true" data-answer="infrastructure">FileSystemService</div>
             <div class="dnd-chip" draggable="true" data-answer="presentation">AgentTelemetryHub</div>

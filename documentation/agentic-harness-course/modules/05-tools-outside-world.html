@@ -18,7 +18,7 @@
     </p>
 
     <div class="flow-animation" data-steps='[
-      {"highlight":"flow-actor-1","label":"The Skill declares tool names the agent needs (e.g. web_search, file_system)"},
+      {"highlight":"flow-actor-1","label":"The Skill declares tool names the agent needs (e.g. document_search, file_system)"},
       {"highlight":"flow-actor-2","label":"AgentExecutionContextFactory reads the list and starts resolving each tool name","packet":true,"from":"actor-1","to":"actor-2"},
       {"highlight":"flow-actor-3","label":"Factory asks the MCP provider first: do you have a tool with this name?","packet":true,"from":"actor-2","to":"actor-3"},
       {"highlight":"flow-actor-3","label":"MCP checks its connected external servers for a matching tool"},
@@ -95,7 +95,7 @@
     <p>
       Here is the real C# method that decides where each tool comes from.
       The pattern is: try <span class="term" data-definition="MCP stands for Model Context Protocol. It is an open standard that lets AI agents discover and use tools on remote servers over HTTP, like a plug-and-play USB port for agent capabilities.">MCP</span> first, fall back to
-      <span class="term" data-definition="Keyed Dependency Injection is a technique where each tool is registered in the app with a unique string name (like &quot;file_system&quot; or &quot;web_search&quot;). The harness can then look up any tool by that name at runtime, like finding a book on a shelf by its label.">keyed DI</span>,
+      <span class="term" data-definition="Keyed Dependency Injection is a technique where each tool is registered in the app with a unique string name (like &quot;file_system&quot; or &quot;document_search&quot;). The harness can then look up any tool by that name at runtime, like finding a book on a shelf by its label.">keyed DI</span>,
       then try a <span class="term" data-definition="A fallback tool is a backup that activates when the preferred tool cannot be found. Like having a spare tire in your trunk &mdash; you hope you never need it, but it keeps you moving.">fallback</span> tool if one is declared.
     </p>
 
@@ -224,7 +224,7 @@
     </p>
     <p>
       The code below is the resolver itself, <code>ThreePhasePermissionResolver</code>, trimmed for the screen: logging is left out and the reason text is shortened.
-      It is not a pipeline step. The tool governor calls it for each tool call, as one of the checks you will meet in the quality-loop module.
+      It is not a pipeline step. When governance enforcement is on, the tool governor calls it for each tool call, as one of the checks you will meet in the quality-loop module. Enforcement is always on for Execution API bundle runs; on ordinary agent turns it is off unless <code>AppConfig:AI:Governance:EnforceToolInvocation</code> is set to true (it defaults to false). The skill&apos;s allowed-tool list and the file tool&apos;s folder limits apply either way.
     </p>
 
     <div class="translation-block animate-in">
@@ -340,7 +340,7 @@
           <div class="chat-avatar" style="background: var(--color-actor-3)">ES</div>
           <div class="chat-bubble">
             <span class="chat-sender" style="color: var(--color-actor-3)">External Server</span>
-            <p>I have three tools: <code>web_search</code>, <code>code_analysis</code>, and <code>image_gen</code>. Here are their schemas so your agent knows what parameters each one accepts.</p>
+            <p>I have three tools: <code>search_articles</code>, <code>code_analysis</code>, and <code>image_gen</code>. Here are their schemas so your agent knows what parameters each one accepts.</p>
           </div>
         </div>
 
@@ -356,7 +356,7 @@
           <div class="chat-avatar" style="background: var(--color-actor-6)">AG</div>
           <div class="chat-bubble">
             <span class="chat-sender" style="color: var(--color-actor-6)">Agent</span>
-            <p>I need to search the web. Calling <code>web_search</code> with query: <em>&ldquo;latest .NET 10 features&rdquo;</em></p>
+            <p>I need recent articles. Calling the server&apos;s <code>search_articles</code> with query: <em>&ldquo;latest .NET 10 features&rdquo;</em></p>
           </div>
         </div>
 
@@ -372,7 +372,7 @@
           <div class="chat-avatar" style="background: var(--color-actor-3)">ES</div>
           <div class="chat-bubble">
             <span class="chat-sender" style="color: var(--color-actor-3)">External Server</span>
-            <p>Executed <code>web_search</code>. Here are the results: 5 articles about .NET 10 performance improvements, AOT compilation, and new AI SDK features.</p>
+            <p>Executed <code>search_articles</code>. Here are the results: 5 articles about .NET 10 performance improvements, AOT compilation, and new AI SDK features.</p>
           </div>
         </div>
 

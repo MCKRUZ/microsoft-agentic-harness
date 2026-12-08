@@ -61,7 +61,7 @@
     <div class="flow-animation" data-steps='[
       {"highlight":"flow-actor-1","label":"You type a message in the web chat UI and hit Send."},
       {"highlight":"flow-actor-2","label":"Browser POSTs to /ag-ui/run; AgUiRunHandler receives the message as a Server-Sent Events stream.","packet":true,"from":"actor-1","to":"actor-2"},
-      {"highlight":"flow-actor-3","label":"The MediatR pipeline runs 22 behaviors &mdash; validation, authorization, tracing, audit, prompt-injection, content safety, token budget &mdash; around the handler.","packet":true,"from":"actor-2","to":"actor-3"},
+      {"highlight":"flow-actor-3","label":"The MediatR pipeline runs 23 behaviors &mdash; validation, authorization, tracing, audit, prompt-injection, content safety, token budget &mdash; around the handler.","packet":true,"from":"actor-2","to":"actor-3"},
       {"highlight":"flow-actor-4","label":"The handler sends the conversation to the LLM (Azure OpenAI).","packet":true,"from":"actor-3","to":"actor-4"},
       {"highlight":"flow-actor-4","label":"The LLM decides it needs a tool and asks the harness to call one."},
       {"highlight":"flow-actor-5","label":"The Tool System runs the requested tool inside a safe sandbox.","packet":true,"from":"actor-4","to":"actor-5"},
@@ -107,7 +107,7 @@
         <div class="icon-circle" style="background: var(--color-actor-2)">&#x1F4E1;</div>
         <div>
           <strong><span class="term" data-definition="AG-UI is an open protocol for streaming AI agent events over HTTP Server-Sent Events (SSE). The harness implements POST /ag-ui/run as the chat-message transport.">AG-UI SSE</span> &middot; The chat front door</strong>
-          <p>The React SPA POSTs each user message to <code>POST /ag-ui/run</code>; the server pins the response as <span class="term" data-definition="Server-Sent Events (SSE) is a one-way HTTP streaming protocol. The server sends a long series of named events to the browser over a single open connection. Simpler than WebSockets when only the server needs to push.">Server-Sent Events</span> and streams back AG-UI-protocol events until the run finishes. On this browser path the response is awaited fully, then sliced into 50-character <code>TEXT_MESSAGE_CONTENT</code> events so it still &ldquo;types in.&rdquo; The harness engine itself already streams real tokens as the model produces them &mdash; carrying those live tokens all the way out to the browser transport is the one remaining step.</p>
+          <p>The React SPA POSTs each user message to <code>POST /ag-ui/run</code>; the server pins the response as <span class="term" data-definition="Server-Sent Events (SSE) is a one-way HTTP streaming protocol. The server sends a long series of named events to the browser over a single open connection. Simpler than WebSockets when only the server needs to push.">Server-Sent Events</span> and streams back AG-UI-protocol events until the run finishes. Text arrives in <code>TEXT_MESSAGE_CONTENT</code> events while the model is still writing, so the reply &ldquo;types in&rdquo; live. If a model can&apos;t stream, the whole reply is sent as a single event instead.</p>
         </div>
       </div>
       <div class="icon-row">
@@ -121,7 +121,7 @@
         <div class="icon-circle" style="background: var(--color-actor-3)">&#x1F6E1;&#xFE0F;</div>
         <div>
           <strong>The <span class="term" data-definition="MediatR is a .NET library for sending commands through a pipeline of steps. Each request passes through validators, logging, and safety checks before reaching the handler that does the real work.">MediatR</span> <span class="term" data-definition="A pipeline is a chain of steps a request passes through in order — like a conveyor belt in a factory. Each step can inspect, change, or reject the request before the next one sees it.">pipeline</span></strong>
-          <p>Every command passes through twenty-two checkpoints &mdash; validation, authorization, tracing, timeout, exception capture, audit, prompt-injection scan, content safety, token budget, response sanitization &mdash; before (and after) a handler touches it.</p>
+          <p>Every command passes through twenty-three checkpoints &mdash; validation, authorization, tracing, timeout, exception capture, audit, prompt-injection scan, content safety, token budget &mdash; before (and after) a handler touches it. Tool results get their own cleaning and size cap separately, on the tool-call path.</p>
         </div>
       </div>
       <div class="icon-row">
@@ -176,7 +176,7 @@
         <div class="pattern-icon" style="background: var(--color-actor-4)">&#x1F4CA;</div>
         <h4 class="pattern-title">Context Budget</h4>
         <p class="pattern-desc">
-          Every agent has a <span class="term" data-definition="A token is a chunk of text the model charges for — roughly three-quarters of a word. &ldquo;Hello world&rdquo; is about 2 tokens. Every request has a token budget, and running over gets expensive fast.">token</span> budget. The harness trims old messages before the <span class="term" data-definition="The context window is how much text a model can read at once — its short-term memory. Anything that falls outside the window is forgotten for this turn.">context window</span> overflows.
+          Every agent has a <span class="term" data-definition="A token is a chunk of text the model charges for — roughly three-quarters of a word. &ldquo;Hello world&rdquo; is about 2 tokens. Every request has a token budget, and running over gets expensive fast.">token</span> budget. By default the harness keeps only the most recent messages (a fixed-size window) so each prompt fits in the <span class="term" data-definition="The context window is how much text a model can read at once — its short-term memory. Anything that falls outside the window is forgotten for this turn.">context window</span>. Summarizing older messages instead is an opt-in extra.
         </p>
       </div>
       <div class="pattern-card" style="border-top: 3px solid var(--color-actor-5)">
@@ -237,7 +237,7 @@
           <p class="tl">Loop through the user&apos;s messages one at a time, numbering them as we go.</p>
           <p class="tl">If we&apos;ve hit the max-turns safety limit, log a warning and stop &mdash; runaway agents are expensive.</p>
           <p class="tl">Build an &ldquo;execute one turn&rdquo; command with this message and the history so far.</p>
-          <p class="tl">Send the command through <span class="term" data-definition="CQRS = Command Query Responsibility Segregation. A code pattern where writes (commands) and reads (queries) travel through separate lanes, each with its own handler. Keeps the code organized and testable.">CQRS</span> / MediatR &mdash; all twenty-two pipeline behaviors (validation, authorization, tracing, timeout, exception capture, audit, prompt-injection, content safety, token budget, response sanitization, &hellip;) run automatically around the turn handler.</p>
+          <p class="tl">Send the command through <span class="term" data-definition="CQRS = Command Query Responsibility Segregation. A code pattern where writes (commands) and reads (queries) travel through separate lanes, each with its own handler. Keeps the code organized and testable.">CQRS</span> / MediatR &mdash; all twenty-three pipeline behaviors (validation, authorization, tracing, timeout, exception capture, audit, prompt-injection, content safety, token budget, &hellip;) run automatically around the turn handler.</p>
           <p class="tl">Remember this turn&apos;s result so the next turn has context, and loop back for the next message.</p>
         </div>
       </div>
@@ -350,7 +350,7 @@
 
       <div class="quiz-question-block"
            data-correct="option-b"
-           data-explanation-right="Exactly. Token blow-ups almost always come from the context assembler packing too much history, skill content, or tool schemas into each turn. That&apos;s the component whose job is budget — so that&apos;s where you look first."
+           data-explanation-right="Exactly. Token blow-ups almost always come from the step that builds each prompt packing too much history, skill content, or tool schemas into each turn. That&apos;s the component whose job is budget — so that&apos;s where you look first."
            data-explanation-wrong="Close, but the LLM itself doesn&apos;t decide how much context to send &mdash; it just reads what it&apos;s given. The component in charge of choosing what goes into each prompt is where budget problems live.">
         <h3 class="quiz-question">3. Scenario: your agent keeps eating through tokens and your bill is climbing. Which component would you investigate first?</h3>
         <div class="quiz-options">
@@ -360,7 +360,7 @@
           </button>
           <button class="quiz-option" data-value="option-b" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
-            <span>The context budget manager / tiered context assembler &mdash; that&apos;s what decides what goes into every prompt.</span>
+            <span>The context-building step (history window, skill instructions, tool lists) &mdash; that&apos;s what decides what goes into every prompt.</span>
           </button>
           <button class="quiz-option" data-value="option-c" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
