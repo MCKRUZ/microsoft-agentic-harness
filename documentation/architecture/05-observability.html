@@ -148,7 +148,7 @@
                         </div>
                         <div class="pipeline-stage">
                             <div class="pipeline-stage-name">Backends</div>
-                            <div class="pipeline-stage-service">Tempo + Prometheus + Loki</div>
+                            <div class="pipeline-stage-service">Tempo + Prometheus (+ a log backend you add)</div>
                         </div>
                         <div class="pipeline-stage">
                             <div class="pipeline-stage-name">Dashboards</div>
@@ -201,7 +201,7 @@
                             <tr>
                                 <td><code>execute_tool</code></td>
                                 <td>Tool executor</td>
-                                <td>Individual tool execution with args and result. MCP tools surface here too (wrapped as <code>AITool</code>s)</td>
+                                <td>Individual tool execution. Arguments and result are recorded only when content capture is on (<code>AppConfig:AI:Telemetry:ContentCapture</code>). MCP tools surface here too (wrapped as <code>AITool</code>s)</td>
                             </tr>
                             <tr>
                                 <td><code>embeddings</code></td>
@@ -305,10 +305,14 @@
                             <span class="code-block-lang">json</span>
                         </div>
 <pre><code>{
-  "OpenTelemetry": {
-    "Exporter": "AzureMonitor",
-    "AzureMonitor": {
-      "ConnectionString": "InstrumentationKey=xxx;IngestionEndpoint=https://eastus-8.in.applicationinsights.azure.com/"
+  "AppConfig": {
+    "Observability": {
+      "Exporters": {
+        "AzureMonitor": {
+          "Enabled": true,
+          "ConnectionString": "InstrumentationKey=xxx;IngestionEndpoint=https://eastus-8.in.applicationinsights.azure.com/"
+        }
+      }
     }
   }
 }</code></pre>
@@ -350,21 +354,25 @@
                             <span class="code-block-lang">json</span>
                         </div>
 <pre><code>{
-  "OpenTelemetry": {
-    "Exporter": "Otlp",
-    "Otlp": {
-      "Endpoint": "http://otel-collector:4317",
-      "Protocol": "grpc"
+  "AppConfig": {
+    "Observability": {
+      "Exporters": {
+        "Otlp": {
+          "Enabled": true,
+          "Endpoint": "http://otel-collector:4317"
+        }
+      }
     }
   }
 }</code></pre>
                     </div>
 
                     <p>
-                        The OTel Collector receives spans, metrics, and logs, then routes them to
-                        <strong>Tempo</strong> (traces), <strong>Prometheus</strong> (metrics), and
-                        <strong>Loki</strong> (logs). <strong>Grafana</strong> provides the unified dashboard
-                        layer across all three backends. This stack runs as sidecar containers in the Container
+                        The OTel Collector receives spans, metrics, and logs, then routes traces to
+                        <strong>Tempo</strong> and metrics to <strong>Prometheus</strong>. The shipped collector
+                        config (<code>scripts/otel-collector/config.yaml</code>) writes logs only to its debug output,
+                        with an Event Hub exporter commented out; add a log backend such as <strong>Loki</strong> if
+                        you want logs in Grafana. <strong>Grafana</strong> provides the unified dashboard layer. This stack runs as sidecar containers in the Container
                         Apps environment or as a separate deployment.
                     </p>
 
@@ -374,7 +382,7 @@
                             <div class="callout-title">App emits OTLP + Prometheus; collector is optional</div>
                             <p style="margin: 0">
                                 The harness itself only knows how to speak two protocols: OTLP (over gRPC) and
-                                Prometheus scrape (the <code>/metrics</code> endpoint, mapped in <code>Program.cs</code>).
+                                Prometheus scrape (the <code>/metrics</code> endpoint, mapped only by AgentHub&rsquo;s <code>Program.cs</code> and protected by <code>RequireAuthorization()</code>, so the scraper must present a token).
                                 The OTel Collector shown in the diagram is one common packaging choice — it lets
                                 you fan out to Tempo, Loki, and other backends without changing app config. You can
                                 also point the OTLP exporter directly at a backend that accepts OTLP (Tempo, Honeycomb,
@@ -386,10 +394,11 @@
                     <div class="callout callout-info">
                         <span class="callout-icon">i</span>
                         <div class="callout-body">
-                            <div class="callout-title">Dashboards are bring-your-own</div>
+                            <div class="callout-title">Seven Grafana dashboards ship with the template</div>
                             <p style="margin: 0">
-                                There are no pre-bundled Grafana dashboard JSON files in this template — the metric
-                                and span names listed above are the contract you build dashboards against. The shape
+                                Seven Grafana dashboard JSON files ship in <code>Dashboards/Grafana Dashboards/</code>, with
+                                provisioning files and a <code>docker-compose.yml</code> alongside. The metric and span
+                                names listed above are the contract they, and any dashboards you add, are built against. The shape
                                 of every span and metric attribute lives in
                                 <code>Domain.AI/Telemetry/Conventions/GenAiSemconvRegistry.cs</code>, and the metric
                                 names are locked in by
@@ -429,9 +438,12 @@
                     </div>
 
                     <p>
-                        Add a <code>tail_sampling</code> processor to your collector pipeline
-                        (<code>scripts/otel-collector/config.yaml</code>). The policy below reproduces the intent of
-                        the removed in-app sampler: <strong>always keep</strong> error traces, traces slower than 5s,
+                        The shipped collector config (<code>scripts/otel-collector/config.yaml</code>) already has a
+                                <code>tail_sampling</code> processor (<code>decision_wait</code> 30s, <code>num_traces</code> 10000,
+                                <code>expected_new_traces_per_sec</code> 100) that keeps error traces, traces slower than 5s and
+                                traces whose <code>gen_ai.system</code> is <code>semantic-kernel</code>, <code>microsoft.extensions.ai</code>
+                                or <code>microsoft.agents.ai</code>, and rate-limits the rest to 100 spans per second. The policy
+                                below is an alternative you can adapt; it reproduces the intent of the removed in-app sampler: <strong>always keep</strong> error traces, traces slower than 5s,
                         and agent-execution traces; <strong>probabilistically sample ~10%</strong> of everything else.
                         Policies are OR-combined &mdash; a trace matching any keep policy is retained.
                     </p>
@@ -495,10 +507,9 @@ service:
                         <div class="callout-body">
                             <div class="callout-title">Keep the SDK exporting everything</div>
                             <p style="margin: 0">
-                                For tail sampling to work, every span for a trace must reach the collector, so keep
-                                the app-side sampler at <code>AlwaysOn</code> (dev) or
-                                <code>ParentBased(TraceIdRatioBased(1.0))</code> (prod) and let the collector do the
-                                thinning. If you run more than one collector instance, put a
+                                For tail sampling to work, every span for a trace must reach the collector, and the app-side
+                                sampler is hard-coded to <code>AlwaysOn</code> (there is no sampling setting), so the collector
+                                does the thinning. If you run more than one collector instance, put a
                                 <code>loadbalancing</code> exporter in front so all spans of a trace land on the same
                                 collector &mdash; <code>tail_sampling</code> buffers per-collector and cannot see spans
                                 routed elsewhere. The full sampling rationale lives in
@@ -547,7 +558,8 @@ service:
                             <div class="annotated-note">
                                 <strong>Child span.</strong> The agent called the <code>file_system</code> tool.
                                 Attributes include <code>gen_ai.tool.name</code>,
-                                <code>gen_ai.tool.call.arguments</code>, and <code>gen_ai.tool.call.result</code>.
+                                and, only when content capture is on, <code>gen_ai.tool.call.arguments</code> and
+                                <code>gen_ai.tool.call.result</code>.
                             </div>
                         </div>
                         <div class="annotated-row">

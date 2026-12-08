@@ -223,17 +223,21 @@
 
                     <h3 id="user-authentication">1. User authentication</h3>
                     <p>
-                        Users sign in via Entra ID using the OpenID Connect (OIDC) protocol. The Angular/React
-                        dashboard uses <strong>MSAL.js with PKCE</strong> to acquire tokens client-side. The API
+                        Users sign in via Entra ID using the OpenID Connect (OIDC) protocol. The React front ends
+                        (Dashboard and WebUI) use <strong>MSAL.js with PKCE</strong> to acquire tokens client-side. The API
                         validates JWT tokens on every request. An Entra ID App Registration is required with
                         configured redirect URIs and API scopes.
                     </p>
 
                     <h3 id="managed-identity">2. Managed Identity (service-to-service)</h3>
                     <p>
-                        Container Apps get a <strong>system-assigned managed identity</strong>. This identity
-                        authenticates to Azure OpenAI, Key Vault, Blob Storage, and AI Search without any
-                        stored credentials. The following role assignments are required:
+                        Container Apps get a <strong>system-assigned managed identity</strong>. In the harness today,
+                        managed identity (through <code>DefaultAzureCredential</code>) covers the Key Vault
+                        configuration provider, the Foundry client types and Foundry tools, Azure AI Content Safety
+                        when set to Entra auth, outbound MCP servers that use Entra auth, the governance
+                        prompt-injection detector and Purview data map, and Agent 365 telemetry. Azure OpenAI chat
+                        and embeddings and Azure AI Search authenticate with API keys only (stored in Key Vault). The table below is the recommended target: the Azure OpenAI and
+                        AI Search roles take effect only once you change those clients to use managed identity.
                     </p>
 
                     <table>
@@ -263,11 +267,14 @@
                         </tbody>
                     </table>
 
-                    <h3 id="mcp-server-jwt-auth">3. MCP Server JWT auth</h3>
+                    <h3 id="mcp-server-jwt-auth">3. MCP Server authentication</h3>
                     <p>
-                        External agents connecting to the MCP server authenticate with JWT bearer tokens. The
-                        MCP server validates issuer, audience, and signing key. Configuration is managed via
-                        <code>AppConfig.MCP.Server.Authentication</code>.
+                        External agents connecting to the MCP server authenticate as set by
+                        <code>AppConfig.AI.MCP.Auth.Type</code>: <code>Entra</code> (JWT bearer tokens validated against
+                        Entra ID; the production choice), <code>ApiKey</code>, or <code>Bearer</code> (one shared static
+                        token). The server fails closed: with no usable auth configured it refuses to start, unless
+                        <code>AllowAnonymous</code> is set explicitly (honoured only in Development unless
+                        <code>AllowAnonymousOutsideDevelopment</code> is also set).
                     </p>
 
                     <div class="callout callout-danger">
@@ -278,6 +285,8 @@
                                 Managed Identity eliminates secret rotation burden and removes the risk of key
                                 leakage. API keys are acceptable only for local development. In production, every
                                 service-to-service call should use Managed Identity or workload identity federation.
+                                Note that the shipped Azure OpenAI and AI Search clients still use API keys, so
+                                meeting this rule requires a code change to those clients.
                             </p>
                         </div>
                     </div>
@@ -307,7 +316,11 @@
                     <h3 id="cors-policy">CORS policy</h3>
                     <p>
                         Explicit allowlist only. <strong>Never wildcard in production.</strong> The allowed origins
-                        must match the exact scheme and host of your dashboard deployment.
+                        must match the exact scheme and host of your dashboard deployment. AgentHub reads its allowlist
+                        from <code>AppConfig:AgentHub:Cors:AllowedOrigins</code>. The MCP server has no CORS policy;
+                        its listening URL comes from <code>ASPNETCORE_URLS</code>,
+                        and its Entra auth is configured as below (audience and issuers are derived from the tenant
+                        and client IDs).
                     </p>
 
                     <div class="code-block">
@@ -315,17 +328,14 @@
                             <span class="code-block-lang">json</span>
                         </div>
 <pre><code>{
-  "MCP": {
-    "Server": {
-      "Transport": "Http",
-      "Port": 8082,
-      "Authentication": {
-        "Authority": "https://login.microsoftonline.com/{tenantId}/v2.0",
-        "Audience": "api://harness-mcp",
-        "ValidIssuers": ["https://sts.windows.net/{tenantId}/"]
-      },
-      "Cors": {
-        "AllowedOrigins": ["https://your-app.azurecontainerapps.io"]
+  "AppConfig": {
+    "AI": {
+      "MCP": {
+        "Auth": {
+          "Type": "Entra",
+          "TenantId": "{tenantId}",
+          "ClientId": "{clientId}"
+        }
       }
     }
   }
@@ -361,23 +371,28 @@
                                 <td>Prevents MIME-type sniffing</td>
                             </tr>
                             <tr>
+                                <td><code>X-XSS-Protection</code></td>
+                                <td><code>1; mode=block</code></td>
+                                <td>Legacy browser XSS filter; the CSP does the real work</td>
+                            </tr>
+                            <tr>
                                 <td><code>Strict-Transport-Security</code></td>
-                                <td><code>max-age=31536000; includeSubDomains</code></td>
+                                <td><code>max-age=31536000; includeSubDomains; preload</code></td>
                                 <td>Forces HTTPS</td>
                             </tr>
                             <tr>
                                 <td><code>Content-Security-Policy</code></td>
-                                <td><code>default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' fonts.googleapis.com</code></td>
+                                <td><code>default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'</code></td>
                                 <td>Prevents XSS</td>
                             </tr>
                             <tr>
                                 <td><code>Referrer-Policy</code></td>
-                                <td><code>strict-origin-when-cross-origin</code></td>
+                                <td><code>no-referrer</code></td>
                                 <td>Controls referrer leakage</td>
                             </tr>
                             <tr>
                                 <td><code>Permissions-Policy</code></td>
-                                <td><code>camera=(), microphone=(), geolocation=()</code></td>
+                                <td><code>geolocation=(), microphone=(), camera=()</code></td>
                                 <td>Disables unused browser APIs</td>
                             </tr>
                         </tbody>
@@ -389,7 +404,7 @@
                             <div class="callout-title">Where these are configured</div>
                             <p>
                                 These headers are configured in the ASP.NET Core middleware pipeline.
-                                See <code>Infrastructure.Common/Middleware/SecurityHeadersMiddleware.cs</code>
+                                See <code>Infrastructure.Common/Middleware/Security/SecurityHeadersMiddleware.cs</code>
                                 in the Developer Guide for the implementation.
                             </p>
                         </div>
@@ -407,22 +422,22 @@
                     </p>
                     <p>
                         Secrets map to configuration paths using <code>--</code> as a delimiter. For example,
-                        a Key Vault secret named <code>AI--AgentFramework--AzureOpenAI--ApiKey</code> maps to
-                        the configuration path <code>AI:AgentFramework:AzureOpenAI:ApiKey</code>. This
+                        a Key Vault secret named <code>AppConfig--AI--AgentFramework--ApiKey</code> maps to
+                        the configuration path <code>AppConfig:AI:AgentFramework:ApiKey</code>. This
                         convention means you can reference any configuration value as a Key Vault secret
                         without changing application code.
                     </p>
 
                     <div class="annotated">
                         <div class="annotated-row">
-                            <div class="annotated-code">AI--AgentFramework--AzureOpenAI--ApiKey</div>
+                            <div class="annotated-code">AppConfig--AI--AgentFramework--ApiKey</div>
                             <div class="annotated-note">
                                 <strong>Key Vault secret name.</strong> Double hyphens replace the
                                 <code>:</code> separator used in .NET configuration paths.
                             </div>
                         </div>
                         <div class="annotated-row">
-                            <div class="annotated-code">AI:AgentFramework:AzureOpenAI:ApiKey</div>
+                            <div class="annotated-code">AppConfig:AI:AgentFramework:ApiKey</div>
                             <div class="annotated-note">
                                 <strong>Configuration path.</strong> The Key Vault provider automatically
                                 translates <code>--</code> to <code>:</code> at load time.

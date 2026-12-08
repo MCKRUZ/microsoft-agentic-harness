@@ -237,8 +237,8 @@
                             </div>
                             <div class="cp-side cp-harness">
                                 <span class="cp-label">With the harness</span>
-                                <p>Big results are shrunk before the model reads them, so the 300-page document becomes
-                                    a short extract. Every request is also held to a size limit. One large document
+                                <p>Big tool results are cut at 50,000 characters before the model reads them, and the agent
+                                    can fetch the rest only if it needs it. Every request is also held to a size limit. One large document
                                     cannot push your instructions out.</p>
                             </div>
                         </div>
@@ -292,10 +292,12 @@
                             </div>
                             <div class="cp-side cp-harness">
                                 <span class="cp-label">With the harness</span>
-                                <p>Every request is checked before it runs. A banned tool stays banned even in fully
-                                    automatic mode. The refund tool can be limited to once per conversation. Risky
-                                    requests go to a person to approve. Calls to internal or unfamiliar web addresses
-                                    are blocked.</p>
+                                <p>A banned tool stays banned even in fully automatic mode; that holds by default. Every
+                                    request is checked before it runs, always for agents submitted through the Execution API and
+                                    on ordinary turns once you switch that setting on. Risky requests are refused unless you also
+                                    turn on tool approval and escalation; then they go to a person to approve. The refund tool can be limited to once per conversation if you switch
+                                    that on too. Calls to internal web addresses are blocked on the harness&rsquo;s tool
+                                    connections, though not on every outbound call.</p>
                             </div>
                         </div>
                     </div>
@@ -371,8 +373,9 @@
                             <div class="cp-side cp-harness">
                                 <span class="cp-label">With the harness</span>
                                 <p>One deletion request clears that person&rsquo;s data across the harness&rsquo;s
-                                    stores and returns a receipt. Every turn also records each decision (allowed,
-                                    blocked or sent to a person) in a form an auditor can read.</p>
+                                    stores and returns a receipt. Wherever tool governance runs (always for agents submitted through the Execution API, and on
+                                    ordinary turns once switched on), every turn also records each decision (allowed, blocked or sent to a person) in a form an auditor
+                                    can read.</p>
                             </div>
                         </div>
                     </div>
@@ -406,7 +409,7 @@
                                     <code>Presentation.FoundryHost</code>.</p>
                                 <ul>
                                     <li>Microsoft runs the compute, sessions, isolation and identity.</li>
-                                    <li>Tool governance, input screening, skills and retrieval run, because it is your code running.</li>
+                                    <li>Tool governance (opt-in), input screening, skills and retrieval run, because it is your code running.</li>
                                     <li>Two documented losses: sandboxed tool execution is switched off (see the decision guide), and the
                                         steps that hang off a turn request (token budgets, the turn timeout, post-turn learning) do not run,
                                         since Foundry&rsquo;s runtime calls the agent directly.</li>
@@ -661,8 +664,10 @@
                                 </td>
                                 <td>
                                     Every request passes through an ordered pipeline you can read and change: validation,
-                                    authorisation, content safety, token budget, tool-output compression and more
-                                    (<code>Application.AI.Common</code>).
+                                    authorisation, content safety, token budget and more
+                                    (<code>Application.AI.Common</code>). Tool output is handled on the tool path itself:
+                                    results over 50,000 characters are cut, and the agent can fetch the rest with
+                                    <code>tool_result_fetch</code>.
                                 </td>
                             </tr>
                             <tr>
@@ -673,9 +678,16 @@
                                     by Azure.
                                 </td>
                                 <td>
-                                    Per-plugin allow and deny lists (a denied tool stays denied even in auto-approve
-                                    modes), per-agent tool authorisation, call-once-per-conversation rules,
-                                    outbound-request (SSRF) defences and human approval routing. See the
+                                    Per-plugin allow and deny lists, always on (a denied tool stays denied even in
+                                    auto-approve modes). Per-call tool governance (permission resolution, autonomy tier, capability
+                                    checks): always on for Execution API bundle runs, and on ordinary agent turns only when
+                                    <code>EnforceToolInvocation</code> is <code>true</code> (default <code>false</code>). Per-agent
+                                    tool authorisation is a separate opt-in (<code>AI:Identity:ToolAuthorization:Enabled</code>,
+                                    default <code>false</code>). Human approval routing also needs
+                                    <code>Governance:ToolApproval:Enabled</code> and <code>Escalation:Enabled</code>; without them,
+                                    approval-required calls are refused.
+                                    Call-once-per-conversation rules are opt-in. Outbound-request (SSRF) defences cover MCP
+                                    connections and the harness&rsquo;s own egress client, not every outbound call. See the
                                     <a href="../security/04-tools-and-permissions.html">Security Guide</a>.
                                 </td>
                             </tr>
@@ -699,9 +711,9 @@
                                     control what is dropped.
                                 </td>
                                 <td>
-                                    Large tool results are compressed by content type before they reach the model
-                                    (<code>ToolOutputCompressionBehavior</code>), and token budgets are enforced per
-                                    request.
+                                    Tool results over 50,000 characters are cut before they reach the model, and the agent
+                                    can fetch the remainder with <code>tool_result_fetch</code>; token budgets are
+                                    enforced per request.
                                 </td>
                             </tr>
                             <tr>

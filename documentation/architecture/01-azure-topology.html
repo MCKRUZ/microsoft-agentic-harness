@@ -88,7 +88,7 @@
                         <p>
                             <strong>Compute.</strong> The Container Apps Environment and the three Container Apps that
                             make up the runtime: the Harness API (ASP.NET Core backend), AgentHub (SignalR real-time
-                            gateway), and the MCP Server (HTTP + JWT tool exposure). This is where your code runs.
+                            gateway), and the MCP Server (HTTP tool exposure, fail-closed auth). This is where your code runs.
                         </p>
                     </div>
 
@@ -106,8 +106,9 @@
                         <p>
                             <strong>Data.</strong> Knowledge graph backend (Neo4j on AKS &mdash; the choice in the
                             validated staging/prod payloads &mdash; or any managed PostgreSQL; both implement
-                            <code>IKnowledgeGraphStore</code>, while the embedded Kuzu backend used for local dev
-                            implements <code>IGraphDatabaseBackend</code>), Azure SQL (plan state persistence via EF
+                            <code>IKnowledgeGraphStore</code>, while the GraphRAG graph is kept in an embedded SQLite file
+                            (<code>graph.db</code>) by <code>KuzuGraphBackend</code>, named for a planned Kuzu integration,
+                            which implements <code>IGraphDatabaseBackend</code>), Azure SQL (plan state persistence via EF
                             Core), and Blob Storage (document ingestion, FAISS index snapshots, JSONL audit logs).
                         </p>
                     </div>

@@ -177,7 +177,7 @@
                                 <div class="az-box-name">harness-mcp</div>
                                 <div class="az-box-detail">
                                     MCP Server. Exposes tools/prompts/resources via Model Context Protocol over HTTP.
-                                    JWT-authenticated.
+                                    Fail-closed auth: API key, shared Bearer token or Entra ID.
                                 </div>
                                 <span class="az-box-sku">Ingress: internal or external</span>
                             </div>
@@ -436,12 +436,12 @@
                                 <td>Embedding generation</td>
                             </tr>
                             <tr>
-                                <td><code>AI:Embedding:DeploymentName</code></td>
+                                <td><code>AI:Embedding:Deployment</code></td>
                                 <td>Embedding deployment / model id</td>
                                 <td>Embedding model</td>
                             </tr>
                             <tr>
-                                <td><code>AI:Embedding:Dimensions</code></td>
+                                <td><code>AI:Rag:VectorStore:EmbeddingDimensions</code> (default 3072)</td>
                                 <td>N/A (client-side config)</td>
                                 <td>Vector dimensions (1536 / 3072)</td>
                             </tr>
