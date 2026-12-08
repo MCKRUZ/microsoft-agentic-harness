@@ -170,9 +170,11 @@ collector). In this harness the two tiers are:
   `ConfigureServices`). The file branches by entry assembly:
   - `AddWebTelemetry` ALSO registers `AddAspNetCoreInstrumentation`,
     Kestrel + ASP.NET Core hosting meters, and the Prometheus exporter.
-  - `AddDesktopTelemetry` (used by `Presentation.ConsoleUI`) does NOT add
+  - `AddDesktopTelemetry` (every host not in `WebTelemetryProjects`:
+    ConsoleUI, EvalRunner, ExecutionApi, FoundryHost) does NOT add
     those — ASP.NET Core spans/metrics will not appear from a desktop
-    entry point, by design.
+    entry point, by design. It does add the same OTLP exporters as the
+    web branch, so console traces and metrics reach the Collector.
 
   **Template consumers do not modify this file.**
 - **Finalization / extension (configurable)**:
