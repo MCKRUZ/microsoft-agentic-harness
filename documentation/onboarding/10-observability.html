@@ -74,8 +74,9 @@
                                 (counters, histograms, gauges) that show patterns over time without recording every
                                 individual event.
                                 <br /><br />
-                                We export traces to <strong>Jaeger</strong> (a free trace viewer you run locally or
-                                in your cluster), metrics to <strong>Prometheus</strong>, and optionally everything to
+                                We export traces over OTLP to the OpenTelemetry Collector, which stores them in
+                                <strong>Grafana Tempo</strong> (a free trace store you browse from Grafana); metrics go
+                                to <strong>Prometheus</strong>, and optionally everything to
                                 <strong>Azure Monitor</strong> in production.
                             </p>
                         </div>
@@ -111,22 +112,33 @@
                         </div>
                     </div>
 
-                    <h3>Setting up Jaeger locally</h3>
-                    <p>Run Jaeger with one Docker command, then point the OTLP exporter at it:</p>
+                    <h3>Setting up the trace viewer locally</h3>
+                    <p>One script starts the whole local stack in Docker: the OpenTelemetry Collector, Tempo, Prometheus, Grafana, and PostgreSQL.</p>
                     <div class="code-block">
-                        <div class="code-block-header"><span class="code-block-lang">bash</span></div>
-                        <pre><code># Start Jaeger all-in-one
-docker run -d --name jaeger \
-  -p 16686:16686 \
-  -p 4317:4317 \
-  jaegertracing/all-in-one:latest
+                        <div class="code-block-header"><span class="code-block-lang">powershell</span></div>
+                        <pre><code># Start the collector, Tempo, Prometheus, Grafana and PostgreSQL
+.\scripts\start-infrastructure.ps1
 
-# Browse to http://localhost:16686</code></pre>
+# Grafana: http://localhost:3000 (admin / admin)
+# Tempo:   http://localhost:3200</code></pre>
                     </div>
                     <p>
-                        Configure the harness to export to Jaeger via the OTLP endpoint in
-                        <code>AppConfig.Observability.Exporters.Otlp.Endpoint</code>. Run an agent example. Refresh
-                        Jaeger and you'll see the conversation timeline span-by-span.
+                        The harness sends traces to the collector at the OTLP endpoint in
+                        <code>AppConfig.Observability.Exporters.Otlp.Endpoint</code> (<code>localhost:4317</code> by
+                        default). Run an agent example, open Grafana, choose <strong>Explore</strong> with the Tempo data
+                        source, and you'll see the conversation timeline span-by-span. Any other OTLP-compatible trace
+                        viewer works too; point the endpoint at it instead.
+                    </p>
+                    <p>
+                        Every host exports this way, not only the web host: the console app, EvalRunner, ExecutionApi
+                        and FoundryHost send their traces and metrics to the same endpoint, and flush what is pending
+                        when they exit. That flush gets at most one second, so a console run with no collector, or a
+                        slow one, still exits promptly; whatever could not be sent in time is dropped. The collector keeps telemetry only from the harness's own hosts, listed by
+                        <code>service.name</code> in <code>scripts/otel-collector/config.yaml</code>
+                        (<code>filter/app_only</code>), and drops other applications on the machine. A new host
+                        must be added to that list. Search Tempo by service name, such as
+                        <code>Presentation.ConsoleUI</code>, to see one host's runs. The Grafana dashboards do not
+                        filter by host, so console activity appears there alongside AgentHub's.
                     </p>
 
                     <h3>The PostgreSQL audit store</h3>
@@ -251,7 +263,8 @@ docker run -d --name jaeger \
                                 existing in the tenant is not enough — it must be assigned to a user. Until it is, the
                                 service accepts requests and throws the telemetry away, so the agent simply never
                                 appears. <strong>And a host that is not listed in
-                                <code>WebTelemetryProjects</code> cannot export at all</strong>, because the exporter
+                                <code>WebTelemetryProjects</code> cannot export to Agent 365 at all</strong> (its OTLP
+                                export to your own collector is unaffected), because the Agent 365 exporter
                                 attaches to a pipeline only that host shape builds. The harness refuses to boot in that
                                 case rather than letting you debug a missing dashboard row; today only
                                 <code>Presentation.AgentHub</code> lists itself, so ExecutionApi and FoundryHost must
@@ -602,10 +615,10 @@ docker run -d --name jaeger \
                     </ol>
                     <p>This is the system that turns drift detection into improvement: signals from observability feed into proposals, which feed back into the skills the agent uses next time.</p>
 
-                    <h2>Reading a Jaeger trace</h2>
+                    <h2>Reading a trace</h2>
                     <p>
                         Describing a trace is much less useful than seeing one, so here is roughly what a two-turn
-                        conversation looks like in the Jaeger UI — one where the second turn went wrong:
+                        conversation looks like in Grafana's Tempo trace view — one where the second turn went wrong:
                     </p>
 
                     <div class="code-block">

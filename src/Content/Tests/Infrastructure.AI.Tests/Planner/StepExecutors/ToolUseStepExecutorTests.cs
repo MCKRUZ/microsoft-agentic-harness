@@ -38,7 +38,7 @@ public sealed class ToolUseStepExecutorTests
     public ToolUseStepExecutorTests()
     {
         // Ungoverned default: no envelope armed and enforcement off means the governor allows.
-        _toolGovernor.Setup(g => g.AuthorizeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+        _toolGovernor.Setup(g => g.AuthorizeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .Returns(ValueTask.FromResult(ToolInvocationDecision.Allow()));
 
         // Classification off is the default composition: nothing to resolve, so nothing to block.
@@ -57,8 +57,8 @@ public sealed class ToolUseStepExecutorTests
         _capabilityEnforcer.Setup(c => c.ResolveProfileAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ToolPermissionProfile { RequiredCapabilities = ToolCapability.FileRead });
 
-        _responseSanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns<string, string?>((content, _) => SanitizationResult.Clean(content));
+        _responseSanitizer.Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns<string, string?, SanitizationBudget?>((content, _, _) => SanitizationResult.Clean(content));
 
         var services = new ServiceCollection();
         services.AddKeyedSingleton<ISandboxExecutor>(SandboxIsolationLevel.Process, _sandboxExecutor.Object);
@@ -202,7 +202,7 @@ public sealed class ToolUseStepExecutorTests
         Assert.Equal(StepExecutionStatus.Failed, result.Status);
         Assert.Equal(PlanStepErrors.ToolMisregistered, result.ErrorMessage);
         _toolGovernor.Verify(g => g.AuthorizeAsync(
-            It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>()), Times.Never);
+            It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()), Times.Never);
         _sandboxExecutor.Verify(s => s.ExecuteAsync(
             It.IsAny<SandboxExecutionRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
@@ -347,7 +347,7 @@ public sealed class ToolUseStepExecutorTests
         // The governance gate must precede every execution resource: no permission profile is
         // resolved and no sandbox executor is invoked for a denied tool.
         const string deniedMessage = "Error: tool 'file_system' is not permitted in the current context.";
-        _toolGovernor.Setup(g => g.AuthorizeAsync("file_system", It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+        _toolGovernor.Setup(g => g.AuthorizeAsync("file_system", It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .Returns(ValueTask.FromResult(ToolInvocationDecision.Deny(deniedMessage)));
 
         var step = CreateStep(new ToolUseConfig { ToolName = "file_system" });
@@ -578,7 +578,7 @@ public sealed class ToolUseStepExecutorTests
         // makes an observer unable to widen access, and it also means a consumer's rule — which may
         // notify, bill, or call a model — is never run for a call that was refused anyway.
         _toolGovernor.Setup(g => g.AuthorizeAsync(
-                "file_system", It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+                "file_system", It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .Returns(ValueTask.FromResult(ToolInvocationDecision.Deny("nope")));
 
         var observers = new Mock<IToolCallObserverChain>();
@@ -663,7 +663,7 @@ public sealed class ToolUseStepExecutorTests
         var result = await _sut.ExecuteAsync(step, new Dictionary<PlanStepId, string>(), CancellationToken.None);
 
         Assert.Equal(StepExecutionStatus.Completed, result.Status);
-        _toolGovernor.Verify(g => g.AuthorizeAsync("file_system", It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>()), Times.Once);
+        _toolGovernor.Verify(g => g.AuthorizeAsync("file_system", It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()), Times.Once);
     }
 
     [Fact]
@@ -754,7 +754,7 @@ public sealed class ToolUseStepExecutorTests
 
     private void GovernorApproves() =>
         _toolGovernor
-            .Setup(g => g.AuthorizeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+            .Setup(g => g.AuthorizeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .Returns(ValueTask.FromResult(ToolInvocationDecision.Allow(Call)));
 
     [Fact]

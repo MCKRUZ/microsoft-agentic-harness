@@ -31,13 +31,19 @@ namespace Application.AI.Common.Helpers;
 /// calls appear. Preserves genuine sequencing — a turn that called A, read A's result, then called
 /// B must not replay as though A and B were issued in parallel.
 /// </param>
+/// <param name="Threw">
+/// Whether the tool threw. A thrown call's <see cref="ResultText"/> is a fixed substitute so the raw
+/// exception never reaches the model; read this flag, not that text, to tell a thrown call from a tool
+/// that returned the same words. Always <see langword="false"/> when <see cref="HasResult"/> is.
+/// </param>
 public readonly record struct ToolExchange(
     string CallId,
     string ToolName,
     string? ArgsJson,
     string? ResultText,
     bool HasResult,
-    int RoundOrdinal);
+    int RoundOrdinal,
+    bool Threw);
 
 /// <summary>
 /// Extracts paired tool-call/tool-result exchanges from a turn's message sequence, for persisting
@@ -63,6 +69,18 @@ public readonly record struct ToolExchange(
 /// </remarks>
 public static class ToolCallTranscriptExtractor
 {
+    /// <summary>
+    /// Extracts every tool-call/tool-result exchange from content gathered piece by piece, such as from a streamed turn,
+    /// in the order the calls appear.
+    /// </summary>
+    public static IReadOnlyList<ToolExchange> ExtractFromContents(IReadOnlyList<AIContent> contents, ILogger logger)
+    {
+        ArgumentNullException.ThrowIfNull(contents);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        return contents.Count == 0 ? [] : Extract([new ChatMessage(ChatRole.Assistant, [.. contents])], logger);
+    }
+
     /// <summary>
     /// Extracts every tool-call/tool-result exchange from <paramref name="messages"/>, in the order
     /// the calls appear.
@@ -123,17 +141,24 @@ public static class ToolCallTranscriptExtractor
             if (resultsByCallId.TryGetValue(call.CallId, out var result))
             {
                 exchanges.Add(new ToolExchange(
-                    safeCallId, safeName, argsJson, ResultText(result, safeCallId), HasResult: true, RoundOrdinal: i));
+                    safeCallId, safeName, argsJson, ResultText(result, safeCallId), HasResult: true, RoundOrdinal: i,
+                    Threw: result.Exception is not null));
             }
             else
             {
                 exchanges.Add(new ToolExchange(
-                    safeCallId, safeName, argsJson, ResultText: null, HasResult: false, RoundOrdinal: i));
+                    safeCallId, safeName, argsJson, ResultText: null, HasResult: false, RoundOrdinal: i, Threw: false));
             }
         }
 
         return exchanges;
     }
+
+    /// <summary>
+    /// The result text substituted for a call whose tool threw, so the raw exception text never reaches
+    /// the model. <see cref="ToolExchange.Threw"/>, not this text, records that the call threw.
+    /// </summary>
+    private const string FailedCallResultText = "Error: tool call failed.";
 
     /// <summary>
     /// Narrows a tool name or call id to the shape both are supposed to have, before either is ever
@@ -205,7 +230,7 @@ public static class ToolCallTranscriptExtractor
     private static string? ResultText(FunctionResultContent result, SanitizedIdentifier safeCallId)
     {
         if (result.Exception is not null)
-            return "Error: tool call failed.";
+            return FailedCallResultText;
 
         return result.Result switch
         {

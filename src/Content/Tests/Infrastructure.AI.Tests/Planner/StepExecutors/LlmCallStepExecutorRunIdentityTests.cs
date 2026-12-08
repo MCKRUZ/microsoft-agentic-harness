@@ -94,7 +94,7 @@ public sealed class LlmCallStepExecutorRunIdentityTests : IDisposable
             });
 
         var governor = new Mock<IToolInvocationGovernor>();
-        governor.Setup(g => g.AuthorizeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+        governor.Setup(g => g.AuthorizeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>(), null, null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .Returns(ValueTask.FromResult(ToolInvocationDecision.Allow()));
 
         // Dispatch happens through an ISender resolved from a per-step scope; see

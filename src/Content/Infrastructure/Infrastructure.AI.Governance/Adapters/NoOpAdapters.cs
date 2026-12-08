@@ -15,6 +15,7 @@ internal sealed class NoOpPolicyEngine : IGovernancePolicyEngine
 /// <summary>No-op injection scanner used when governance is disabled.</summary>
 internal sealed class NoOpInjectionScanner : IPromptInjectionScanner
 {
+    public bool InspectsInput => false;
     public InjectionScanResult Scan(string input) => InjectionScanResult.Clean();
 }
 
@@ -39,6 +40,9 @@ internal sealed class NoOpMcpToolSurfaceScanner : IMcpToolSurfaceScanner
 /// <summary>No-op response sanitizer used when governance is disabled.</summary>
 internal sealed class NoOpResponseSanitizer : ICompositeResponseSanitizer
 {
-    public SanitizationResult Sanitize(string content, string? toolName = null) =>
+    public SanitizationResult Sanitize(string content, string? toolName = null, SanitizationBudget? budget = null) =>
         SanitizationResult.Clean(content ?? string.Empty);
+
+    /// <summary>No sanitizer runs, so no rule pairs markers and no cut can split one.</summary>
+    public int? FindUnclosedOpener(string content, string? toolName = null) => null;
 }

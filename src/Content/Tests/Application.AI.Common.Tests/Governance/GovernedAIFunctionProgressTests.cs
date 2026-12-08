@@ -82,7 +82,7 @@ public sealed class GovernedAIFunctionProgressTests
         var (inner, _) = MakeInner();
         var governor = new Mock<IToolInvocationGovernor>();
         governor
-            .Setup(g => g.AuthorizeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+            .Setup(g => g.AuthorizeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), null, null, It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .ReturnsAsync(ToolInvocationDecision.Deny("Error: tool 'file_system' is not permitted."));
 
         // Strict: any call to Evaluate at all is the defect, not just a particular verdict — asking

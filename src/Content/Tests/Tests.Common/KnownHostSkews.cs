@@ -13,8 +13,14 @@ namespace Tests.Common;
 /// so none carries a number except where one exists.
 /// </para>
 /// <para>
-/// The Anthropic.SDK and Azure.AI.AgentServer.Core entries are real package skew, found by
-/// the guard, that the hand-written surface tests did not reach. They name the one member that is broken,
+/// A missing member breaks every call to the method that refers to it, not only the branch that uses it,
+/// because .NET rejects the whole method. An Anthropic.SDK entry here once said its break needed a hosted MCP
+/// tool; in fact it stopped every Claude call. Before accepting an entry like that, make a real call through
+/// that method.
+/// </para>
+/// <para>
+/// The Azure.AI.AgentServer.Core entry is real package skew, found by
+/// the guard, that the hand-written surface tests did not reach. It names the one member that is broken,
 /// not its type, so a second, different break on the same type still fails. The entries for packages that
 /// are not shipped are prefixes, bound to <see cref="MemberReferenceResolver.Kind.MissingAssembly"/>.
 /// </para>
@@ -24,13 +30,6 @@ public static class KnownHostSkews
     /// <summary>The entries every host shares.</summary>
     public static readonly IReadOnlyList<KnownSkew> Shared =
     [
-        new(
-            "Anthropic.SDK",
-            "Microsoft.Extensions.AI.HostedMcpServerTool::get_AuthorizationToken",
-            "Skew: Anthropic.SDK 5.10.0 was built against a Microsoft.Extensions.AI that exposed "
-            + "HostedMcpServerTool.AuthorizationToken, which the loaded version no longer has. It surfaces only "
-            + "when an Anthropic-routed agent is handed a hosted MCP tool; a text search finds no harness code "
-            + "that constructs one. Carried follow-up: move Anthropic.SDK to a build that matches."),
         new(
             "HealthChecks.UI",
             "k8s.",

@@ -29,10 +29,12 @@ public sealed class ExecuteAgentTurnCommandHandler_FailedTurnUsageTests
     private readonly Mock<IAgentConversationCache> _agentCache = new();
 
     private ExecuteAgentTurnCommandHandler CreateHandler(
-        LlmUsageCapture capture, Mock<IObservabilityStore>? observability = null)
+        LlmUsageCapture capture, Mock<IObservabilityStore>? observability = null,
+        Domain.AI.Agents.AgentDefinition? knownAgent = null)
     {
         var registry = new Mock<IAgentMetadataRegistry>();
-        registry.Setup(r => r.TryGet(It.IsAny<string>())).Returns((Domain.AI.Agents.AgentDefinition?)null);
+        registry.Setup(r => r.TryGet(It.IsAny<string>()))
+            .Returns((string id) => knownAgent is not null && knownAgent.Id == id ? knownAgent : null);
 
         return new ExecuteAgentTurnCommandHandler(
             _agentCache.Object,
@@ -117,6 +119,60 @@ public sealed class ExecuteAgentTurnCommandHandler_FailedTurnUsageTests
         result.OutputTokens.Should().Be(100);
         result.CacheRead.Should().Be(25);
         result.CacheWrite.Should().Be(5);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Handle_AWrappedSettingsError_ReportsOnlyItsOwnMessage(bool combined)
+    {
+        // A wrapper's message may contain a secret, and a combined error can hold the settings error in any branch.
+        var error = new AiProviderNotConfiguredException("Set the key.");
+        ArrangeAgentThatSpendsThenFails(new InvalidOperationException(
+            "s3cret", combined ? new AggregateException(new TimeoutException(), error) : error));
+
+        var result = await CreateHandler(CreateCapture()).Handle(Command(), CancellationToken.None);
+
+        (result.ErrorKind, result.Error).Should().Be((AgentTurnErrorKind.Configuration, "Set the key."));
+    }
+
+    [Fact]
+    public async Task Handle_TheAgentsSkillIsNotInThisHost_ReportsAConfigurationErrorThatNamesIt()
+    {
+        // The skill the agent needs is not in this host's skill paths. That is a setup problem the caller can fix, so
+        // the turn says which skill is missing instead of the generic internal-error text (#1070).
+        _agentCache
+            .Setup(c => c.GetOrCreateAsync(
+                It.IsAny<string>(),
+                It.IsAny<IReadOnlyList<string>>(),
+                It.IsAny<SkillAgentOptions>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new SkillNotFoundException("Skill 'default' not found. Ensure it exists in the configured skill paths."));
+        var agent = new Domain.AI.Agents.AgentDefinition { Id = "TestAgent", Name = "TestAgent", Skills = ["default"] };
+
+        var result = await CreateHandler(CreateCapture(), knownAgent: agent).Handle(Command(), CancellationToken.None);
+
+        (result.Success, result.ErrorKind).Should().Be((false, AgentTurnErrorKind.Configuration));
+        result.Error.Should().Contain("Skill 'default' not found");
+    }
+
+    [Fact]
+    public async Task Handle_TheNameMatchesNoAgentAndNoSkill_SaysSoRatherThanBlamingASkill()
+    {
+        // An unknown agent name falls back to being read as a skill id, so the factory reported "Skill 'X' not found"
+        // for what was really a mistyped or undiscovered agent: the message pointed at the wrong thing (#1071).
+        _agentCache
+            .Setup(c => c.GetOrCreateAsync(
+                It.IsAny<string>(),
+                It.IsAny<IReadOnlyList<string>>(),
+                It.IsAny<SkillAgentOptions>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new SkillNotFoundException("Skill 'TestAgent' not found. Ensure it exists in the configured skill paths."));
+
+        var result = await CreateHandler(CreateCapture()).Handle(Command(), CancellationToken.None);
+
+        (result.Success, result.ErrorKind).Should().Be((false, AgentTurnErrorKind.Configuration));
+        result.Error.Should().Contain("No agent or skill named 'TestAgent'").And.Contain("AI:Agents").And.Contain("AI:Skills");
     }
 
     [Fact]
@@ -259,5 +315,41 @@ public sealed class ExecuteAgentTurnCommandHandler_FailedTurnUsageTests
         await CreateHandler(capture).Handle(Command(), CancellationToken.None);
 
         capture.TakeSnapshot().InputTokens.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(AgentTurnErrorKind.Internal, Domain.AI.SkillEvidence.SkillEvidenceOutcome.InternalError)]
+    [InlineData(AgentTurnErrorKind.Configuration, Domain.AI.SkillEvidence.SkillEvidenceOutcome.ConfigurationError)]
+    [InlineData(AgentTurnErrorKind.Cancelled, Domain.AI.SkillEvidence.SkillEvidenceOutcome.Cancelled)]
+    public async Task Handle_FailedTurn_CarriesTheEndingForSkillEvidence(
+        AgentTurnErrorKind kind, Domain.AI.SkillEvidence.SkillEvidenceOutcome expected)
+    {
+        ArrangeAgentThatSpendsThenFails(kind switch
+        {
+            AgentTurnErrorKind.Configuration => new AiProviderNotConfiguredException("no endpoint"),
+            AgentTurnErrorKind.Cancelled => new OperationCanceledException(),
+            _ => new InvalidOperationException("boom"),
+        });
+        using var cts = new CancellationTokenSource();
+        if (kind == AgentTurnErrorKind.Cancelled)
+            await cts.CancelAsync();
+
+        var result = await CreateHandler(CreateCapture()).Handle(Command(), cts.Token);
+
+        result.SkillActivity.Outcome.Should().Be(expected);
+    }
+
+    [Fact]
+    public void AgentTurnErrorKind_Members_AreTheOnesSkillEvidenceMaps()
+    {
+        // ExecuteAgentTurnCommandHandler.ToSkillEvidenceOutcome throws on a member it does not map. A new
+        // member fails here first: map it there, then add it to this list.
+        Enum.GetValues<AgentTurnErrorKind>().Should().BeEquivalentTo(new[]
+        {
+            AgentTurnErrorKind.None,
+            AgentTurnErrorKind.Configuration,
+            AgentTurnErrorKind.Internal,
+            AgentTurnErrorKind.Cancelled,
+        });
     }
 }

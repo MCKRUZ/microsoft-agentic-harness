@@ -16,12 +16,21 @@ namespace Infrastructure.AI.Permissions;
 /// <para>Resolution phases:</para>
 /// <list type="number">
 ///   <item><description><strong>Phase 0 (Rate Limit)</strong>: Check denial tracker for auto-deny before any rule evaluation.</description></item>
-///   <item><description><strong>Phase 1 (Deny/Safety)</strong>: Check safety gates first, then find the first matching Deny rule.</description></item>
+///   <item><description><strong>Phase 1 (Deny/Safety)</strong>: Check safety gates, then find the first matching Deny rule. A gate asks a human, so it outranks every grant, but it never softens a refusal: a matching Deny rule, or a winning baseline Deny, still denies.</description></item>
 ///   <item><description><strong>Phase 1.5 (Authoritative baseline)</strong>: Arbitrate the rules flagged <see cref="ToolPermissionRule.IsAuthoritativeBaseline"/> by specificity, then restrictiveness, capped by any grant boundary among them.</description></item>
 ///   <item><description><strong>Phase 2 (Ask)</strong>: Find the first matching Ask rule. If bypass-immune, return Ask regardless.</description></item>
 ///   <item><description><strong>Phase 3 (Allow)</strong>: Find the first matching Allow rule. If no match, default to Ask.</description></item>
 /// </list>
 /// <para>Rules are sorted by <see cref="ToolPermissionRule.Priority"/> ascending before evaluation.</para>
+/// <para>
+/// <strong>Operation-scoped rules match the call's <see cref="ToolCallOperation"/>.</strong> A rule naming an
+/// operation pattern applies only to a call that carries an operation matching it; a call with no
+/// operation (a capability gate, a single-purpose tool, most MCP tools) matches no such rule. A call whose operation governance
+/// could not read matches every restrictive operation-scoped rule and no Allow, because the tool's own
+/// binding may still read a real operation from it. The same distinction governs parameters: a call whose
+/// parameters could not be read is asked about, as if a safety gate had fired, since they may name a
+/// protected path once the tool binds them.
+/// </para>
 /// <para>
 /// Authoritative baselines are resolved <em>only</em> in phase 1.5 — the phase-ordered scans skip them.
 /// That separation is what lets a rule provider close its own allowlist: it can emit per-name baseline
@@ -75,96 +84,110 @@ public sealed class ThreePhasePermissionResolver : IToolPermissionService
     public async ValueTask<PermissionDecision> ResolvePermissionAsync(
         string agentId,
         string toolName,
-        string? operation = null,
-        IReadOnlyDictionary<string, object?>? parameters = null,
+        ToolCallOperation? call = null,
         CancellationToken cancellationToken = default)
     {
+        var decision = await DecideAsync(agentId, toolName, call, cancellationToken);
+        LogDecision(agentId, toolName, decision);
+        return decision;
+    }
+
+    private async ValueTask<PermissionDecision> DecideAsync(
+        string agentId,
+        string toolName,
+        ToolCallOperation? call,
+        CancellationToken cancellationToken)
+    {
         // Phase 0: Rate-limit check — auto-deny tools that have been denied too many times
-        if (_denialTracker.IsRateLimited(agentId, toolName, operation))
+        if (_denialTracker.IsRateLimited(agentId, toolName, call?.Name))
         {
             var threshold = _options.CurrentValue.AI.Permissions.DenialRateLimitThreshold;
-            var rateLimitDecision = PermissionDecision.Deny(
+            return PermissionDecision.Deny(
                 $"Tool '{toolName}' has been denied {threshold} times. Auto-denied by rate limiter.");
-
-            LogDecision(agentId, toolName, rateLimitDecision);
-            return rateLimitDecision;
         }
 
-        // Phase 1a: Safety gates (bypass-immune, checked before any rules)
-        var triggeredGate = _safetyGateRegistry.CheckSafetyGate(toolName, parameters);
-        if (triggeredGate is not null)
-        {
-            var gateDecision = PermissionDecision.Ask(
-                $"Safety gate triggered: {triggeredGate.Description} (path pattern: '{triggeredGate.PathPattern}')");
+        // Phase 1a: Safety gates (bypass-immune). A gate asks a human, which beats every grant but must
+        // not soften a refusal: its verdict is held until the Deny rules and baselines have been checked.
+        var safetyGateDecision = CheckSafetyGates(toolName, call);
 
-            LogDecision(agentId, toolName, gateDecision);
-            return gateDecision;
-        }
-
-        // Collect and sort all rules from all providers
         var allRules = await CollectRulesAsync(agentId, cancellationToken);
         var sortedRules = allRules.OrderBy(r => r.Priority).ToList();
 
         // Phase 1b: Deny rules
-        var denyRule = FindFirstMatchingRule(sortedRules, toolName, operation, PermissionBehaviorType.Deny);
+        var denyRule = FindFirstMatchingRule(sortedRules, toolName, call, PermissionBehaviorType.Deny);
         if (denyRule is not null)
         {
-            var denyDecision = PermissionDecision.Deny(
+            return PermissionDecision.Deny(
                 $"Denied by rule from {denyRule.Source} (pattern: '{denyRule.ToolPattern}').",
                 denyRule);
-
-            LogDecision(agentId, toolName, denyDecision);
-            return denyDecision;
         }
 
-        // Phase 1.5: Authoritative baseline (e.g. a plugin's AutonomyLevel scoped to its own tools).
-        // Runs after Deny so a bypass-immune DeniedTools rule or a safety gate still wins, but before
-        // Ask/Allow phase ordering so an operator-set per-plugin baseline takes precedence over the
-        // generic tier/default rules in BOTH directions (Allow can loosen, Ask can tighten). Ordinary
-        // rules never set this flag, so this phase is a no-op for every non-plugin deployment.
-        var baselineRule = FindFirstAuthoritativeBaseline(sortedRules, toolName, operation);
+        // Phase 1.5: Authoritative baseline (a plugin's AutonomyLevel scoped to its own tools, or an
+        // operator's AI:Permissions:Rules entry). Runs after Deny so a bypass-immune DeniedTools rule still
+        // wins, but before Ask/Allow phase ordering so an operator-set baseline takes precedence over the
+        // generic tier/default rules in BOTH directions (Allow can loosen, Ask or Deny can tighten). A
+        // baseline Deny also beats a safety gate; any other baseline yields to one. Tier rules never set
+        // this flag.
+        var baselineRule = FindFirstAuthoritativeBaseline(sortedRules, toolName, call);
+        if (baselineRule is { Behavior: PermissionBehaviorType.Deny })
+            return BaselineDecision(baselineRule);
+
+        if (safetyGateDecision is not null)
+            return safetyGateDecision;
+
         if (baselineRule is not null)
-        {
-            var baselineDecision = new PermissionDecision(
-                baselineRule.Behavior,
-                $"Authoritative baseline from {baselineRule.Source} (pattern: '{baselineRule.ToolPattern}').",
-                baselineRule,
-                baselineRule.Source);
+            return BaselineDecision(baselineRule);
 
-            LogDecision(agentId, toolName, baselineDecision);
-            return baselineDecision;
+        return DecideByPhaseOrder(sortedRules, toolName, call);
+    }
+
+    private PermissionDecision? CheckSafetyGates(string toolName, ToolCallOperation? call)
+    {
+        if (call is { AreParametersUnreadable: true })
+        {
+            return PermissionDecision.Ask(
+                "Safety gate triggered: the call's parameters could not be read, so a protected path cannot be ruled out.");
         }
 
+        var triggeredGate = _safetyGateRegistry.CheckSafetyGate(toolName, call?.Parameters);
+        return triggeredGate is null
+            ? null
+            : PermissionDecision.Ask(
+                $"Safety gate triggered: {triggeredGate.Description} (path pattern: '{triggeredGate.PathPattern}')");
+    }
+
+    private static PermissionDecision BaselineDecision(ToolPermissionRule baselineRule) =>
+        new(
+            baselineRule.Behavior,
+            $"Authoritative baseline from {baselineRule.Source} (pattern: '{baselineRule.ToolPattern}').",
+            baselineRule,
+            baselineRule.Source);
+
+    private PermissionDecision DecideByPhaseOrder(
+        IReadOnlyList<ToolPermissionRule> sortedRules,
+        string toolName,
+        ToolCallOperation? call)
+    {
         // Phase 2: Ask rules
-        var askRule = FindFirstMatchingRule(sortedRules, toolName, operation, PermissionBehaviorType.Ask);
+        var askRule = FindFirstMatchingRule(sortedRules, toolName, call, PermissionBehaviorType.Ask);
         if (askRule is not null)
         {
-            var askDecision = PermissionDecision.Ask(
+            return PermissionDecision.Ask(
                 $"Confirmation required by rule from {askRule.Source} (pattern: '{askRule.ToolPattern}').",
                 askRule);
-
-            LogDecision(agentId, toolName, askDecision);
-            return askDecision;
         }
 
         // Phase 3: Allow rules
-        var allowRule = FindFirstMatchingRule(sortedRules, toolName, operation, PermissionBehaviorType.Allow);
+        var allowRule = FindFirstMatchingRule(sortedRules, toolName, call, PermissionBehaviorType.Allow);
         if (allowRule is not null)
         {
-            var allowDecision = PermissionDecision.Allow(
+            return PermissionDecision.Allow(
                 $"Allowed by rule from {allowRule.Source} (pattern: '{allowRule.ToolPattern}').",
                 allowRule);
-
-            LogDecision(agentId, toolName, allowDecision);
-            return allowDecision;
         }
 
         // No matching rule: default to Ask
-        var defaultDecision = PermissionDecision.Ask(
-            $"No matching permission rule for tool '{toolName}'. Defaulting to Ask.");
-
-        LogDecision(agentId, toolName, defaultDecision);
-        return defaultDecision;
+        return PermissionDecision.Ask($"No matching permission rule for tool '{toolName}'. Defaulting to Ask.");
     }
 
     /// <inheritdoc />
@@ -257,7 +280,7 @@ public sealed class ThreePhasePermissionResolver : IToolPermissionService
     private ToolPermissionRule? FindFirstMatchingRule(
         IReadOnlyList<ToolPermissionRule> rules,
         string toolName,
-        string? operation,
+        ToolCallOperation? call,
         PermissionBehaviorType behavior)
     {
         foreach (var rule in rules)
@@ -268,7 +291,7 @@ public sealed class ThreePhasePermissionResolver : IToolPermissionService
             if (rule.Behavior != behavior)
                 continue;
 
-            if (!Matches(rule, toolName, operation))
+            if (!Matches(rule, toolName, call))
                 continue;
 
             return rule;
@@ -278,10 +301,11 @@ public sealed class ThreePhasePermissionResolver : IToolPermissionService
     }
 
     /// <summary>
-    /// Whether <paramref name="rule"/> applies to this tool name and operation. A rule that names an
-    /// operation pattern applies only when an operation was supplied and matches it.
+    /// Whether <paramref name="rule"/> applies to this tool name and call. A rule that names an operation
+    /// pattern applies only to a call carrying a matching operation, or, when the rule is restrictive, to a
+    /// call whose operation could not be read.
     /// </summary>
-    private bool Matches(ToolPermissionRule rule, string toolName, string? operation)
+    private bool Matches(ToolPermissionRule rule, string toolName, ToolCallOperation? call)
     {
         if (!_patternMatcher.IsMatch(rule.ToolPattern, toolName))
             return false;
@@ -289,8 +313,23 @@ public sealed class ThreePhasePermissionResolver : IToolPermissionService
         if (rule.OperationPattern is null)
             return true;
 
-        return operation is not null && _patternMatcher.IsMatch(rule.OperationPattern, operation);
+        if (call is { IsNameUnreadable: true })
+            return rule.Behavior != PermissionBehaviorType.Allow;
+
+        return call?.Name is { } operation && OperationMatches(rule.OperationPattern, operation);
     }
+
+    /// <summary>
+    /// Whether an operation-scoped rule names this operation. Matched as written, and again after both
+    /// sides are lower-cased with the invariant culture: tools such as <c>FileSystemTool</c> dispatch on
+    /// <c>operation.ToLowerInvariant()</c>, which folds characters that an ordinal case-insensitive
+    /// comparison keeps apart (the Kelvin sign lower-cases to a plain <c>k</c>, for one). Without the
+    /// second test, an operation spelled to slip past the comparison could still run as the operation the
+    /// rule forbids. No shipped tool has an operation this affects today; a consumer's tool may.
+    /// </summary>
+    private bool OperationMatches(string pattern, string operation) =>
+        _patternMatcher.IsMatch(pattern, operation)
+        || _patternMatcher.IsMatch(pattern.ToLowerInvariant(), operation.ToLowerInvariant());
 
     /// <summary>
     /// Selects the governing rule flagged <see cref="ToolPermissionRule.IsAuthoritativeBaseline"/>
@@ -326,7 +365,9 @@ public sealed class ThreePhasePermissionResolver : IToolPermissionService
     ///   I did not name" as a catch-all baseline alongside per-name grants: the grants are written for
     ///   one exact name and therefore outrank the catch-all, while a name no grant covers falls through
     ///   to it. Without specificity ordering the catch-all Deny — being the most restrictive rule in the
-    ///   set — would swallow every grant.
+    ///   set — would swallow every grant. Between rules on equally specific tool patterns, the one naming
+    ///   an operation outranks the one naming the whole tool, so "deny <c>file_system</c>, but allow its
+    ///   reads" means what it says.
     ///   </description></item>
     ///   <item><description>
     ///   Among equally specific baselines the <b>most restrictive</b> behavior wins — Deny &gt; Ask &gt;
@@ -348,7 +389,7 @@ public sealed class ThreePhasePermissionResolver : IToolPermissionService
     private ToolPermissionRule? FindFirstAuthoritativeBaseline(
         IReadOnlyList<ToolPermissionRule> rules,
         string toolName,
-        string? operation)
+        ToolCallOperation? call)
     {
         ToolPermissionRule? best = null;
         ToolPermissionRule? boundary = null;
@@ -358,7 +399,7 @@ public sealed class ThreePhasePermissionResolver : IToolPermissionService
             if (!rule.IsAuthoritativeBaseline)
                 continue;
 
-            if (!Matches(rule, toolName, operation))
+            if (!Matches(rule, toolName, call))
                 continue;
 
             if (best is null || Outranks(rule, best))
@@ -399,16 +440,16 @@ public sealed class ThreePhasePermissionResolver : IToolPermissionService
 
     /// <summary>
     /// Whether <paramref name="candidate"/> should govern instead of <paramref name="incumbent"/>:
-    /// a strictly more specific pattern wins; failing that a strictly more restrictive behavior wins
-    /// (Deny &gt; Ask &gt; Allow); failing that the lower (earlier) priority wins.
+    /// a strictly more specific tool pattern wins; failing that a strictly more specific operation pattern
+    /// wins; failing that a strictly more restrictive behavior wins (Deny &gt; Ask &gt; Allow); failing that
+    /// the lower (earlier) priority wins.
     /// </summary>
     /// <remarks>
-    /// Specificity is ranked on <see cref="ToolPermissionRule.ToolPattern"/> only. An operation-scoped
-    /// rule therefore ties with an operation-agnostic one of the same tool pattern and is decided by
-    /// restrictiveness instead — the safe direction, and unreachable today because both baseline emitters
-    /// pass a null operation. A future provider emitting operation-scoped baselines must not assume its
-    /// narrower operation pattern confers precedence; give it a distinct tool pattern or extend the
-    /// ranking here deliberately.
+    /// Operation specificity ranks below tool specificity, so it only decides between rules on the same
+    /// tool pattern and can never let an operation rule on <c>*</c> outrank an exact-name rule. A rule
+    /// naming no operation is the least specific of all. The capability envelope's grant boundary still
+    /// caps whatever wins here (see <see cref="FindFirstAuthoritativeBaseline"/>), so an operation-scoped
+    /// Allow cannot reach past a caller's envelope.
     /// </remarks>
     private bool Outranks(ToolPermissionRule candidate, ToolPermissionRule incumbent)
     {
@@ -418,6 +459,12 @@ public sealed class ThreePhasePermissionResolver : IToolPermissionService
         if (candidateSpecificity != incumbentSpecificity)
             return candidateSpecificity > incumbentSpecificity;
 
+        var candidateOperationSpecificity = OperationSpecificity(candidate);
+        var incumbentOperationSpecificity = OperationSpecificity(incumbent);
+
+        if (candidateOperationSpecificity != incumbentOperationSpecificity)
+            return candidateOperationSpecificity > incumbentOperationSpecificity;
+
         var candidateRank = RestrictivenessRank(candidate.Behavior);
         var incumbentRank = RestrictivenessRank(incumbent.Behavior);
 
@@ -426,6 +473,11 @@ public sealed class ThreePhasePermissionResolver : IToolPermissionService
 
         return candidate.Priority < incumbent.Priority;
     }
+
+    private int OperationSpecificity(ToolPermissionRule rule) =>
+        rule.OperationPattern is null || rule.OperationPattern.All(c => c == '*')
+            ? -1
+            : _patternMatcher.Specificity(rule.OperationPattern);
 
     private static int RestrictivenessRank(PermissionBehaviorType behavior) => behavior switch
     {

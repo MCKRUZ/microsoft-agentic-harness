@@ -1,5 +1,6 @@
 using Application.AI.Common.Interfaces.Agent;
 using Application.AI.Common.Interfaces.Governance;
+using Application.AI.Common.Services;
 using Application.AI.Common.Services.Agent;
 using Application.AI.Common.Services.Governance;
 using Domain.AI.Identity;
@@ -211,6 +212,21 @@ public sealed class GovernanceArmerTests
     }
 
     // ---- arguments ------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Arm_WhileATurnIsBeingScored_MarksTheScoringCopyIncomplete()
+    {
+        // The child's tool calls never reach the turn being scored. Without the mark, a forbidden call made by a
+        // delegate would look as if it never happened.
+        var (_, evidence) = await ToolCallEvidenceCapture.RunAsync(() =>
+        {
+            ToolCallEvidenceCapture.ClaimCurrent()!.Record([], []);
+            Arm(GovernanceArmingPolicy.DirectInvocation);
+            return Task.FromResult(0);
+        });
+
+        evidence!.HasEveryCall.Should().BeFalse();
+    }
 
     [Fact]
     public void Arm_BlankAgentId_Throws()

@@ -13,6 +13,11 @@ public interface IChatClientFactory
 	/// <summary>
 	/// Checks whether a specific AI framework type is configured and available.
 	/// </summary>
+	/// <remarks>
+	/// A Claude type stays available while <c>ANTHROPIC_CUSTOM_HEADERS</c> blocks its calls. A caller that chooses a
+	/// model by availability then gets the error, not an answer from a different model.
+	/// <see cref="GetProviderStatus"/> reports the block when a Claude type is active.
+	/// </remarks>
 	bool IsAvailable(AIAgentFrameworkClientType clientType);
 
 	/// <summary>
@@ -64,11 +69,30 @@ public interface IChatClientFactory
 	/// <summary>
 	/// Returns a configuration-readiness snapshot for the <em>active</em> provider
 	/// (<c>AppConfig.AI.AgentFramework.ClientType</c>): whether it can serve agent turns and,
-	/// when it cannot, the names of the configuration settings that are missing. Used to detect
-	/// and surface missing credentials at startup, over the config-status endpoint, and via the
+	/// when it cannot, the names of the configuration settings that are missing or known to be unusable.
+	/// For a Claude type, that includes <c>ANTHROPIC_CUSTOM_HEADERS</c> when it blocks calls.
+	/// Used to detect and surface bad settings at startup, over the config-status endpoint, and via the
 	/// AI health check. Never includes secret values.
 	/// </summary>
 	AiProviderStatus GetProviderStatus();
+
+	/// <summary>
+	/// Names the configuration settings to fix before <paramref name="clientType"/> can be used: those that are
+	/// missing, and those that are set but known to be unusable.
+	/// </summary>
+	/// <remarks>
+	/// Unlike <see cref="GetProviderStatus"/>, this works for any client type, not only the active one. It can be
+	/// empty for a type that is unavailable for another reason, such as an SDK client that was not registered at
+	/// startup, so use <see cref="IsAvailable"/> to check availability. It never names
+	/// <c>ANTHROPIC_CUSTOM_HEADERS</c>, which blocks Claude calls without changing availability. The default
+	/// implementation names none.
+	/// </remarks>
+	/// <param name="clientType">The AI framework client type to check.</param>
+	/// <returns>
+	/// Setting names, such as <c>AppConfig:AI:AgentFramework:ApiKey</c>, each listed once and never with its
+	/// value. Empty when the type is available.
+	/// </returns>
+	IReadOnlyList<string> GetMissingSettings(AIAgentFrameworkClientType clientType) => [];
 
 	/// <summary>
 	/// Creates a new persistent agent in Azure AI Foundry and returns its assigned ID.

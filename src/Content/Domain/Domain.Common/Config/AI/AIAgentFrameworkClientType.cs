@@ -92,7 +92,7 @@ public enum AIAgentFrameworkClientType
 	/// native prompt caching, no Azure AI Foundry relay. Use this for a self-hosted, non-Azure
 	/// deployment (see issue #591) or whenever the Foundry hop isn't wanted. Only
 	/// <c>AppConfig:AI:AgentFramework:ApiKey</c> is required; <c>Endpoint</c> is not used —
-	/// unlike <see cref="Anthropic"/>, which requires both because it rewrites every request onto
+	/// unlike <see cref="Anthropic"/>, which requires both because it sends every request to
 	/// a Foundry resource endpoint.
 	/// </summary>
 	/// <remarks>

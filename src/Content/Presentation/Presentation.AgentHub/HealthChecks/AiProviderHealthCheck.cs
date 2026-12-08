@@ -43,7 +43,7 @@ public sealed class AiProviderHealthCheck : IHealthCheck
         return Task.FromResult(new HealthCheckResult(
             context.Registration.FailureStatus,
             $"AI provider '{status.ClientType}' is not configured. " +
-            $"Missing: {string.Join(", ", status.MissingSettings)}.",
+            $"Missing or unusable: {string.Join(", ", status.MissingSettings)}.",
             exception: null,
             data: data));
     }

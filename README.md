@@ -25,7 +25,7 @@ This harness solves those problems with real engineering, not abstractions on to
 
 Six learning resources, depending on what you need:
 
-- **[Developer Onboarding Guide](https://mckruz.github.io/microsoft-agentic-harness/)** — Step-by-step walkthrough of the codebase aimed at engineers who are forking this template to build something. 18 pages covering getting running, every config knob, the Clean Architecture layout, a full message-journey trace, the skills/tools/RAG/MCP systems, observability, the evaluation framework, the SkillOpt-port skill-training loop, generative UI, and the Bundle API for calling the harness over HTTP, and running it self-hosted in Docker. Read this if you're going to write code.<br />
+- **[Developer Onboarding Guide](https://mckruz.github.io/microsoft-agentic-harness/)** — Step-by-step walkthrough of the codebase aimed at engineers who are forking this template to build something. 19 chapters covering getting running, every config knob, the Clean Architecture layout, a full message-journey trace, the skills/tools/RAG/MCP systems, observability, the evaluation framework, the SkillOpt-port skill-training loop, delivery governance, generative UI, the Bundle API for calling the harness over HTTP, running it self-hosted in Docker, and the incident ledger. Read this if you're going to write code.<br />
   &nbsp;&nbsp;↳ **Calling the harness from another system over HTTP?** Go straight to **[Chapter 17 · Bundle API](https://mckruz.github.io/microsoft-agentic-harness/17-bundle-api.html)** — the consumer integration guide, with a hand-written [OpenAPI spec](https://mckruz.github.io/microsoft-agentic-harness/assets/openapi/bundle-api.yaml) you can point a client generator at.
 
 - **[Architecture Guide](https://mckruz.github.io/microsoft-agentic-harness/architecture/)** — Infrastructure playbook for deploying the harness on Azure. 7 pages covering the full Azure topology, compute and AI services (Container Apps, Azure OpenAI), data and retrieval infrastructure (AI Search, knowledge graph backends), networking and security (VNets, Entra ID, Key Vault), observability (OTel to Azure Monitor or Grafana), and operations with cost tiers from $50/month dev to $800+ production. Read this if you're planning a deployment.
@@ -121,7 +121,7 @@ LLM-powered agents are notoriously hard to debug. A conversation that goes sidew
 
 The harness instruments everything with OpenTelemetry. Every agent turn creates a span. Every tool call creates a child span. Conversation IDs, turn indices, and agent names are tagged automatically by a custom span processor that understands AI workloads — it recognizes spans from Microsoft.Extensions.AI, Semantic Kernel, and the Microsoft Agent Framework and enriches them with agentic context.
 
-Traces flow to Jaeger for visualization. Metrics flow to Prometheus. Logs flow through structured JSON logging. When something goes wrong, you don't guess — you trace the exact path the agent took, see what tools it called, and read the token counts at each step.
+Traces flow over OTLP to Grafana Tempo, which you browse in Grafana. Metrics flow to Prometheus. Logs flow through structured JSON logging. When something goes wrong, you don't guess — you trace the exact path the agent took, see what tools it called, and read the token counts at each step.
 
 ### Meta-Harness: Self-Improving Agent Configuration
 
@@ -235,11 +235,11 @@ Production agents need guardrails that go beyond content safety filters. The har
 
 **Escalation System** handles multi-approval workflows with pluggable strategies: `AllOf` (unanimous), `AnyOf` (first responder), and `Quorum` (majority). Each `EscalationRequest` carries priority, risk level, and timeout actions. A `JsonlEscalationAuditStore` provides compliance trails, and the `AgUiEscalationNotifier` streams escalation events to the UI for real-time human-in-the-loop interactions.
 
-**Autonomy Tiers** enforce permission boundaries at three levels — `Manual`, `Supervised`, and `Autonomous` — with tier policies defined in configuration. A `GovernancePolicyBehavior` intercepts every MediatR command to enforce the current autonomy level. Response sanitizers (`CredentialRedactor`, `ExfiltrationUrlDetector`, `ResponseInjectionScrubber`) scrub agent output before it reaches users. MCP security scanning and prompt injection detection protect the tool boundary.
+**Autonomy Tiers** enforce permission boundaries at three levels — `Restricted`, `Supervised`, and `Autonomous` — with tier policies defined in configuration. Tool calls are gated per call by `GovernedAIFunction`, which wraps every tool the agent can invoke and enforces the current autonomy level and permission rules. Response sanitizers (`CredentialRedactor`, `ExfiltrationUrlDetector`, `ResponseInjectionScrubber`) scrub agent output before it reaches users. MCP security scanning and prompt injection detection protect the tool boundary.
 
 **Resilience & Circuit Breaker** uses Polly-based circuit breakers with retry queues and provider fallback chains. Each provider maintains a health state (`Healthy`, `Degraded`, `Unhealthy`, `Exhausted`), and a capability registry enables automatic failover to alternative providers when the primary degrades.
 
-**Plugin-Boundary Governance** enforces security constraints on externally-loaded plugins. `PluginPermissionRuleProvider` reads `AllowedTools`/`DeniedTools` from each `PluginDeclaration` and emits `ToolPermissionRule` entries into the three-phase permission resolver. The plugin's `AutonomyLevel` (a string in config, parsed to enum at the Application layer) maps to permission behavior — a `Manual` plugin requires human approval for every tool call, while an `Autonomous` plugin executes freely within its allowed tool set. Deny rules are bypass-immune: once a tool is denied at the plugin boundary, no escalation or override can grant access.
+**Plugin-Boundary Governance** enforces security constraints on externally-loaded plugins. `PluginPermissionRuleProvider` reads `AllowedTools`/`DeniedTools` from each `PluginDeclaration` and emits `ToolPermissionRule` entries into the three-phase permission resolver. The plugin's `AutonomyLevel` (a string in config, parsed to enum at the Application layer) maps to permission behavior — a `Restricted` plugin requires human approval for every tool call (only the enum names `Restricted`, `Supervised` and `Autonomous` are accepted; any other value is logged as invalid and the plugin gets no baseline rule), while an `Autonomous` plugin executes freely within its allowed tool set. Deny rules are bypass-immune: once a tool is denied at the plugin boundary, no escalation or override can grant access.
 
 All six systems emit OpenTelemetry metrics and are wired into the AG-UI event stream for live frontend visualization.
 
@@ -392,7 +392,7 @@ src/
 │   │   ├── Orchestration/                RagOrchestrator, multi-source, decision gate, cost tracker
 │   │   └── CostControl/                 RagModelRouter (model tiering)
 │   ├── Infrastructure.APIAccess/       HTTP resilience policies, security middleware
-│   ├── Infrastructure.Observability/   OTel pipeline, Prometheus, Jaeger, LLM span processor
+│   ├── Infrastructure.Observability/   OTel pipeline, OTLP and Prometheus exporters, LLM span processor
 │   └── Infrastructure.Postgres/        Shared Postgres schema migrations
 │
 └── Content/Presentation/
@@ -442,7 +442,7 @@ Presentation.Common ----' (composition root — references all layers)
 - [Node.js 20+](https://nodejs.org/) (for the WebUI)
 - An Azure OpenAI resource (or OpenAI API key)
 - Optional: Azure AD app registration (for WebUI auth — see `docs/azure-ad-setup.md`)
-- Optional: [Jaeger](https://www.jaegertracing.io/) for distributed tracing
+- Optional: Docker, for the observability stack (OTel Collector, Tempo, Prometheus, Grafana, PostgreSQL) started by `scripts/start-infrastructure.ps1`
 - Optional: Azure AI Foundry project for persistent agents
 
 ### Clone & Build
@@ -464,13 +464,11 @@ The harness uses a strongly-typed `AppConfig` hierarchy bound through the Option
 ```json
 {
   "AppConfig": {
-    "Agent": {
-      "DefaultTokenBudget": 128000
-    },
     "AI": {
       "AgentFramework": {
         "DefaultDeployment": "gpt-4o",
-        "ClientType": "AzureOpenAI"
+        "ClientType": "AzureOpenAI",
+        "DefaultTokenBudget": 200000
       },
       "Skills": {
         "BasePath": "skills"
@@ -575,8 +573,8 @@ The ConsoleUI launches an interactive [Spectre.Console](https://spectreconsole.n
 
 | Section | What it controls |
 |---------|-----------------|
-| `AppConfig.Agent` | Token budget (`DefaultTokenBudget`), request timeout (`DefaultRequestTimeoutSec`) |
-| `AppConfig.AI.AgentFramework` | Model deployment (`DefaultDeployment`), provider (`ClientType`: AzureOpenAI, OpenAI, AIFoundry) |
+| `AppConfig.Agent` | Request timeout (`DefaultRequestTimeoutSec`) |
+| `AppConfig.AI.AgentFramework` | Model deployment (`DefaultDeployment`), provider (`ClientType`: AzureOpenAI, OpenAI, AIFoundry), per-turn token budget (`DefaultTokenBudget`, default 200,000), conversation token budget (`ConversationTokenBudget`) |
 | `AppConfig.AI.Skills` | Skill discovery paths (`BasePath`, `AdditionalPaths`) |
 | `AppConfig.AI.AIFoundry` | Persistent agent endpoint (`ProjectEndpoint`) |
 | `AppConfig.AI.A2A` | Agent-to-Agent settings (`Enabled`, `AgentName`, `BaseUrl`, `DiscoveryEndpoints`) |

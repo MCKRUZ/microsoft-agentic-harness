@@ -185,6 +185,7 @@ public sealed class AppAiCommonSolutionReviewFixTests
         public string ConversationId => "conv-21";
         public int TurnNumber => 1;
         public string UserMessage => "remember this";
+        public bool IsUserTurn => true;
     }
 
     private sealed class FakeTurnResult : IAgentTurnResult
@@ -194,6 +195,7 @@ public sealed class AppAiCommonSolutionReviewFixTests
         public int InputTokens => 0;
         public int OutputTokens => 0;
         public IReadOnlyList<string> SkillIds => [];
+        public Domain.AI.SkillEvidence.TurnSkillActivity SkillActivity => Domain.AI.SkillEvidence.TurnSkillActivity.Empty;
     }
 
     private sealed class SingleFactExtractor : IConversationFactExtractor

@@ -41,5 +41,25 @@ public interface ICompositeResponseSanitizer
     /// </summary>
     /// <param name="content">The tool output to scan.</param>
     /// <param name="toolName">Optional tool name for context-aware scanning.</param>
-    SanitizationResult Sanitize(string content, string? toolName = null);
+    /// <param name="budget">
+    /// The judging allowance of the response <paramref name="content"/> belongs to, passed unchanged to
+    /// every sanitizer in the chain. Pass the same instance for every piece of one response;
+    /// <see langword="null"/> gives this call a fresh one.
+    /// </param>
+    SanitizationResult Sanitize(string content, string? toolName = null, SanitizationBudget? budget = null);
+
+    /// <summary>
+    /// Finds the earliest opening marker, across every sanitizer in the chain, whose paired closing
+    /// marker does not follow it in <paramref name="content"/>. See
+    /// <see cref="IResponseSanitizer.FindUnclosedOpener"/> for what each sanitizer reports.
+    /// </summary>
+    /// <remarks>
+    /// Called by <see cref="Services.Governance.ScanCut"/> on this chain's output for text that was cut
+    /// before sanitizing. There is deliberately no default: a chain that answered "nothing" without asking
+    /// its sanitizers would let a cut split a pair its own rules depend on, so every chain must decide.
+    /// </remarks>
+    /// <param name="content">This chain's output for text the caller cut.</param>
+    /// <param name="toolName">Optional tool name, used to label a regex timeout in metrics.</param>
+    /// <returns>The index of the earliest such opener, or <see langword="null"/> when there is none.</returns>
+    int? FindUnclosedOpener(string content, string? toolName = null);
 }

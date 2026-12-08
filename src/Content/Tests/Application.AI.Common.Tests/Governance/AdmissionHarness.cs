@@ -157,8 +157,8 @@ internal static class AdmissionHarness
     {
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
         sanitizer
-            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns((string content, string? _) => SanitizationResult.Clean(content));
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns((string content, string? _, SanitizationBudget? _) => SanitizationResult.Clean(content));
         return sanitizer.Object;
     }
 
@@ -179,8 +179,8 @@ internal static class AdmissionHarness
     {
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
         sanitizer
-            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns((string content, string? _) =>
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns((string content, string? _, SanitizationBudget? _) =>
             {
                 var replaced = content.Replace(find, replacement);
                 return replaced == content
@@ -189,6 +189,18 @@ internal static class AdmissionHarness
             });
         return sanitizer.Object;
     }
+
+    /// <summary>
+    /// The three sanitizers production registers, composed the way production composes them — for a
+    /// test whose property depends on what the real rules remove, not on a stand-in's behavior.
+    /// </summary>
+    public static ICompositeResponseSanitizer ProductionSanitizers() =>
+        new Infrastructure.AI.Governance.Adapters.CompositeResponseSanitizer(
+        [
+            new Infrastructure.AI.Governance.Adapters.CredentialRedactor(),
+            new Infrastructure.AI.Governance.Adapters.ResponseInjectionScrubber(),
+            new Infrastructure.AI.Governance.Adapters.ExfiltrationUrlDetector(),
+        ]);
 
     /// <summary>A redaction filter that returns content unchanged — nothing to scrub.</summary>
     public static IContentRedactionFilter PermissiveRedactionFilter()
@@ -255,7 +267,10 @@ internal static class AdmissionHarness
             .Setup(g => g.AuthorizeAsync(
                 It.IsAny<string>(),
                 It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+                It.IsAny<IReadOnlyDictionary<string, object?>?>(),
+                null,
+                null,
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .ReturnsAsync(ToolInvocationDecision.Deny(deniedMessage));
         return governor;
     }
@@ -268,7 +283,10 @@ internal static class AdmissionHarness
             .Setup(g => g.AuthorizeAsync(
                 It.IsAny<string>(),
                 It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+                It.IsAny<IReadOnlyDictionary<string, object?>?>(),
+                null,
+                null,
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .ReturnsAsync(ToolInvocationDecision.Allow());
         return governor.Object;
     }
@@ -282,7 +300,10 @@ internal static class AdmissionHarness
             .Setup(g => g.AuthorizeAsync(
                 It.IsAny<string>(),
                 It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+                It.IsAny<IReadOnlyDictionary<string, object?>?>(),
+                null,
+                null,
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .ReturnsAsync(ToolInvocationDecision.Allow(call));
         return governor.Object;
     }
