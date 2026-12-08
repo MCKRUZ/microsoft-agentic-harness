@@ -7,11 +7,7 @@ paths: src/Content/Tests/**/*.cs
 xUnit + Moq + coverlet. 80% minimum coverage on new code.
 
 ## Test Project Structure
-Mirror the layer structure:
-- `Testing.Domain.UnitTests` — Domain logic
-- `Testing.Application.*.UnitTests` — Command/query handlers, validators
-- `Testing.Infrastructure.*.UnitTests` — Service implementations
-- `Testing.Presentation.*.UnitTests` — API endpoints, middleware
+One `<Project>.Tests` per production project, under `src/Content/Tests/` (e.g. `Domain.AI.Tests`, `Application.Core.Tests`, `Infrastructure.AI.Tests`, `Presentation.AgentHub.Tests`). Shared helpers live in `Tests.Common`; AI fakes in `Tests.AI.Fakes`.
 
 ## Patterns
 - AAA (Arrange-Act-Assert) in every test

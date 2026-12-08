@@ -4,7 +4,7 @@
 
 The RAG pipeline includes several LLM-intensive operations that can be expensive at scale: contextual enrichment (per-chunk), RAPTOR summarization (recursive), CRAG evaluation (per-query), query classification, and RAG-Fusion variant generation. Not all of these need the most capable model.
 
-The `IRagModelRouter` pattern, adapted from [claude-model-switcher](https://github.com/MCKRUZ/claude-model-switcher), routes each operation to a configured model tier — so bulk operations use cheaper models while quality-critical operations use premium ones.
+RAG does not have its own router. Each of these operations asks the shared `IModelRouter` (`ModelRouter`, in `Infrastructure.AI/Routing`) for a chat client by operation name via `RouteOperationAsync`, using a pattern adapted from [claude-model-switcher](https://github.com/MCKRUZ/claude-model-switcher). Routing is configured under `AppConfig:AI:ModelRouting`, so bulk operations can use cheaper models while quality-critical operations use premium ones.
 
 ## How It Works
 
@@ -16,15 +16,35 @@ Operation Name         OperationOverrides          Tier          DeploymentName
 "crag_evaluation"       → "standard"            standard       "gpt-4o"
 "query_classification"  → "economy"             economy        "gpt-4o-mini"
 "rag_fusion"            → "economy"             economy        "gpt-4o-mini"
-(unknown operation)     → DefaultTier           standard       "gpt-4o"
+(no override)           → DefaultTier           standard       "gpt-4o"
 ```
 
-1. The `RagModelRouter` receives an operation name (e.g., `"raptor_summarization"`)
-2. Looks up the tier in `ModelTieringConfig.OperationOverrides`
-3. Falls back to `DefaultTier` if no override exists
-4. Resolves tier name to `ModelTierDefinition` (deployment name + rate limit)
-5. Creates an `IChatClient` via the existing `IChatClientFactory`
-6. Records the tier selection to OpenTelemetry span tags (`rag.model.tier`, `rag.model.deployment`)
+1. A RAG component calls `IModelRouter.RouteOperationAsync` with its operation name (e.g., `"raptor_summarization"`)
+2. The router looks up the tier name in `AppConfig:AI:ModelRouting:OperationOverrides`
+3. It falls back to `DefaultTier` if no override exists, or if the override names a tier that isn't configured
+4. It resolves the tier from `Tiers` (`ClientType`, `DeploymentName`, rate limit, cost)
+5. It returns a routing decision carrying the chat client for that tier
+
+**No shipped host includes the `AppConfig:AI:ModelRouting` section.** Until you add `Tiers`, every routed operation runs on `AgentFramework.DefaultDeployment` (a warning is logged). The `ModelTiering` block under `AI:Rag` in AgentHub's `appsettings.json` is not bound by anything; move its values into `AppConfig:AI:ModelRouting`.
+
+### RAG operation names
+
+| Operation | Component |
+|-----------|-----------|
+| `contextual_enrichment` | Contextual chunk enrichment (ingestion) |
+| `raptor_summarization` | RAPTOR summaries (ingestion) |
+| `query_classification` | Query classifier |
+| `rag_fusion` | RAG-Fusion variant generation |
+| `hyde_generation` | HyDE hypothetical document |
+| `query_decomposition` | Multi-hop query decomposer |
+| `crag_evaluation` | CRAG evaluator |
+| `sufficiency_evaluation` | Multi-hop sufficiency evaluator |
+| `faithfulness_evaluation` | Answer faithfulness evaluator |
+| `quality_evaluation` | Retrieval quality evaluator |
+| `reranking` | `cross_encoder` reranker (LLM scoring) |
+| `graph_entity_extraction` | GraphRAG entity extraction |
+| `graph_global_search` | GraphRAG global search |
+| `feedback_detection` | Knowledge-graph feedback detector |
 
 ## Configuration
 
@@ -32,40 +52,45 @@ Operation Name         OperationOverrides          Tier          DeploymentName
 {
   "AppConfig": {
     "AI": {
-      "Rag": {
-        "ModelTiering": {
-          "Enabled": true,
-          "DefaultTier": "standard",
-          "OperationOverrides": {
-            "contextual_enrichment": "economy",
-            "raptor_summarization": "economy",
-            "crag_evaluation": "standard",
-            "query_classification": "economy",
-            "rag_fusion": "economy"
+      "ModelRouting": {
+        "DefaultTier": "standard",
+        "OperationOverrides": {
+          "contextual_enrichment": "economy",
+          "raptor_summarization": "economy",
+          "crag_evaluation": "standard",
+          "query_classification": "economy",
+          "rag_fusion": "economy"
+        },
+        "Tiers": [
+          {
+            "Name": "premium",
+            "ClientType": "AzureOpenAI",
+            "DeploymentName": "gpt-4o",
+            "MaxTokensPerMinute": 30000,
+            "EstimatedCostPer1KTokens": 0.01
           },
-          "Tiers": [
-            {
-              "Name": "premium",
-              "DeploymentName": "gpt-4o",
-              "MaxTokensPerMinute": 30000
-            },
-            {
-              "Name": "standard",
-              "DeploymentName": "gpt-4o",
-              "MaxTokensPerMinute": 60000
-            },
-            {
-              "Name": "economy",
-              "DeploymentName": "gpt-4o-mini",
-              "MaxTokensPerMinute": 200000
-            }
-          ]
-        }
+          {
+            "Name": "standard",
+            "ClientType": "AzureOpenAI",
+            "DeploymentName": "gpt-4o",
+            "MaxTokensPerMinute": 60000,
+            "EstimatedCostPer1KTokens": 0.01
+          },
+          {
+            "Name": "economy",
+            "ClientType": "AzureOpenAI",
+            "DeploymentName": "gpt-4o-mini",
+            "MaxTokensPerMinute": 200000,
+            "EstimatedCostPer1KTokens": 0.0006
+          }
+        ]
       }
     }
   }
 }
 ```
+
+Each tier also accepts an optional `FallbackChainName`. The section's other settings (`Enabled`, `HeuristicConfidenceThreshold`, `Escalation`, `HeuristicThresholds`, `RetrievalDefaults`) drive per-turn complexity routing of agent turns and the RAG retrieval decision gate, not per-operation routing.
 
 ## Tier Definitions
 
@@ -90,7 +115,7 @@ Total ingestion savings: ~90% on bulk operations, with no quality loss on retrie
 
 ## Disabling Model Tiering
 
-Set `"Enabled": false` — all operations will use `IChatClientFactory` with the default deployment from `AgentFramework.DefaultDeployment`.
+Leave `Tiers` empty (the shipped state): every routed operation then runs on `AgentFramework.DefaultDeployment`, and a warning is logged. `Enabled` does not switch per-operation routing off. It gates per-turn complexity routing of agent turns, and the RAG retrieval decision gate (when `false`, every query gets the full retrieval pipeline).
 
 ## Adding Custom Tiers
 
@@ -109,10 +134,9 @@ Add a new entry to the `Tiers` array and reference it in `OperationOverrides`:
 
 ## Telemetry
 
-Every LLM call routed through `IRagModelRouter` emits:
+The router itself sets no span tags. Some RAG components tag their own spans:
 
-- `rag.model.tier` — the tier name selected
-- `rag.model.deployment` — the actual model deployment used
-- `rag.model.operation` — the operation name that triggered the routing
+- `rag.model.operation` — the operation name (most LLM and ingestion steps)
+- `rag.model.tier` — the tier selected (CRAG evaluation, contextual enrichment, HyDE, query classification, RAG-Fusion)
 
-These tags feed into the existing `LlmUsageMetrics` cost tracking, enabling per-tier cost dashboards in Grafana.
+`rag.model.deployment` is defined in `RagConventions` but nothing records it yet.

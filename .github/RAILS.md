@@ -19,13 +19,17 @@ them live, and how to prove they actually catch things.
 | **frontend (Presentation.Dashboard, Presentation.WebUI)** | `workflows/ci.yml` | every PR (no path filter) | **Blocks** — both jobs are required checks (live since before 2026-10-27; the committed ruleset JSON caught up that day) |
 | **Documentation Structure Check** | `workflows/docs-links.yml` | PRs and pushes to main touching `documentation/**` | Fails the run on a dead link, stale anchor or sidebar drift; not required |
 | **Dependency Audit** | `workflows/dependency-audit.yml` | PRs and pushes to main touching package manifests, plus a schedule | Fails the run on a vulnerable dependency outside the allowlist; not required |
-| **docs-drift** | `workflows/docs-drift-check.yml` | push to main | Advisory comment |
+| **docs-drift** | `workflows/docs-drift-check.yml` | pushes to main touching `src/**`, `.github/workflows/**`, `.github/*.md` or `.github/rulesets/**`; manual runs | Opens one doc-fix PR when it finds drift, otherwise writes a "no drift" note to the job summary; not required |
 | **AgentHub container build** | `workflows/agenthub-container.yml` | PRs touching `src/`, `skills/`, `agents/`; nightly | Advisory (not required). PRs build amd64 only unless the Dockerfile changes; nightly builds arm64 too |
 | **Stop gate** | `../.claude/hooks/stop-build-gate.ps1` | agent tries to finish locally | **Blocks** a red build |
 | **Human-only guard** | `../.claude/hooks/human-only-guard.ps1` | every agent `gh` or GitHub-MCP call | **Denies** the agent applying an `accepted-risk:*` label or posting a commit status / check run by hand. (Tier rules — sign-offs, the tier-0 merge rule, the breaker — arrive with the tier system.) |
 | **Hook tests** | `workflows/hook-tests.yml` | PRs touching `.claude/hooks/**` or `.claude/settings.json` | Fails the run when any `.claude/hooks/tests/*.tests.ps1` suite fails; not required |
+| **Reviewer Eval** | `workflows/reviewer-eval.yml` | PRs touching `.github/*-rubric.md`, `workflows/correctness-review.yml`, `workflows/security-review.yml`, `.github/reviewer-eval/**` or the workflow itself; weekly (Mondays); manual runs | Replays historical cases through the correctness reviewer and scores them in the job summary; on a PR it fails the run if recall drops below the last scheduled run's; not required |
+| **Security Gate Vocabulary Check** | `workflows/security-gate-vocabulary-check.yml` | monthly (the 1st); manual runs; never on PRs | Replays `.github/scripts/security-gate-scope.test.sh` against fixed historical PRs; a failure means the gate's vocabulary needs attention, not that a PR did something wrong; not required |
+| **Rails Telemetry** | `workflows/rails-telemetry.yml` | weekly (Mondays); manual runs; PRs touching `scripts/rails/collect-review-metrics.mjs`, `scripts/rails/lib/**`, `scripts/rails/tests/**` or the workflow itself | Collects review metrics into the job summary and, outside PRs, commits them to the `rails-telemetry` data branch; not required |
 
-> **All four AI rails run on the Claude subscription, not metered API credits.** Every one of
+> **All five AI rails (security-review, correctness-review, grader, docs-drift, reviewer-eval) run on
+> the Claude subscription, not metered API credits.** Every one of
 > them passes `claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}` and **no**
 > `anthropic_api_key`. That is the whole reason they can be enabled at all: correctness-review,
 > grader and docs-drift were previously disabled at the GitHub level because they billed
@@ -120,11 +124,11 @@ These are deliberate, outward-facing actions. Nothing in this PR performs them.
 
 1. **Install the Claude GitHub App** on the repo: run `/install-github-app` in
    Claude Code, or install from <https://github.com/apps/claude>. Needed for the
-   grader, security-review, and docs-drift workflows. (Repo admin required.)
+   grader, security-review, correctness-review, and docs-drift workflows. (Repo admin required.)
 2. **Add the `CLAUDE_CODE_OAUTH_TOKEN` repository secret.** Mint it in a real terminal with
    `claude setup-token` (it needs an interactive TTY — running it inside an agent session
    produces no output), then `gh secret set CLAUDE_CODE_OAUTH_TOKEN` and paste at the prompt so
-   the value never reaches your shell history. All four AI rails authenticate with this and
+   the value never reaches your shell history. All five AI rails authenticate with this and
    nothing else, so the spend lands on the Claude subscription. Until it is set, the
    security-review and correctness-review gates **fail closed on the PRs they review** (by
    design) and the grader stays green/no-op. `ANTHROPIC_API_KEY` is no longer used by any
@@ -153,7 +157,9 @@ Rows marked **(planned)** belong to the risk-tier system, which is being redesig
 (PRs #980/#981, closed unmerged on 2026-10-27) hit the three-round review cap. Two blockers were
 structural: GitHub's Actions token cannot resolve review threads, so "every thread resolved" would
 have meant resolving every finding by hand; and a sign-off bound to the exact head commit is voided
-by the update-to-main that strict required checks force. Nothing reads or writes a planned row yet.
+by the update-to-main that strict required checks force. Nothing writes a planned row yet; the
+telemetry collector already parses every one of them (it reports "no data" until they appear), so a
+format change must update `scripts/rails/lib/review-parsers.mjs` in the same PR.
 
 | What | Exact form | Written by | Read by |
 | --- | --- | --- | --- |
@@ -165,7 +171,7 @@ by the update-to-main that strict required checks force. Nothing reads or writes
 | Disposition **(planned)** | a reply on the finding's thread: `Disposition: <fixed\|wrong\|intentional\|didnt-matter> — <reason>`, then the thread is resolved | the agent; `[Important]` may be closed as `wrong`, `intentional` or `didnt-matter` only on Matt's word | telemetry (noise rate) |
 | Matt's review time | a PR comment `Reviewed: <n> min` | Matt, when he merges a PR he read | telemetry |
 | Override approvers | repository variable `RAILS_OVERRIDE_APPROVERS` (comma-separated logins; default: the repository owner) | the repo admin | `override-applied-by-owner.sh` — an `accepted-risk:*` label counts only if its latest `labeled` event is by an approver |
-| Circuit breaker **(planned)** | an **open** issue labelled `rails:breaker` (label exists) | — | — |
+| Circuit breaker **(planned)** | an **open** issue labelled `rails:breaker` (label exists) | — | telemetry (`guardrails.open_breakers`) |
 
 Receipt kinds under `.claude/.review-receipts/`: `code-review`, `simplify`, `run-gates`,
 `round-cap` (written when the 3-round cap stops the loop; while it exists the push gate denies),
@@ -206,7 +212,8 @@ finding. Neither overrides a review that did not finish (a provisional block).
 The grader is intentionally **not** required — it advises the human Checker.
 
 Every required check must **report on every PR**, including ones it has nothing to say about.
-That is why none of the four carries a `paths:` trigger filter: a workflow that does not run
+That is why none of the three workflows behind the six required checks (`ci.yml`,
+`security-review.yml`, `correctness-review.yml`) carries a `paths:` trigger filter: a workflow that does not run
 leaves its required context pending forever and the PR cannot be merged at all. Each decides
 internally whether to do expensive work and short-circuits to success otherwise. Never "optimise"
 one of these by adding a path filter to its trigger.

@@ -12,14 +12,14 @@ The harness includes a full RAG pipeline (`Infrastructure.AI.RAG`) and a product
 - **Assembly**: Token budget enforcement, pointer expansion (sibling/parent), citation tracking
 - **Reranking**: Azure Semantic, Cross-Encoder, NoOp (strategy-keyed DI)
 - **Stores**: Azure AI Search + FAISS (vector), Azure AI Search + SQLite FTS5 (BM25)
-- **Complexity Routing** (Phase A): LLM-based query complexity classification, tiered pipeline selection, 30-50% cost reduction on mixed workloads
+- **Retrieval Decision Gate**: `RetrievalDecisionGate` + `TaskComplexityClassifier` choose a lighter or full pipeline per query, only when `AppConfig:AI:ModelRouting:Enabled` is true; otherwise every query gets the full pipeline
 - **Multi-Hop** (Phase B): Query decomposition, iterative retrieval with sufficiency evaluation, answer faithfulness evaluation for hallucination detection
 - **Full Autonomy** (Phase D): Multi-source parallel orchestration (vector + BM25 + graph), retrieval cost tracking, quality gates at each pipeline stage
 
 ## Knowledge Graph (Implemented — from Cognee analysis)
-1. **Production Graph Backend** — Neo4j, Kuzu, and PostgreSQL backends behind `IGraphDatabaseBackend`. Entity extraction, Leiden community detection (`LeidenCommunityDetector`), in-memory store for development
+1. **Production Graph Backend** — Neo4j, PostgreSQL and in-memory graph stores behind `IKnowledgeGraphStore`; GraphRAG keeps its graph in `KuzuGraphBackend`, an `IGraphDatabaseBackend` that is SQLite today despite the name (provider `kuzu`, the only one registered). Entity extraction, Leiden community detection (`LeidenCommunityDetector`)
 2. **Feedback-Weighted Search** — `GraphFeedbackStore` + `LlmFeedbackDetector` track retrieval quality on graph nodes/edges. Future retrievals blend semantic relevance with historical feedback weights
-3. **Cross-Session Knowledge Persistence** — `Remember()`/`Recall()`/`Forget()`/`Improve()` via `IKnowledgeMemory`. `InMemorySessionCache` for fast reads with background sync to `ICrossSessionMemoryStore`. `MemoryDecayService` handles configurable decay tiers (CRITICAL/STANDARD/EPHEMERAL)
+3. **Cross-Session Knowledge Persistence** — `Remember()`/`Recall()`/`Forget()`/`Improve()` via `IKnowledgeMemory`. `InMemorySessionCache` (scoped) holds session reads; a search finds no production caller of its `FlushToGraphAsync`. `MemoryDecayService` applies one `DecayRate` (default 0.05) and prunes below `PruneThreshold` (default 0.01)
 4. **Entity-Level Provenance** — `DefaultProvenanceStamper` stamps every node/edge with source pipeline, task, and timestamp. `ComplianceAwareGraphStore` stamps and filters expiry; `RetentionEnforcementService` removes expired nodes and personal knowledge past `PersonalKnowledgeRetention` through `IErasureOrchestrator.ExpireNodesAsync`, which never purges the source document (erasure does). `DefaultErasureOrchestrator` erases a person's graph data as one step of right-to-erasure, which `PersonalDataErasureCoordinator` runs across every `IPersonalDataEraser` store and reports as an `ErasureReceipt` with a line per store (stores that cannot be searched per person are listed via `AddRetainedPersonalData`)
 5. **Multi-Tenant Knowledge Isolation** — `TenantIsolatedGraphStore` enforces per-record boundaries by **tenant AND owner** via `IKnowledgeScopeValidator`: a record is visible only when its tenant matches (or is global/null) and its owner matches (or is shared-in-tenant/null). Identity is captured at the entry point (`KnowledgeScopeMiddleware`/`KnowledgeScopeHubFilter`) and flows ambiently (`AsyncLocal`) into child scopes + post-turn background writes; `ComplianceAwareGraphStore` stamps `TenantId` on write (owner stays writer-authoritative). Memory is scope-namespaced (`memory:{tenant}:{user}:{key}`). Enforced across **all three backends** — in-memory, Neo4j, and PostgreSQL all persist and filter `OwnerId`/`TenantId` (Postgres self-initializes its schema)
 
@@ -27,7 +27,7 @@ The harness includes a full RAG pipeline (`Infrastructure.AI.RAG`) and a product
 - **Drift Detection**: EWMA-based quality monitoring against baselines, three severity levels, DriftEscalationBridge
 - **Learnings**: CQRS-based knowledge capture with exponential decay, scheduled pruning, drift integration
 - **Escalation**: Multi-approval workflows (AllOf/AnyOf/Quorum), JSONL audit, AG-UI notifications
-- **Autonomy Tiers**: Manual/Supervised/Autonomous enforcement via MediatR pipeline behavior, response sanitizers
+- **Autonomy Tiers**: Restricted/Supervised/Autonomous, enforced by `IToolInvocationGovernor` (armed on bundle runs, or when `EnforceToolInvocation` is true); response sanitization runs in the tool admission pipeline
 - **Resilience**: Polly circuit breakers, provider fallback chains, health state tracking
 
 ## Skill Training (SkillOpt port)

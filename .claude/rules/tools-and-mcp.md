@@ -4,11 +4,9 @@ paths: src/Content/**/Infrastructure.AI.MCPServer/**/*.cs, src/Content/**/Tools/
 # Tools & MCP Server Rules
 
 ## Tool Implementation Pattern
-1. Define interface in `Application.AI.Common/Interfaces/` (e.g., `IMyTool`)
-2. Implement in `Infrastructure.AI/Tools/` or `Infrastructure.Common/Services/`
-3. Register as keyed singleton in `Infrastructure.Common/DependencyInjection.cs` — always `AddKeyedSingleton<T>(toolName, ...)`, never unkeyed (INC-02)
-4. Add JSON schema via `IToolSchemaService` for agent discovery
-5. Convert to `AITool` via `IToolConverter`
+1. Implement `ITool` (`Application.AI.Common/Interfaces/Tools/ITool.cs`) in `Infrastructure.AI/Tools/`, with a `public const string ToolName`
+2. Register in `Infrastructure.AI/DependencyInjection.Tools.cs` as `AddKeyedSingleton<ITool>(MyTool.ToolName, ...)` — never unkeyed (INC-02)
+3. `IToolConverter` (`AIToolConverter`) turns it into an `AITool`, including the parameter schema
 
 **A tool that needs the CALLING request's own scoped state (e.g. `IAgentExecutionContext`) stays
 keyed SINGLETON, like every other tool — never `AddKeyedScoped`.** Every production caller resolves
@@ -39,19 +37,19 @@ Every tool must have:
 - Defined fallback behavior in ToolDeclaration
 
 ## MCP Server Setup
-- ASP.NET Core WebAPI with `AddCustomMCPServer(appConfig)`
-- Chain: `.WithHttpTransport()` → `.LoadTools()` → `.LoadPrompts()` → `.LoadResources()`
-- JWT Bearer auth via Entra ID: validate issuer, audience, signing key
-- Rate limiting policy: `RATE_LIMITER_AI_MCPSERVER_POLICY`
-- Endpoints: `app.MapMcp().RequireAuthorization().RequireRateLimiting()`
+- ASP.NET Core host calling `AddMcpServerServices(appConfig)` then `AddMcpAuthentication(appConfig)` (`Infrastructure.AI.MCPServer/Extensions/McpServerExtensions.cs`)
+- Chain: `.WithHttpTransport()` (stateless) → `.AddAuthorizationFilters()` → `.WithToolsFromAssembly()` → `.LoadToolsFromAssemblies()` → `.LoadPromptsFromAssemblies()` → `.LoadResourcesFromAssemblies()`
+- Auth is fail-closed (`AppConfig:AI:MCP:Auth`, `Type` = `ApiKey` | `Bearer` (static shared token) | `Entra` (JWT: issuer, audience, signing key, lifetime)). `AllowAnonymous` is the only opt-out; the host refuses to start otherwise
+- Rate limiting policy: `mcp` (fixed window, 100 per minute)
+- Endpoint at the root: `app.MapMcp().RequireRateLimiting("mcp")`, then `.RequireAuthorization()` (or `.AllowAnonymous()` when opted out)
 
 ## MCP Client Configuration
-MCP servers defined in `appsettings.json` under `McpServers.Servers`:
+MCP servers defined in `appsettings.json` under `AppConfig:AI:McpServers:Servers`:
 ```json
 {
   "tool_name": {
     "Enabled": true,
-    "Type": "Stdio|Http",
+    "Type": "Stdio|Sse|Http",
     "Command": "npx",
     "Args": ["@package/server-name", "path"],
     "StartupTimeoutSeconds": 30

@@ -10,7 +10,7 @@ Never reference Infrastructure from Domain or Application projects. Use interfac
 
 ## Layer Responsibilities
 - **Domain**: Entities, value objects, enums, domain events. No framework dependencies.
-- **Application**: CQRS commands/queries, interfaces, DTOs, validators, mapping profiles, pipeline behaviors.
+- **Application**: CQRS commands/queries, interfaces, DTOs, validators, hand-written mappers (no AutoMapper), pipeline behaviors.
 - **Infrastructure**: EF Core, external API clients, file system, AI service implementations, MCP server/client.
 - **Presentation**: Console UI, API endpoints, middleware, DI composition root.
 
@@ -47,7 +47,7 @@ Within a project, organize by **concern** (Logging/, Exceptions/, Extensions/) n
 If you remove the file's project reference, does the code still compile with only `Microsoft.Extensions.*` and Domain references? If yes → Application. If no → Infrastructure or Presentation.
 
 ## New Feature Checklist
-1. Domain model in `Domain.Core` or `Domain.AI`
+1. Domain model in `Domain.AI` or `Domain.Common`
 2. Interface in `Application.*.Common/Interfaces/`
 3. Command/Query + Handler in `Application.Core/CQRS/`
 4. FluentValidation validator alongside command

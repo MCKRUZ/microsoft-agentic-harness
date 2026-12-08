@@ -2,6 +2,12 @@
 
 > For each dashboard, the specific user actions or scripts needed to generate
 > data and validate the panels show metrics.
+>
+> **Superseded.** This plan targets dashboards that have been removed. Only 7 ship now, in
+> `Grafana Dashboards/`: `costAnalytics`, `llmTraces`, `overview`, `sessionDetail`, `sessions`, `toolsAndSafety` and `users`. Of the dashboards named below, only Cost
+> Analytics still exists, and it now reads PostgreSQL. Five of the seven read the PostgreSQL
+> observability store; the Prometheus checks in the Quick Validation Script still apply to
+> `llmTraces` and `users`.
 
 ---
 
@@ -39,7 +45,7 @@ The agent must invoke registered tools. This requires:
 1. Open the WebUI
 2. Select an agent that has tools configured
 3. Send prompts that REQUIRE tool use:
-   - "Read the contents of the file at C:\Users\kruz7\OneDrive\Documents\Code Repos\MCKRUZ\microsoft-agentic-harness\README.md"
+   - "Read the contents of the README.md file in the workspace"
    - "List all files in the src directory"
    - "What's in my CLAUDE.md file?"
 4. Wait 30s for Prometheus scrape
@@ -50,8 +56,8 @@ The agent must invoke registered tools. This requires:
 
 **If still empty, debug checklist:**
 - [ ] Verify tools appear in agent's tool list: check `AgentFactory.CreateAgentFromSkillAsync()` → `ChatOptions.Tools` is non-empty
-- [ ] Verify `UseFunctionInvocation` middleware is configured on the `ChatClientBuilder` (it is, in `AgentFactory` line ~102)
-- [ ] Check if the LLM response contains `FunctionCallContent` items (add temporary logging in `ExecuteAgentTurnCommandHandler.ExtractContentAndTools()`)
+- [ ] Verify `UseFunctionInvocation` middleware is configured on the `ChatClientBuilder` (it is, in `AgentFactory.ChatClient.cs`)
+- [ ] Check if the LLM response contains `FunctionCallContent` items (add temporary logging in `ExecuteAgentTurnCommandHandler`)
 - [ ] Verify `ToolEffectivenessProcessor` is registered: check `ObservabilityTelemetryConfigurator` registers it at Order 300
 - [ ] Check span name matches: `ToolEffectivenessProcessor` filters on `OperationName == "execute_tool"` — verify the span name from `UseFunctionInvocation`
 
@@ -68,16 +74,20 @@ _logger.LogInformation("Agent {AgentName} has {ToolCount} tools: {ToolNames}",
 
 ### Test: Budget Alerts
 
-**Prerequisite:** Configure budget thresholds in `appsettings.json`:
+**Prerequisite:** Turn on budget tracking in `appsettings.json` (`Enabled` defaults to `false`; the
+threshold percentages are fractions from 0 to 1, defaults 0.75 and 0.90):
 ```json
 {
-  "Observability": {
-    "Budget": {
-      "DailyLimit": 10.00,
-      "WeeklyLimit": 50.00,
-      "MonthlyLimit": 200.00,
-      "WarningThresholdPercent": 0.7,
-      "CriticalThresholdPercent": 0.9
+  "AppConfig": {
+    "Observability": {
+      "BudgetTracking": {
+        "Enabled": true,
+        "DailyBudgetUsd": 10.00,
+        "WeeklyBudgetUsd": 50.00,
+        "MonthlyBudgetUsd": 200.00,
+        "WarningThresholdPercent": 0.75,
+        "CriticalThresholdPercent": 0.90
+      }
     }
   }
 }
@@ -103,11 +113,13 @@ _logger.LogInformation("Agent {AgentName} has {ToolCount} tools: {ToolNames}",
 **Prerequisite:** Configure Azure Content Safety in `appsettings.json`:
 ```json
 {
-  "AI": {
-    "ContentSafety": {
-      "Enabled": true,
-      "Endpoint": "https://your-content-safety.cognitiveservices.azure.com/",
-      "ApiKey": "<from-user-secrets>"
+  "AppConfig": {
+    "AI": {
+      "ContentSafety": {
+        "Provider": "AzureAIContentSafety",
+        "Endpoint": "https://your-content-safety.cognitiveservices.azure.com/",
+        "ApiKey": "<from-user-secrets>"
+      }
     }
   }
 }
@@ -115,7 +127,7 @@ _logger.LogInformation("Agent {AgentName} has {ToolCount} tools: {ToolNames}",
 
 **Action:**
 ```
-1. Enable content safety in config
+1. Set `Provider` to `AzureAIContentSafety` (the default, `AllowAll`, screens nothing)
 2. Restart the app
 3. Send a normal message (should pass evaluation)
 4. Send a message that might trigger safety (test with benign borderline content)
@@ -126,21 +138,24 @@ _logger.LogInformation("Agent {AgentName} has {ToolCount} tools: {ToolNames}",
 **If still empty:**
 - [ ] Verify `ContentSafetyBehavior` is registered in the MediatR pipeline
 - [ ] Verify `ExecuteAgentTurnCommand` implements `IContentScreenable`
-- [ ] Check if the behavior short-circuits when `ContentSafety.Enabled = false`
+- [ ] Check whether `AppConfig:AI:ContentSafety:Provider` is still `AllowAll` (the default), which passes every message
 
 ### Test: Observability (MCP Metrics)
 
 **Prerequisite:** Configure at least one MCP server in `appsettings.json`:
 ```json
 {
-  "AI": {
-    "McpServers": [
-      {
-        "Name": "test-mcp",
-        "Endpoint": "http://localhost:3001/mcp",
-        "Transport": "http"
+  "AppConfig": {
+    "AI": {
+      "McpServers": {
+        "Servers": {
+          "test-mcp": {
+            "Type": "Http",
+            "Url": "http://localhost:3001/"
+          }
+        }
       }
-    ]
+    }
   }
 }
 ```
@@ -156,7 +171,7 @@ _logger.LogInformation("Agent {AgentName} has {ToolCount} tools: {ToolNames}",
 
 ---
 
-## Tier 4 — Needs Code Fix (Session Insights, Mission Control partial, Session Audit partial)
+## Tier 4 — Needs Code Fix (Session Insights, Mission Control partial)
 
 ### Problem: Conversation-level metrics don't fire from WebUI
 
@@ -185,10 +200,6 @@ Then update Session Insights and Mission Control dashboards to use these.
 
 **Recommendation:** Fix Option A is more accurate. The hub already tracks conversation state in `_activeConversations`.
 
-### Problem: Session Health Score not implemented
-
-`SessionConventions.HealthScore` defines the metric name but no `CreateObservableGauge` call exists. Need to implement a health score calculation (e.g., based on error rate, token budget remaining, response latency).
-
 ---
 
 ## Tier 5 — Needs Extended Usage (Context Explorer partial)
@@ -205,8 +216,8 @@ Then update Session Insights and Mission Control dashboards to use these.
 
 **If compaction never triggers:**
 - The context budget limit may be very large relative to typical conversation size
-- Check `AppConfig.AI.AgentFramework.ContextBudget` for the configured limit
-- Temporarily lower it to test compaction
+- Compaction is opt-in: set `AppConfig:AI:ContextManagement:Compaction:MiddlewareEnabled` to `true`
+  (default `false`). Without it, history is trimmed to the `MaxHistoryMessages` window and nothing is compacted
 
 ---
 
@@ -247,4 +258,4 @@ curl -s http://localhost:8889/metrics | grep "agentic_harness_agent_tool"
 | 8 | Budget Alerts | Medium (needs config + verify DI) | Cost controls |
 | 9 | Content Safety | Medium (needs Azure Content Safety setup) | Safety monitoring |
 | 10 | Observability | Medium (needs MCP server configured) | MCP health |
-| 11 | Session Audit | High (health score not implemented) | Audit compliance |
+| 11 | Session Audit | Low (health score is live from AgentHub) | Audit compliance |

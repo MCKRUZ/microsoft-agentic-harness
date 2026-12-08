@@ -39,7 +39,7 @@ GitHub Pages sites (deployed by `.github/workflows/pages.yml`):
 
 | Path | Deployed at | Covers |
 | --- | --- | --- |
-| `documentation/onboarding/` | `/` | Developer guide, chapters 01–18 plus `index.html`. The how-to-extend reference. |
+| `documentation/onboarding/` | `/` | Developer guide, chapters 01–19 plus `index.html`. The how-to-extend reference. |
 | `documentation/architecture/` | `/architecture/` | **Target** Azure deployment topology, cost, ops. Aspirational by design. |
 | `documentation/security/` | `/security/` | Threat model, governance, sandbox, egress/SSRF, content safety, OWASP Agentic evals. |
 | `documentation/agentic-harness-course/` | `/agentic-harness-course/` | Conceptual course for non-technical readers. |
@@ -65,6 +65,7 @@ Onboarding chapter → subsystem:
 | `16-generative-ui` | generative UI / client widgets |
 | `17-bundle-api` | Execution API (bundles, workflows, tool discovery); OpenAPI spec in `assets/openapi/bundle-api.yaml` |
 | `18-self-hosted-docker` | self-hosted Docker deployment |
+| `19-incident-ledger` | the `INC-NN` incident ledger; each entry cites the file, type and enforcing test it is about, and CLAUDE.md's standing rules point at entries here |
 | `12-reference` | cheatsheet & glossary |
 
 Non-Pages docs that may also need syncing: `documentation/design/`,
@@ -86,7 +87,7 @@ These are hand-authored static HTML pages, no templating. To keep edits invisibl
   blocks. Don't introduce new components or CSS.
 - **Nav is hand-coded per page and must stay identical across all sibling pages.** If you
   add or rename a chapter, update the `sidebar-nav` block in **every** onboarding page
-  (01–18). Three nav formats exist (fully-compact one-line, semi-expanded, fully-expanded);
+  (01–19). Three nav formats exist (fully-compact one-line, semi-expanded, fully-expanded);
   match whichever the file already uses.
 - **Cross-link with the right relative base.** Onboarding deploys to the site root, so
   onboarding→onboarding links are bare (`15-delivery-governance.html`). The reference and
