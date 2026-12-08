@@ -2,10 +2,12 @@ using Application.AI.Common.Interfaces.Governance;
 using Application.AI.Common.Interfaces.KnowledgeGraph;
 using Application.AI.Common.Interfaces.Learnings;
 using Application.AI.Common.Interfaces.RAG;
+using Application.AI.Common.Interfaces.SkillEvidence;
 using Application.AI.Common.Interfaces.Skills;
 using Application.AI.Common.Interfaces.WorkMemory;
 using Application.AI.Common.Extensions;
 using Domain.Common.Config;
+using Domain.Common.Config.AI.SkillEvidence;
 using Infrastructure.AI.KnowledgeGraph.Audit;
 using Infrastructure.AI.KnowledgeGraph.Compliance;
 using Infrastructure.AI.KnowledgeGraph.InMemory;
@@ -342,6 +344,55 @@ public static partial class DependencyInjection
         {
             services.AddPersonalDataEraser<IWorkEpisodeStore>();
             services.AddPersonalDataExporter<IWorkEpisodeStore>();
+        }
+
+        // --- Skill-Evidence Store (keyed DI) ---
+
+        // Read now, alongside the retention sweep's registration above, not when the store is first resolved.
+        var retentionSweepRegistered = appConfig.AI.Rag.GraphRag.ComplianceEnabled;
+        services.AddKeyedSingleton<ISkillEvidenceStore>(SkillEvidenceConfig.GraphStoreProvider, (sp, _) =>
+            new SkillEvidence.GraphSkillEvidenceStore(
+                sp.GetRequiredService<IKnowledgeGraphStore>(),
+                sp.GetRequiredService<Application.AI.Common.Interfaces.IAmbientRequestScope>(),
+                sp.GetService<TimeProvider>() ?? TimeProvider.System,
+                expiredRecordsAreDeleted: retentionSweepRegistered,
+                sp.GetRequiredService<ILogger<SkillEvidence.GraphSkillEvidenceStore>>()));
+
+        services.AddKeyedSingleton<ISkillEvidenceStore>(SkillEvidenceConfig.InMemoryStoreProvider, (sp, _) =>
+            new SkillEvidence.InMemorySkillEvidenceStore(
+                sp.GetRequiredService<Application.AI.Common.Interfaces.IAmbientRequestScope>(),
+                sp.GetService<TimeProvider>() ?? TimeProvider.System));
+
+        var skillEvidenceProvider = appConfig.AI.SkillEvidence.StoreProvider;
+        // Fail loud at startup on a misconfigured provider key, for the reason given for the work-episode store:
+        // capture is fire-and-forget, so a bad key would otherwise surface only in a swallowed catch on every turn.
+        if (appConfig.AI.SkillEvidence.Enabled && skillEvidenceProvider is not (SkillEvidenceConfig.GraphStoreProvider or SkillEvidenceConfig.InMemoryStoreProvider))
+        {
+            throw new InvalidOperationException(
+                $"AppConfig:AI:SkillEvidence:StoreProvider '{skillEvidenceProvider}' is not a registered " +
+                "skill-evidence store provider. Use 'graph' or 'in_memory'.");
+        }
+
+        // Graph records are deleted at ExpiresAt only by RetentionEnforcementService, which runs only with compliance
+        // on. Without it expired records are hidden from search but kept, and owner-less ones are never erased.
+        if (appConfig.AI.SkillEvidence.Enabled
+            && skillEvidenceProvider == SkillEvidenceConfig.GraphStoreProvider
+            && !appConfig.AI.Rag.GraphRag.ComplianceEnabled)
+        {
+            throw new InvalidOperationException(
+                "AppConfig:AI:SkillEvidence uses the 'graph' store, which needs " +
+                "AppConfig:AI:Rag:GraphRag:ComplianceEnabled so expired records are deleted. " +
+                "Turn compliance on, or use the 'in_memory' store.");
+        }
+
+        services.AddSingleton<ISkillEvidenceStore>(sp =>
+            sp.GetRequiredKeyedService<ISkillEvidenceStore>(skillEvidenceProvider));
+        // As with the work-episode store: the in-memory store erases and exports the person's records itself, while
+        // the graph store's records are owner-stamped graph nodes the graph's own erasure and export reach.
+        if (skillEvidenceProvider == SkillEvidenceConfig.InMemoryStoreProvider)
+        {
+            services.AddPersonalDataEraser<ISkillEvidenceStore>();
+            services.AddPersonalDataExporter<ISkillEvidenceStore>();
         }
 
         // Overnight synthesizer (PR2) — distills episodes into reusable lessons via an economy-tier

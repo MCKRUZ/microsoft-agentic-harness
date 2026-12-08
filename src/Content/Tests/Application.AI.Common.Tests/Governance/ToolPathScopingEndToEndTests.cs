@@ -91,7 +91,7 @@ public sealed class ToolPathScopingEndToEndTests
         var permissions = new Mock<IToolPermissionService>();
         permissions
             .Setup(x => x.ResolvePermissionAsync(It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(PermissionDecision.Allow("allowed by default"));
 
         var approvalRouter = new Mock<IToolApprovalRouter>();

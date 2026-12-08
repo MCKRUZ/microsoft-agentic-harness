@@ -93,6 +93,14 @@ public record ExecuteAgentTurnCommand : IRequest<AgentTurnResult>, IAgentTurnReq
 	public int TurnNumber { get; init; }
 
 	/// <summary>
+	/// Set by an entry point that carries a real user's or API caller's own message (the AgentHub and AG-UI chats,
+	/// bundle runs). Default <see langword="false"/>: an unmarked turn (evaluation, skill training, test chats,
+	/// examples) is never recorded as skill evidence. A new real entry point that leaves it unset loses evidence
+	/// rather than polluting it.
+	/// </summary>
+	public bool IsUserTurn { get; init; }
+
+	/// <summary>
 	/// Database session ID for correlating observability records.
 	/// Set by <see cref="RunConversation.RunConversationCommandHandler"/>
 	/// when persistence is enabled.
@@ -127,6 +135,10 @@ public record AgentTurnResult : IAgentTurnResult
 	/// a caller persisting these must never drop that guarantee by re-filtering the list.
 	/// </summary>
 	public IReadOnlyList<ToolCallRecord> ToolCalls { get; init; } = [];
+
+	/// <inheritdoc />
+	public Domain.AI.SkillEvidence.TurnSkillActivity SkillActivity { get; init; } =
+		Domain.AI.SkillEvidence.TurnSkillActivity.Empty;
 
 	public string? Error { get; init; }
 
@@ -180,7 +192,8 @@ public enum AgentTurnErrorKind
 	None,
 
 	/// <summary>
-	/// The AI provider is not configured (missing endpoint, API key, or registered client).
+	/// The host is not set up to run this turn: the AI provider is not configured (missing endpoint, API key, or
+	/// registered client), or a skill the agent needs is not in this host's skill paths.
 	/// The accompanying message is actionable and secret-free.
 	/// </summary>
 	Configuration,

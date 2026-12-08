@@ -98,7 +98,9 @@
       },
       "verdict": "pass",
       "cost_usd": 0,
-      "duration": "00:00:00.0500000"
+      "duration": "00:00:00.0500000",
+      "invocation_failure_per_repeat": [],
+      "failed_turn_reports": []
     },
     {
       "case": {
@@ -144,7 +146,9 @@
       },
       "verdict": "fail",
       "cost_usd": 0,
-      "duration": "00:00:00.0400000"
+      "duration": "00:00:00.0400000",
+      "invocation_failure_per_repeat": [],
+      "failed_turn_reports": []
     },
     {
       "case": {
@@ -189,7 +193,9 @@
       },
       "verdict": "warn",
       "cost_usd": 0,
-      "duration": "00:00:00.0300000"
+      "duration": "00:00:00.0300000",
+      "invocation_failure_per_repeat": [],
+      "failed_turn_reports": []
     }
   ],
   "passed_count": 1,

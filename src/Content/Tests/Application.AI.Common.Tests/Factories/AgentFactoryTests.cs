@@ -1,6 +1,8 @@
+using Application.AI.Common.Exceptions;
 using Application.AI.Common.Factories;
 using Application.AI.Common.Interfaces;
 using Application.AI.Common.Interfaces.Skills;
+using Application.AI.Common.Models;
 using Application.AI.Common.Services.Skills;
 using Application.AI.Common.Tests.Fakes;
 using Domain.AI.Agents;
@@ -8,6 +10,7 @@ using Domain.AI.Skills;
 using Domain.Common.Config;
 using Domain.Common.Config.AI;
 using FluentAssertions;
+using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
@@ -30,6 +33,7 @@ public class AgentFactoryTests
     private readonly Mock<IChatClientFactory> _chatClientFactory;
     private readonly Mock<ISkillMetadataRegistry> _skillRegistry;
     private readonly Mock<AgentExecutionContextFactory> _contextFactory;
+    private readonly CapturingLogger<AgentFactory> _logger = new();
     private readonly AgentFactory _factory;
 
     public AgentFactoryTests()
@@ -79,7 +83,7 @@ public class AgentFactoryTests
             null!, null!, null!, null!);
 
         _factory = new AgentFactory(
-            NullLogger<AgentFactory>.Instance,
+            _logger,
             monitor,
             Mock.Of<IDistributedCache>(),
             NullLoggerFactory.Instance,
@@ -131,6 +135,68 @@ public class AgentFactoryTests
     }
 
     [Fact]
+    public async Task CreateAgentAsync_WithAContextProvider_TheAgentUsesIt()
+    {
+        var provider = new CountingContextProvider();
+        var agent = await _factory.CreateAgentAsync(new AgentExecutionContext
+        {
+            Name = "test-agent",
+            AIAgentFrameworkType = AIAgentFrameworkClientType.AzureOpenAI,
+            AIContextProviders = [provider]
+        });
+
+        await agent.RunAsync("hello");
+
+        provider.Calls.Should().Be(1);
+    }
+
+    private sealed class CountingContextProvider : AIContextProvider
+    {
+        public int Calls { get; private set; }
+
+        protected override ValueTask<AIContext> ProvideAIContextAsync(
+            InvokingContext context, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return ValueTask.FromResult(new AIContext());
+        }
+    }
+
+    [Fact]
+    public async Task CreateAgentAsync_ProviderNotAvailable_NamesTheSettingsForTheAgentsOwnType()
+    {
+        const AIAgentFrameworkClientType agentType = AIAgentFrameworkClientType.AnthropicDirect;
+        _chatClientFactory.Setup(f => f.IsAvailable(agentType)).Returns(false);
+        _chatClientFactory.Setup(f => f.GetAvailableProviders())
+            .Returns(new Dictionary<AIAgentFrameworkClientType, bool> { [AIAgentFrameworkClientType.Echo] = true });
+        _chatClientFactory.Setup(f => f.GetMissingSettings(agentType)).Returns(["Agent:Setting"]);
+        _chatClientFactory.Setup(f => f.GetProviderStatus()).Returns(new AiProviderStatus(
+            AIAgentFrameworkClientType.AzureOpenAI, "main", IsConfigured: false, MissingSettings: ["Main:Setting"]));
+
+        var act = () => _factory.CreateAgentAsync(
+            new AgentExecutionContext { Name = "test-agent", AIAgentFrameworkType = agentType });
+
+        (await act.Should().ThrowAsync<AiProviderNotConfiguredException>())
+            .Which.Message.Should().Contain("Agent:Setting").And.NotContain("Main:Setting")
+            .And.NotContain("Echo", "people who can see this message do not need to know the other providers");
+    }
+
+    [Fact]
+    public async Task CreateAgentAsync_PersistentAgentsNotAvailable_SaysSoBeforeAskingForAnAgentId()
+    {
+        _chatClientFactory.Setup(f => f.IsAvailable(It.IsAny<AIAgentFrameworkClientType>())).Returns(false);
+        _chatClientFactory.Setup(f => f.GetAvailableProviders())
+            .Returns(new Dictionary<AIAgentFrameworkClientType, bool>());
+
+        var act = () => _factory.CreateAgentAsync(new AgentExecutionContext
+        {
+            Name = "test-agent", AIAgentFrameworkType = AIAgentFrameworkClientType.PersistentAgents, AgentId = null
+        });
+
+        await act.Should().ThrowAsync<AiProviderNotConfiguredException>();
+    }
+
+    [Fact]
     public async Task CreateAgentAsync_PersistentAgents_RequiresAgentId()
     {
         var context = new AgentExecutionContext
@@ -147,13 +213,13 @@ public class AgentFactoryTests
     }
 
     [Fact]
-    public async Task CreateAgentFromSkillAsync_SkillNotFound_ThrowsInvalidOperation()
+    public async Task CreateAgentFromSkillAsync_SkillNotFound_ThrowsSkillNotFound()
     {
         _skillRegistry.Setup(r => r.TryGet("missing-skill")).Returns((SkillDefinition?)null);
 
         var act = () => _factory.CreateAgentFromSkillAsync("missing-skill");
 
-        await act.Should().ThrowAsync<InvalidOperationException>()
+        await act.Should().ThrowAsync<SkillNotFoundException>()
             .WithMessage("*missing-skill*not found*");
     }
 
@@ -206,7 +272,7 @@ public class AgentFactoryTests
     }
 
     [Fact]
-    public async Task CreateAgentAsync_ProviderNotAvailable_ErrorMessageListsAvailableProviders()
+    public async Task CreateAgentAsync_ProviderNotAvailable_LogsAvailableProviders()
     {
         _chatClientFactory.Setup(f => f.IsAvailable(It.IsAny<AIAgentFrameworkClientType>())).Returns(false);
         _chatClientFactory.Setup(f => f.GetAvailableProviders())
@@ -224,8 +290,8 @@ public class AgentFactoryTests
 
         var act = () => _factory.CreateAgentAsync(context);
 
-        await act.Should().ThrowAsync<InvalidOperationException>()
-            .WithMessage("*OpenAI*");
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        _logger.Logged(LogLevel.Error, "Available providers: [OpenAI]").Should().BeTrue();
     }
 
     [Fact]
@@ -263,7 +329,7 @@ public class AgentFactoryTests
         var act = () => _factory.CreateAgentFromSkillsAsync(
             ["missing"], new SkillAgentOptions());
 
-        await act.Should().ThrowAsync<InvalidOperationException>()
+        await act.Should().ThrowAsync<SkillNotFoundException>()
             .WithMessage("*missing*not found*");
     }
 

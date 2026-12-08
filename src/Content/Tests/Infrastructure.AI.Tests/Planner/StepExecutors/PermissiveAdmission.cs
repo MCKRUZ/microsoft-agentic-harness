@@ -38,7 +38,10 @@ internal static class PermissiveAdmission
             .Setup(g => g.AuthorizeAsync(
                 It.IsAny<string>(),
                 It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyDictionary<string, object?>?>()))
+                It.IsAny<IReadOnlyDictionary<string, object?>?>(),
+                null,
+                null,
+                It.IsAny<Domain.AI.Permissions.ToolCallOperation?>()))
             .Returns(ValueTask.FromResult(ToolInvocationDecision.Allow()));
 
         return PipelineOver(governor.Object, observers);
@@ -99,8 +102,8 @@ internal static class PermissiveAdmission
     {
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
         sanitizer
-            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns((string content, string? _) => SanitizationResult.Clean(content));
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns((string content, string? _, SanitizationBudget? _) => SanitizationResult.Clean(content));
         return sanitizer.Object;
     }
 

@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
+using Application.AI.Common.Interfaces.Agent;
 using Application.AI.Common.Interfaces.Bundles;
+using Application.AI.Common.Interfaces.KnowledgeGraph;
 using Application.AI.Common.Services.Bundles;
 using Application.AI.Common.Services.Governance;
 using Application.Core.CQRS.Agents.RunConversation;
@@ -8,6 +11,7 @@ using Domain.AI.Governance;
 using Domain.Common.Config;
 using FluentAssertions;
 using Infrastructure.AI.Bundles;
+using Infrastructure.AI.KnowledgeGraph.Scoping;
 using MediatR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -77,7 +81,7 @@ public sealed class BundleRunBackgroundServiceTests : IDisposable
              InMemoryBundleRunDispatchQueue Queue,
              InMemoryBundleRunJobStore JobStore,
              InMemoryBundleHandleStore HandleStore)
-        BuildSut(IMediator mediator, int? maxConcurrentDispatchedBundleRuns = null)
+        BuildSut(IMediator mediator, int? maxConcurrentDispatchedBundleRuns = null, bool registerScopeWriter = true)
     {
         var monitor = new StaticOptionsMonitor<AppConfig>(Config(maxConcurrentDispatchedBundleRuns));
         var queue = new InMemoryBundleRunDispatchQueue();
@@ -86,6 +90,8 @@ public sealed class BundleRunBackgroundServiceTests : IDisposable
 
         var services = new ServiceCollection();
         services.AddSingleton(mediator);
+        if (registerScopeWriter)
+            services.AddScoped<IKnowledgeScopeWriter>(_ => NewScopeAccessor());
         var scopeFactory = services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
 
         var executor = new BundleRunExecutor(
@@ -108,6 +114,14 @@ public sealed class BundleRunBackgroundServiceTests : IDisposable
         Status = BundleRunStatus.Queued,
         CreatedAt = _time.GetUtcNow()
     };
+
+    /// <summary>
+    /// The real accessor, not a fake: its identity lives in an ambient async-local, so reading it from the
+    /// conversation proves the identity actually reached the code the run executes, not merely that a
+    /// setter was called.
+    /// </summary>
+    private KnowledgeScopeAccessor NewScopeAccessor() =>
+        new(Mock.Of<IAgentExecutionContext>(), new StaticOptionsMonitor<AppConfig>(Config()));
 
     private static async Task WaitForAsync(Func<bool> predicate, TimeSpan timeout)
     {
@@ -163,6 +177,116 @@ public sealed class BundleRunBackgroundServiceTests : IDisposable
         // The ambient must NOT leak past the run.
         CapabilityEnvelopeAccessor.Current.Should().BeNull();
         EphemeralAgentOverlayAccessor.Current.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Dispatch_QueuedRun_RunsAsTheCallerWhoStartedIt_IncludingWorkItLeavesRunningInTheBackground()
+    {
+        // A queued run reaches this worker through a channel that carries only its job id, so nothing of
+        // the request that started it is ambient here. Without restoring the caller, every knowledge write
+        // the run makes is attributed to no user and the default tenant. The post-turn writers (skill
+        // evidence, conversation memory) also run on a task the turn leaves behind, so the identity has to
+        // reach that task too, even after the run itself has finished.
+        var reader = NewScopeAccessor();
+        (string? UserId, string? TenantId)? duringRun = null;
+        var releaseBackground = new TaskCompletionSource();
+        Task<(string? UserId, string? TenantId)>? background = null;
+
+        var mediator = new Mock<IMediator>();
+        mediator.Setup(m => m.Send(It.IsAny<RunConversationCommand>(), It.IsAny<CancellationToken>()))
+            .Returns((RunConversationCommand _, CancellationToken _) =>
+            {
+                duringRun = (reader.UserId, reader.TenantId);
+                background = Task.Run(async () =>
+                {
+                    await releaseBackground.Task;
+                    return (reader.UserId, reader.TenantId);
+                });
+                return Task.FromResult(SampleResult());
+            });
+
+        var (service, queue, jobStore, handleStore) = BuildSut(mediator.Object);
+        var staged = StageOnDisk("b-identity", out _);
+        var handle = handleStore.Register(staged, "owner-1");
+        jobStore.TryCreate(
+            QueuedRecord("j1", handle, staged.Agent.Id, new CapabilityEnvelope()) with { TenantId = "tenant-a" },
+            int.MaxValue);
+        await queue.EnqueueAsync("j1", CancellationToken.None);
+
+        _ = service.StartAsync(CancellationToken.None);
+        await WaitForAsync(() => jobStore.Get("j1")?.IsTerminal == true, TimeSpan.FromSeconds(2));
+        await service.StopAsync(CancellationToken.None);
+        releaseBackground.SetResult();
+
+        jobStore.Get("j1")!.Status.Should().Be(BundleRunStatus.Succeeded);
+        duringRun.Should().Be(("owner-1", "tenant-a"));
+        (await background!).Should().Be(("owner-1", "tenant-a"));
+    }
+
+    [Fact]
+    public async Task Dispatch_TwoQueuedRunsFromDifferentCallers_EachRunsAsItsOwnCaller()
+    {
+        // One worker drains every caller's runs. Identity armed once for the worker, or left over from the
+        // previous job, would run the second caller's conversation as the first caller.
+        var reader = NewScopeAccessor();
+        var seen = new ConcurrentDictionary<string, (string? UserId, string? TenantId)>();
+
+        var mediator = new Mock<IMediator>();
+        mediator.Setup(m => m.Send(It.IsAny<RunConversationCommand>(), It.IsAny<CancellationToken>()))
+            .Returns((RunConversationCommand command, CancellationToken _) =>
+            {
+                seen[command.ConversationId!] = (reader.UserId, reader.TenantId);
+                return Task.FromResult(SampleResult());
+            });
+
+        var (service, queue, jobStore, handleStore) = BuildSut(mediator.Object, maxConcurrentDispatchedBundleRuns: 1);
+        var stagedA = StageOnDisk("b-caller-a", out _);
+        var stagedB = StageOnDisk("b-caller-b", out _);
+        var handleA = handleStore.Register(stagedA, "owner-a");
+        var handleB = handleStore.Register(stagedB, "owner-b");
+        jobStore.TryCreate(
+            QueuedRecord("ja", handleA, stagedA.Agent.Id, new CapabilityEnvelope()) with { OwnerId = "owner-a", TenantId = "tenant-a" },
+            int.MaxValue);
+        jobStore.TryCreate(
+            QueuedRecord("jb", handleB, stagedB.Agent.Id, new CapabilityEnvelope()) with { OwnerId = "owner-b", TenantId = "tenant-b" },
+            int.MaxValue);
+        await queue.EnqueueAsync("ja", CancellationToken.None);
+        await queue.EnqueueAsync("jb", CancellationToken.None);
+
+        _ = service.StartAsync(CancellationToken.None);
+        await WaitForAsync(
+            () => jobStore.Get("ja")?.IsTerminal == true && jobStore.Get("jb")?.IsTerminal == true,
+            TimeSpan.FromSeconds(2));
+        await service.StopAsync(CancellationToken.None);
+
+        seen.Should().BeEquivalentTo(new Dictionary<string, (string?, string?)>
+        {
+            ["ja"] = ("owner-a", "tenant-a"),
+            ["jb"] = ("owner-b", "tenant-b")
+        });
+    }
+
+    [Fact]
+    public async Task Dispatch_HostWithoutAScopeWriter_FailsTheRunWithoutRunningIt()
+    {
+        // A host that cannot say who a run is acting for must not run it: unscoped, it would act as no one,
+        // which the knowledge stores read as the shared default tenant.
+        var mediator = new Mock<IMediator>();
+        var (service, queue, jobStore, handleStore) = BuildSut(mediator.Object, registerScopeWriter: false);
+        var staged = StageOnDisk("b-no-writer", out _);
+        var handle = handleStore.Register(staged, "owner-1");
+        jobStore.TryCreate(QueuedRecord("j1", handle, staged.Agent.Id, new CapabilityEnvelope()), int.MaxValue);
+        await queue.EnqueueAsync("j1", CancellationToken.None);
+
+        _ = service.StartAsync(CancellationToken.None);
+        await WaitForAsync(() => jobStore.Get("j1")?.IsTerminal == true, TimeSpan.FromSeconds(2));
+        await service.StopAsync(CancellationToken.None);
+
+        var record = jobStore.Get("j1")!;
+        record.Status.Should().Be(BundleRunStatus.Failed);
+        record.Error.Should().Be("This host cannot establish the run's identity.");
+        record.StartedAt.Should().BeNull("a run that never started carries no start time");
+        mediator.Verify(m => m.Send(It.IsAny<RunConversationCommand>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

@@ -115,6 +115,23 @@ public sealed partial class DirectToolInvokerMcpTests
             Times.Never);
     }
 
+    [Fact]
+    public async Task ACallWithFlatArguments_HandsGovernanceItsOperationAndParameters()
+    {
+        // An MCP call's arguments are one flat set. Governance must see the operation the call names and
+        // every parameter, or operation-scoped rules and safety gates never apply on this path.
+        var request = Request() with
+        {
+            Arguments = new Dictionary<string, object?> { ["operation"] = "write", ["path"] = ".git/config" }
+        };
+
+        await Invoke(request, Function());
+
+        _governor.OperationWhenAuthorizing.Should().NotBeNull();
+        _governor.OperationWhenAuthorizing!.Name.Should().Be("write");
+        _governor.OperationWhenAuthorizing.Parameters!["path"].Should().Be(".git/config");
+    }
+
     // ---- cancellation and deadlines ------------------------------------------------------------------
 
     [Fact]

@@ -19,8 +19,14 @@ namespace Application.Core.CQRS.MetaHarness;
 /// Orchestrates the full propose-evaluate iteration cycle:
 /// <list type="number">
 ///   <item>Load eval tasks from <see cref="MetaHarnessConfig.EvalTasksPath"/>.</item>
-///   <item>Resolve or build the seed candidate.</item>
-///   <item>For each iteration: propose → build snapshot → evaluate → score → track best.</item>
+///   <item>Resolve or build the seed candidate. A resumed run reuses the seed its <c>run_manifest.json</c> recorded.</item>
+///   <item>Establish the baseline: restore the best a resumed run already accepted, reuse a resumed run's measured
+///   seed, or evaluate the seed and seed the regression suite from it. A seed that cannot be evaluated fails the run
+///   with <see cref="InvalidOperationException"/>, because no proposal can be judged without a baseline.</item>
+///   <item>On resume, restore the loop state an uninterrupted run would have had: the candidate the next proposal is
+///   built from, the iterations since the last improvement, and the ids of the earlier candidates.</item>
+///   <item>For each iteration: propose → build snapshot → evaluate → score against the baseline or the best so far →
+///   track best.</item>
 ///   <item>Write final <c>_proposed/</c> snapshot and <c>summary.md</c>.</item>
 /// </list>
 /// </para>
@@ -110,17 +116,55 @@ public sealed partial class RunHarnessOptimizationCommandHandler
         var manifest = await LoadOrCreateRunManifest(runDir, command.OptimizationRunId);
         var startIteration = manifest.LastCompletedIteration + 1;
 
-        var currentCandidate = await ResolveSeedCandidateAsync(command, cfg, cancellationToken);
-        HarnessCandidate? currentBestCandidate = null;
-        var priorCandidateIds = new List<Guid>();
+        var recordedBest = await RestoreRecordedBestAsync(
+            manifest.BestCandidateId, command.OptimizationRunId, cancellationToken);
+        var noImprovementLimit = cfg.ConsecutiveNoImprovementLimit;
+        var consecutiveNoImprovement = NoImprovementCountSoFar(
+            manifest.LastCompletedIteration, manifest.BestCandidateId, recordedBest);
+
+        // A resumed run with no iterations left, or one that had already stopped for lack of improvement, has no
+        // proposal to judge. It reports the best it already accepted without measuring the seed or seeding the
+        // regression suite, exactly where the uninterrupted run would have stopped (#1077).
+        var alreadyStoppedEarly = noImprovementLimit > 0 && consecutiveNoImprovement >= noImprovementLimit;
+        if (startIteration > maxIterations || alreadyStoppedEarly)
+        {
+            return await CompleteRunAsync(
+                command.OptimizationRunId, runDir, recordedBest, seedScore: null, iterationCount: 0,
+                earlyStopReason: startIteration > maxIterations ? null : "no_improvement", cancellationToken);
+        }
+
+        var (seed, seedRestored) = await ResolveRunSeedAsync(
+            command, cfg, manifest.SeedCandidateId, cancellationToken);
+
+        // Record the seed before it is measured, so a run interrupted before its first iteration completes still
+        // resumes with this seed instead of building a second one.
+        UpdateRunManifest(runDir, manifest, manifest.LastCompletedIteration, manifest.BestCandidateId,
+            seed.CandidateId, workingCandidateId: manifest.WorkingCandidateId ?? seed.CandidateId);
+
+        // Pre-loop: every comparison needs a measured side, so the run restores the best it already accepted or
+        // scores the seed before the first proposal (issue #1075).
+        var baseline = await EstablishBaselineAsync(
+            command, recordedBest, seed, seedRestored, evalTasks,
+            await _regressionService.LoadAsync(runDir, cancellationToken), runDir, cancellationToken);
+
+        // A resumed run carries on from the state the uninterrupted run would have had (#1077).
+        // A working candidate that is the seed itself is already in hand, freshly scored when it came from another run.
+        var resuming = startIteration > 1;
+        var workingIsTheSeed = manifest.WorkingCandidateId is null || manifest.WorkingCandidateId == seed.CandidateId;
+        var currentCandidate = (workingIsTheSeed
+                ? null
+                : await RestoreWorkingCandidateAsync(manifest.WorkingCandidateId, command.OptimizationRunId, cancellationToken))
+            ?? baseline.EvaluatedSeed ?? seed;
+        var toBeat = baseline.ToBeat;
+        var currentBestCandidate = baseline.RestoredBest;
+        var regressionSuite = baseline.RegressionSuite;
+        var previousBestEvalResult = baseline.ToBeatEvaluation;
+        var priorCandidateIds = resuming
+            ? await ListPriorCandidateIdsAsync(command.OptimizationRunId, manifest.LastCompletedIteration, cancellationToken)
+            : [];
         var executedIterations = 0;
 
-        // Pre-loop: load regression suite, learnings, and early-stop counter
-        var regressionSuite = await _regressionService.LoadAsync(runDir, cancellationToken);
         var priorLearnings = await ReadLearningsFileAsync(runDir);
-        var consecutiveNoImprovement = 0;
-        var noImprovementLimit = cfg.ConsecutiveNoImprovementLimit;
-        EvaluationResult? previousBestEvalResult = null;
         string? earlyStopReason = null;
 
         for (var i = startIteration; i <= maxIterations; i++)
@@ -159,8 +203,8 @@ public sealed partial class RunHarnessOptimizationCommandHandler
                 priorCandidateIds.Add(failed.CandidateId);
                 _logger.LogWarning(
                     "Iteration {Iteration}: proposer parsing failure — {Message}", i, ex.Message);
-                UpdateRunManifest(runDir, i, currentBestCandidate?.CandidateId,
-                    command.OptimizationRunId, manifest.StartedAt);
+                UpdateRunManifest(runDir, manifest, i, currentBestCandidate?.CandidateId,
+                    seed.CandidateId, workingCandidateId: currentCandidate.CandidateId);
                 await AppendLearningsAsync(runDir, BuildFailedLearningsEntry(i, ex.Message));
                 priorLearnings = await ReadLearningsFileAsync(runDir);
                 consecutiveNoImprovement++;
@@ -208,8 +252,8 @@ public sealed partial class RunHarnessOptimizationCommandHandler
                 priorCandidateIds.Add(failed.CandidateId);
                 _logger.LogWarning(
                     "Iteration {Iteration}: evaluation exception — {Message}", i, ex.Message);
-                UpdateRunManifest(runDir, i, currentBestCandidate?.CandidateId,
-                    command.OptimizationRunId, manifest.StartedAt);
+                UpdateRunManifest(runDir, manifest, i, currentBestCandidate?.CandidateId,
+                    seed.CandidateId, workingCandidateId: currentCandidate.CandidateId);
                 await AppendLearningsAsync(runDir, BuildFailedLearningsEntry(i, ex.Message));
                 priorLearnings = await ReadLearningsFileAsync(runDir);
                 consecutiveNoImprovement++;
@@ -235,7 +279,7 @@ public sealed partial class RunHarnessOptimizationCommandHandler
             priorCandidateIds.Add(evaluated.CandidateId);
 
             var acceptedAsNewBest = false;
-            if (IsBetter(evaluated, currentBestCandidate, cfg.ScoreImprovementThreshold))
+            if (IsBetter(evaluated, toBeat, cfg.ScoreImprovementThreshold))
             {
                 var regressionCheck = _regressionService.Check(regressionSuite, evalResult);
                 if (regressionCheck.Passed)
@@ -244,6 +288,7 @@ public sealed partial class RunHarnessOptimizationCommandHandler
                         regressionSuite, evalResult, previousBestEvalResult, runDir, cancellationToken);
                     previousBestEvalResult = evalResult;
                     currentBestCandidate = evaluated;
+                    toBeat = evaluated;
                     acceptedAsNewBest = true;
                     _logger.LogInformation(
                         "Iteration {Iteration}: accepted as new best (pass rate: {PassRate:P2}, regression gate: {RegressionPassRate:P0})",
@@ -265,10 +310,11 @@ public sealed partial class RunHarnessOptimizationCommandHandler
             else
                 consecutiveNoImprovement++;
 
-            // Step 5: Persist run state and learnings
-            UpdateRunManifest(runDir, i, currentBestCandidate?.CandidateId,
-                command.OptimizationRunId, manifest.StartedAt);
+            // Step 5: Persist run state and learnings. The next proposal is built from this candidate, so it is the
+            // working candidate the manifest records for a resume.
             currentCandidate = evaluated;
+            UpdateRunManifest(runDir, manifest, i, currentBestCandidate?.CandidateId,
+                seed.CandidateId, workingCandidateId: currentCandidate.CandidateId);
 
             await AppendLearningsAsync(runDir, BuildLearningsEntry(i, proposal, evalResult, acceptedAsNewBest));
             priorLearnings = await ReadLearningsFileAsync(runDir);
@@ -287,21 +333,33 @@ public sealed partial class RunHarnessOptimizationCommandHandler
         // _candidateRepository.GetBestAsync selects purely by PassRate among all Evaluated
         // candidates and has no knowledge of regression-gate outcomes, so it can return a
         // candidate whose regression check FAILED. currentBestCandidate is only advanced inside
-        // the passed-gate branch above, so it is the only selection consistent with the run
-        // manifest's bestCandidateId and the documented promotion contract. If no candidate ever
-        // cleared the gate, this stays null and no _proposed/ snapshot is written — the correct,
-        // safe outcome rather than emitting a gate-failing (regressive) artifact.
-        var bestCandidate = currentBestCandidate;
+        // the passed-gate branch above (or restored from the manifest on resume), so it is the only
+        // selection consistent with the run manifest's bestCandidateId and the documented promotion
+        // contract. If no proposal beat the seed and cleared the gate, this stays null and no
+        // _proposed/ snapshot is written: the seed is the unchanged starting point, not a change to
+        // propose, and a gate-failing (regressive) artifact is never emitted.
+        return await CompleteRunAsync(
+            command.OptimizationRunId, runDir, currentBestCandidate, baseline.EvaluatedSeed?.BestScore,
+            executedIterations, earlyStopReason, cancellationToken);
+    }
+
+    // Writes the run's closing artifacts and result. bestCandidate is the gate-validated best (or null when no proposal
+    // was accepted), never the seed.
+    private async Task<OptimizationResult> CompleteRunAsync(
+        Guid optimizationRunId, string runDir, HarnessCandidate? bestCandidate, double? seedScore,
+        int iterationCount, string? earlyStopReason, CancellationToken ct)
+    {
         var proposedDir = Path.Combine(runDir, "_proposed");
         WriteProposedSnapshot(proposedDir, bestCandidate, _directoryCreator, _logger);
-        await WriteSummaryMarkdownAsync(runDir, command.OptimizationRunId, cancellationToken);
+        await WriteSummaryMarkdownAsync(runDir, optimizationRunId, ct);
 
         return new OptimizationResult
         {
-            OptimizationRunId = command.OptimizationRunId,
+            OptimizationRunId = optimizationRunId,
             BestCandidateId = bestCandidate?.CandidateId,
             BestScore = bestCandidate?.BestScore ?? 0.0,
-            IterationCount = executedIterations,
+            SeedScore = seedScore,
+            IterationCount = iterationCount,
             ProposedChangesPath = bestCandidate is not null ? proposedDir : string.Empty,
             EarlyStopReason = earlyStopReason,
         };
@@ -317,6 +375,16 @@ public sealed partial class RunHarnessOptimizationCommandHandler
 
         [JsonPropertyName("bestCandidateId")]
         public Guid? BestCandidateId { get; init; }
+
+        // The run's seed, so a resume reuses it rather than building and measuring a second one. Null in manifests
+        // written before #1077.
+        [JsonPropertyName("seedCandidateId")]
+        public Guid? SeedCandidateId { get; init; }
+
+        // The candidate the next proposal is built from: the latest evaluated one, or the seed. Null in manifests
+        // written before #1077.
+        [JsonPropertyName("workingCandidateId")]
+        public Guid? WorkingCandidateId { get; init; }
 
         [JsonPropertyName("startedAt")]
         public DateTimeOffset StartedAt { get; init; }

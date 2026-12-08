@@ -1,3 +1,4 @@
+using Domain.AI.Governance;
 using System.Linq;
 using Application.AI.Common.Interfaces.Orchestration.Magentic;
 using Domain.AI.Telemetry.Conventions;
@@ -141,7 +142,7 @@ public sealed class MagenticSpanEmitterTests
 
         var sanitizer = new Moq.Mock<Application.AI.Common.Interfaces.Governance.ICompositeResponseSanitizer>();
         sanitizer
-            .Setup(s => s.Sanitize("secret is AKIA<split>ABCDEFGHIJ123456", It.IsAny<string?>()))
+            .Setup(s => s.Sanitize("secret is AKIA<split>ABCDEFGHIJ123456", It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
             .Returns(Domain.AI.Governance.SanitizationResult.Clean("secret is AKIAABCDEFGHIJ123456"));
 
         MagenticSpanEmitter.EndWorkflowSpan(

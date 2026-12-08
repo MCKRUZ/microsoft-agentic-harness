@@ -10,6 +10,7 @@ using Domain.Common.Config;
 using Domain.Common.Config.AI;
 using Domain.Common.Config.AI.Governance;
 using Domain.Common.Config.MetaHarness;
+using Infrastructure.AI.Clients;
 using Infrastructure.AI.Embeddings;
 using Infrastructure.AI.Factories;
 using Infrastructure.AI.Helpers;
@@ -59,7 +60,8 @@ public static partial class DependencyInjection
         // #418: lets CapabilityEnforcer (Application layer, no filesystem access of its own) resolve
         // symlinks/junctions the same way SandboxedPathGuard does, so a DeniedPaths/AllowedPaths
         // comparison cannot be defeated by a link the sandbox itself would follow.
-        services.AddSingleton<IPathCanonicalizer, FileSystemPathCanonicalizer>();
+        // It gets the same roots so it can refuse a network path outside them before contacting it.
+        services.AddSingleton<IPathCanonicalizer>(_ => new FileSystemPathCanonicalizer(allowedBasePaths));
 
         // Boot-time assertion that the governance-state directory does not sit inside an allowed
         // base path. That geometry is a misconfiguration worth refusing on, but note what it does
@@ -318,17 +320,11 @@ public static partial class DependencyInjection
             case AIAgentFrameworkClientType.OpenAI:
                 // Endpoint is optional: blank → real OpenAI; set → an OpenAI-compatible gateway
                 // such as OpenRouter (https://openrouter.ai/api/v1).
-                services.AddSingleton(new OpenAIClient(
-                    new System.ClientModel.ApiKeyCredential(framework.ApiKey!),
-                    AgentFrameworkHelper.GetOpenAIClientOptions(
-                        framework.Endpoint, framework.EnablePromptCaching)));
+                services.AddSingleton<OpenAIClient>(CreateOpenAIClient(framework, disableProviderRetry: false));
 
-                services.AddKeyedSingleton(
+                services.AddKeyedSingleton<OpenAIClient>(
                     AgentFrameworkHelper.NoProviderRetryClientKey,
-                    (_, _) => new OpenAIClient(
-                        new System.ClientModel.ApiKeyCredential(framework.ApiKey!),
-                        AgentFrameworkHelper.GetOpenAIClientOptions(
-                            framework.Endpoint, framework.EnablePromptCaching, disableProviderRetry: true)));
+                    (_, _) => CreateOpenAIClient(framework, disableProviderRetry: true));
                 break;
 
             case AIAgentFrameworkClientType.AzureAIInference:
@@ -339,6 +335,16 @@ public static partial class DependencyInjection
                 // and caches them internally — no shared SDK singleton needed.
                 break;
         }
+    }
+
+    private static OpenAIClient CreateOpenAIClient(AgentFrameworkConfig framework, bool disableProviderRetry)
+    {
+        var credential = new System.ClientModel.ApiKeyCredential(framework.ApiKey!);
+
+        return framework.EnablePromptCaching
+            ? new PromptCachingOpenAIClient(credential, framework.Endpoint, disableProviderRetry)
+            : new OpenAIClient(credential, AgentFrameworkHelper.GetOpenAIClientOptions(
+                framework.Endpoint, disableProviderRetry: disableProviderRetry));
     }
 
     /// <summary>

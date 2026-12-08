@@ -148,5 +148,5 @@ public sealed record RememberMemoryRequest(string Key, string Content, string? E
 /// <c>"Persisted"</c> (stored, recallable), <c>"Quarantined"</c> (stored for audit, never
 /// recalled), or <c>"Rejected"</c> (not stored).
 /// </param>
-/// <param name="Reason">The gate's short, audit-safe explanation (e.g. <c>"trusted"</c>).</param>
+/// <param name="Reason">The gate's short, audit-safe explanation (e.g. <c>"trusted"</c> or <c>"unchecked"</c>).</param>
 public sealed record RememberMemoryResponse(string Outcome, string Reason);

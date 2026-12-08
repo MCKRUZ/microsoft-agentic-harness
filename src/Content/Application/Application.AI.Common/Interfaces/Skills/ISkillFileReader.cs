@@ -34,6 +34,12 @@ namespace Application.AI.Common.Interfaces.Skills;
 /// path would let a misconfigured root read as "this skill has no manifest", turning a security
 /// refusal into a silently empty skill set.
 /// </para>
+/// <para>
+/// <b>Unavailable is neither refused nor missing.</b> A path that belongs to the roots but cannot be
+/// checked right now throws <see cref="Exceptions.SkillPathUnavailableException"/> from every member,
+/// including the existence probes. Callers must leave out only the content it is about, and must not
+/// treat that content as deleted.
+/// </para>
 /// </remarks>
 public interface ISkillFileReader
 {
@@ -52,6 +58,7 @@ public interface ISkillFileReader
     /// traversal sequences, so a relative path must be resolved to an absolute one first.
     /// </exception>
     /// <exception cref="Exceptions.SkillPathRefusedException">The path is outside the skill content roots.</exception>
+    /// <exception cref="Exceptions.SkillPathUnavailableException">The path cannot be checked right now.</exception>
     /// <exception cref="FileNotFoundException">The path is permitted but names no file.</exception>
     /// <exception cref="IOException">The file exceeds the read size limit.</exception>
     string ReadText(string path);
@@ -71,6 +78,7 @@ public interface ISkillFileReader
     /// traversal sequences, so a relative path must be resolved to an absolute one first.
     /// </exception>
     /// <exception cref="Exceptions.SkillPathRefusedException">The path is outside the skill content roots.</exception>
+    /// <exception cref="Exceptions.SkillPathUnavailableException">The path cannot be checked right now.</exception>
     /// <exception cref="FileNotFoundException">The path is permitted but names no file.</exception>
     /// <exception cref="IOException">The file exceeds the read size limit.</exception>
     Task<string> ReadTextAsync(string path, CancellationToken cancellationToken = default);
@@ -85,6 +93,7 @@ public interface ISkillFileReader
     /// traversal sequences, so a relative path must be resolved to an absolute one first.
     /// </exception>
     /// <exception cref="Exceptions.SkillPathRefusedException">The path is outside the skill content roots.</exception>
+    /// <exception cref="Exceptions.SkillPathUnavailableException">The path cannot be checked right now.</exception>
     bool FileExists(string path);
 
     /// <summary>
@@ -97,6 +106,7 @@ public interface ISkillFileReader
     /// traversal sequences, so a relative path must be resolved to an absolute one first.
     /// </exception>
     /// <exception cref="Exceptions.SkillPathRefusedException">The path is outside the skill content roots.</exception>
+    /// <exception cref="Exceptions.SkillPathUnavailableException">The path cannot be checked right now.</exception>
     bool DirectoryExists(string path);
 
     /// <summary>
@@ -105,7 +115,8 @@ public interface ISkillFileReader
     /// <remarks>
     /// Subdirectories that the sandbox refuses — a junction pointing outside the skill roots, for
     /// example — are omitted rather than returned, so a caller walking the result cannot be led out
-    /// of the sandbox by following one.
+    /// of the sandbox by following one. Subdirectories that cannot be checked right now are returned,
+    /// so they do not look deleted. Any further question about one throws.
     /// </remarks>
     /// <param name="path">An absolute path inside a configured skill content root.</param>
     /// <returns>Absolute paths of the immediate subdirectories, empty when there are none.</returns>
@@ -114,6 +125,7 @@ public interface ISkillFileReader
     /// traversal sequences, so a relative path must be resolved to an absolute one first.
     /// </exception>
     /// <exception cref="Exceptions.SkillPathRefusedException">The path is outside the skill content roots.</exception>
+    /// <exception cref="Exceptions.SkillPathUnavailableException">The path cannot be checked right now.</exception>
     /// <exception cref="DirectoryNotFoundException">The path is permitted but names no directory.</exception>
     IReadOnlyList<string> EnumerateDirectories(string path);
 }

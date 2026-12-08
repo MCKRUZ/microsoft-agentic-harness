@@ -27,8 +27,8 @@ public sealed class MagenticSubscriberProgressTests
     {
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
         sanitizer
-            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>()))
-            .Returns((string content, string? _) => SanitizationResult.Clean(content.Replace("​", string.Empty)));
+            .Setup(s => s.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
+            .Returns((string content, string? _, SanitizationBudget? _) => SanitizationResult.Clean(content.Replace("​", string.Empty)));
         return sanitizer.Object;
     }
 
@@ -259,7 +259,7 @@ public sealed class MagenticSubscriberProgressTests
         // The progress line is a courtesy; the review is the control. A fault while sanitizing text for the
         // line must not be able to stop the human being asked.
         var throwing = new Mock<ICompositeResponseSanitizer>();
-        throwing.Setup(x => x.Sanitize(It.IsAny<string>(), It.IsAny<string?>())).Throws(new InvalidOperationException("scanner fault"));
+        throwing.Setup(x => x.Sanitize(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<SanitizationBudget?>())).Throws(new InvalidOperationException("scanner fault"));
         var notifier = new RecordingMagenticProgressNotifier();
         var subscriber = Build(notifier, out var bridge, sanitizer: throwing.Object);
         bridge.Setup(b => b.RequestPlanReviewAsync(It.IsAny<MagenticPlanReviewInput>(), It.IsAny<CancellationToken>()))

@@ -97,6 +97,60 @@ public sealed class DefaultContentRedactionFilterTests
         result.Should().Contain("[REDACTED]");
     }
 
+    /// <summary>
+    /// Ordinary code whose member name is a credential setting, assigned or compared with a value that
+    /// is language syntax rather than a credential. Logs, traces and audit files quote code like this,
+    /// and the reader needs it intact.
+    /// </summary>
+    [Theory]
+    [InlineData("options.Password = default;")]
+    [InlineData("string? accessToken = null;")]
+    [InlineData("var apiKey = await GetKeyAsync();")]
+    [InlineData("if (accessToken == null) return;")]
+    [InlineData("public string ApiKey => _options.ApiKey;")]
+    [InlineData("SecretKey = new SecretKeyOptions(),")]
+    [InlineData("pwd = null;")]
+    [InlineData("bool hasPassword = false;")]
+    [InlineData("Password = default!;")]
+    [InlineData("await client.GetAsync(uri, accessToken: default);")]
+    [InlineData("options.ApiKey = new();")]
+    [InlineData("var accessToken = default(string);")]
+    [InlineData("var accessToken = default(byte[]);")]
+    [InlineData("if (apiKey !== null) return;")]
+    [InlineData("Password = new SecureString();")]
+    public void Redact_Generic_OrdinaryCodeWithCredentialSettingName_IsUnchanged(string line)
+    {
+        _filter.Redact(line, [RedactionCategory.Generic]).Should().Be(line);
+    }
+
+    /// <summary>Credentials in the shapes connection strings, configuration, logs and code carry them.</summary>
+    [Theory]
+    [InlineData("Password=hunter2", "hunter2")]
+    [InlineData("Server=db;User Id=admin;Password=Sup3rS3cret;Encrypt=true", "Sup3rS3cret")]
+    [InlineData("Server=db;Password=null;Database=app", "Password=null")]
+    [InlineData("pwd=correct-horse;", "correct-horse")]
+    [InlineData("DefaultEndpointsProtocol=https;AccountKey=abc123def456==;EndpointSuffix=core", "abc123def456==")]
+    [InlineData("access_token: \"ya29.a0AfH6SMBx\"", "ya29.a0AfH6SMBx")]
+    [InlineData("secret_key=wJalrXUtnFEMIK7MDENG", "wJalrXUtnFEMIK7MDENG")]
+    [InlineData("user=bob password=hunter2 status=ok", "hunter2")]
+    [InlineData("Password=Default!2024", "Default!2024")]
+    [InlineData("Password = defaultpass", "defaultpass")]
+    [InlineData("access_token=null!x7Kq", "null!x7Kq")]
+    [InlineData("secret_key=True,xyz", "True,xyz")]
+    [InlineData("api_key => \"sk-abcdef123456\"", "sk-abcdef123456")]
+    [InlineData("access_token := tok_9f8e7d6c", "tok_9f8e7d6c")]
+    [InlineData("apiKey==abc123def", "abc123def")]
+    [InlineData("Password==hunter2", "hunter2")]
+    [InlineData("pwd=>hunter2", "hunter2")]
+    [InlineData("api_key = new(sk-abcdef123456", "sk-abcdef123456")]
+    [InlineData("if (accessToken !== \"ya29.a0AfH6SMBx\")", "ya29.a0AfH6SMBx")]
+    [InlineData("secret_key===hunter2abc", "hunter2abc")]
+    [InlineData("access_token = default(byte[])hunter2", "hunter2")]
+    public void Redact_Generic_CredentialValue_IsRedacted(string line, string value)
+    {
+        _filter.Redact(line, [RedactionCategory.Generic]).Should().NotContain(value);
+    }
+
     [Theory]
     // Each case is two literal fragments, concatenated only at runtime in the method body below —
     // never a single source literal shaped like a real credential. GitHub push-protection's secret
@@ -137,11 +191,7 @@ public sealed class DefaultContentRedactionFilterTests
         result.Should().NotContain("aBcD%2FeF9xyz");
         result.Should().Contain("[REDACTED]");
         // The non-secret grant parameter is left alone under this rule specifically — only sig is a
-        // credential to the Generic category. This does NOT guarantee sv=/se='s date-shaped values
-        // survive redaction in general: with RedactionCategory.Phone also enabled (LogRecordRedactionProcessor
-        // falls back to every category when none are configured), the pre-existing Phone rule matches
-        // "2021-08-06"/"2026-01-01" too and redacts them — over-redaction, not a security gap, but
-        // this test's own claim is scoped to Generic alone, not a blanket "left alone" guarantee.
+        // credential to the Generic category. This test's claim is scoped to Generic alone.
         result.Should().Contain("sp=rwdlac");
     }
 
@@ -280,5 +330,27 @@ public sealed class DefaultContentRedactionFilterTests
         var result = _filter.Redact("api_key=[REDACTED:VendorApiKey]", [RedactionCategory.Generic]);
 
         result.Should().Be("api_key=[REDACTED:VendorApiKey]");
+    }
+
+    /// <summary>
+    /// The number rules are skipped for a text with no digit and no colon, so none of them may match one. The text holds
+    /// every character that is neither, then long runs of each letter, then groups of letters joined by each common
+    /// separator: the shapes of an id made only of letters.
+    /// </summary>
+    [Fact]
+    public void NumberRules_TextWithoutDigitOrColon_MatchNothing()
+    {
+        var everyCharacter = new string(Enumerable.Range(0, char.MaxValue + 1)
+            .Select(code => (char)code)
+            .Where(character => !char.IsDigit(character) && character != ':')
+            .ToArray());
+        var letterRuns = string.Concat(Enumerable.Range('A', 26).Concat(Enumerable.Range('a', 26))
+            .Select(code => new string((char)code, 40) + " "));
+        var separatedGroups = string.Concat(" -./_,;+()\t\n".Select(separator =>
+            string.Join(separator, "ABCD", "abcd", "AbCdEf", "XYZW", "abcdef", "ABCDEF") + " "));
+        var text = everyCharacter + letterRuns + separatedGroups;
+
+        DefaultContentRedactionFilter.NumberRulePatterns.Should().NotBeEmpty()
+            .And.NotContain(pattern => pattern.IsMatch(text));
     }
 }

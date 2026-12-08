@@ -1,4 +1,7 @@
+using System.Text.Json;
 using Application.AI.Common.Evaluation.Interfaces;
+using Application.AI.Common.Evaluation.Models;
+using Domain.AI.Evaluation;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -45,5 +48,27 @@ public sealed class EvalRunnerValidateOnBuildTests
         // RunEvalSuiteCommandHandler; AddEvaluationDependencies (called after) must win here.
         provider.GetRequiredService<IEvalRunner>()
             .Should().BeOfType<Infrastructure.AI.Evaluation.Runners.EvalRunner>();
+    }
+
+    [Fact]
+    public async Task EvalRunnerComposition_GroundedAnswer_FindsHowTheFileToolResolvesPaths()
+    {
+        // The metric takes the last registered file service. If this host's graph ended with one that cannot say which
+        // base folder it uses, every grounded_answer case would warn as misconfigured.
+        using var provider = EvalRunnerTestComposition.BuildServices().BuildServiceProvider();
+        var metric = provider.GetServices<IEvalMetric>().OfType<IToolEvidenceMetric>().Single(m => m.Key == "grounded_answer");
+
+        var score = await metric.ScoreAsync(
+            new EvalCase { Id = "c", Input = "in", ExpectedOutput = "417", MetricSpecs = [] },
+            new AgentInvocationResult { Success = true, Output = "ANSWER: 417" },
+            evidence: null,
+            new MetricSpec
+            {
+                MetricKey = "grounded_answer",
+                Parameters = new Dictionary<string, string> { ["allowed_root"] = Path.GetTempPath(), ["expected_source"] = "a.cs" }
+            },
+            CancellationToken.None);
+
+        JsonDocument.Parse(score.Reasoning!).RootElement.TryGetProperty("error", out _).Should().BeFalse(score.Reasoning);
     }
 }

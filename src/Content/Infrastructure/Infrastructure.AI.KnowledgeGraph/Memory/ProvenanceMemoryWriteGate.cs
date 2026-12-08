@@ -26,6 +26,13 @@ namespace Infrastructure.AI.KnowledgeGraph.Memory;
 /// </list>
 /// </para>
 /// <para>
+/// With no scanner that really inspects input — none registered, or the stand-in a host registers when
+/// prompt-injection detection is off (<see cref="IPromptInjectionScanner.InspectsInput"/> is
+/// <see langword="false"/>) — the gate runs in degraded mode: facts are still persisted as trusted, but the
+/// decision and audit say <c>"unchecked"</c> rather than <c>"trusted"</c>, and a warning is logged at
+/// construction, so an unchecked fact is never recorded as a checked one.
+/// </para>
+/// <para>
 /// The deterministic injection scan is the always-on protection; the intent check is an opt-in seam.
 /// No candidate content is ever written to logs or the audit chain — only the key, entity type, and
 /// classification — so the audit trail cannot leak sensitive or attacker-controlled text.
@@ -51,8 +58,8 @@ public sealed class ProvenanceMemoryWriteGate : IMemoryWriteGate
     /// <param name="intentClassifier">The intent ("Task Adherence") check; a fail-open no-op by default.</param>
     /// <param name="config">Application configuration (memory guard thresholds, provenance toggle).</param>
     /// <param name="logger">Logger for gate decisions and degraded-mode warnings.</param>
-    /// <param name="scanner">Deterministic prompt-injection scanner. When absent, the gate cannot
-    /// classify injection and treats content as trusted (degraded mode), logged as a warning.</param>
+    /// <param name="scanner">Deterministic prompt-injection scanner. When absent, or when it does not inspect
+    /// input, the gate cannot classify injection and runs in degraded mode (see the class remarks).</param>
     /// <param name="audit">Tamper-evident governance audit chain. Falls back to structured logging when absent.</param>
     public ProvenanceMemoryWriteGate(
         IProvenanceStamper provenanceStamper,
@@ -71,15 +78,17 @@ public sealed class ProvenanceMemoryWriteGate : IMemoryWriteGate
         _intentClassifier = intentClassifier;
         _config = config;
         _logger = logger;
-        _scanner = scanner;
+        // A scanner that does not inspect input reports every input clean; its answer is not a check.
+        _scanner = scanner is { InspectsInput: true } ? scanner : null;
         _audit = audit;
 
-        if (scanner is null)
+        if (_scanner is null)
         {
             _logger.LogWarning(
-                "Memory write gate constructed without a prompt-injection scanner; injection " +
-                "classification is disabled and facts will be treated as trusted. Wire " +
-                "IPromptInjectionScanner (register the governance layer) to enable full protection.");
+                "Memory write gate constructed without a prompt-injection scanner that inspects input; " +
+                "injection classification is disabled and facts will be persisted as trusted but recorded " +
+                "as unchecked. Register the governance layer and enable prompt-injection detection " +
+                "(AppConfig:AI:Governance:EnablePromptInjectionDetection) to enable full protection.");
         }
     }
 
@@ -97,8 +106,9 @@ public sealed class ProvenanceMemoryWriteGate : IMemoryWriteGate
         if (!guard.Enabled)
             return MemoryWriteDecision.Allow();
 
-        var scan = _scanner?.Scan(content ?? string.Empty) ?? InjectionScanResult.Clean();
-        var (outcome, classification) = ClassifyInjection(scan, guard);
+        var (outcome, classification) = _scanner is null
+            ? (InjectionOutcome.Allow, "unchecked")
+            : ClassifyInjection(_scanner.Scan(content ?? string.Empty), guard);
 
         // Reject: never persist content that trips the reject threshold; audit only the decision.
         if (outcome == InjectionOutcome.Reject)

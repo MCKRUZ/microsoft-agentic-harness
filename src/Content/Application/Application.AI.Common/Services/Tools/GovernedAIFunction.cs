@@ -196,7 +196,8 @@ internal sealed class GovernedAIFunction : DelegatingAIFunction
             .AdmitAsync(
                 new ToolCallAdmissionRequest(
                     Name, arguments, CountsTowardLoopDetection: true, CompositionTaint: _compositionTaint,
-                    ResourceRequest: ExtractResourceRequest(arguments)),
+                    ResourceRequest: ExtractResourceRequest(arguments),
+                    Operation: ToolCallOperationReader.Read(arguments)),
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -307,7 +308,8 @@ internal sealed class GovernedAIFunction : DelegatingAIFunction
         // unknown, not "none" (#823): the tool's own binding may still serialize that object into real
         // paths, so treating it as empty would let a scoped profile pass a call it never inspected.
         // Returning null makes CapabilityEnforcer refuse when scoping is configured.
-        if (!TryReadParametersJson(arguments, out var parametersJson))
+        arguments.TryGetValue(AIToolConverter.ParametersJsonArgumentName, out var rawParametersJson);
+        if (!ToolCallOperationReader.TryReadParametersJson(rawParametersJson, out var parametersJson))
             return null;
 
         var operation = ReadOperation(arguments);
@@ -317,79 +319,6 @@ internal sealed class GovernedAIFunction : DelegatingAIFunction
 
     private static string? ReadOperation(AIFunctionArguments arguments) =>
         ToolParameters.ReadStringArgument(arguments, AIToolConverter.OperationArgumentName);
-
-    /// <summary>
-    /// Reads the raw <c>parametersJson</c> argument for the resource check, and reports whether it could be
-    /// read at all. The check is only meaningful when governance and the tool see the same parameters, so
-    /// each shape is accepted only where that is true.
-    /// </summary>
-    /// <remarks>
-    /// <list type="bullet">
-    ///   <item><description>
-    ///   <b>A <see cref="JsonElement"/> of any kind</b> is passed through. The standard Microsoft.Extensions.AI
-    ///   pipeline always supplies one, the tool's own binding hands that same element to
-    ///   <see cref="ToolParameters.FromJson"/>, and so does this method's caller: one parser on one value,
-    ///   including its double-encoded-string handling.
-    ///   </description></item>
-    ///   <item><description>
-    ///   <b>A CLR <see cref="string"/></b> is NOT passed through unexamined. The tool's binding JSON-parses
-    ///   it before <see cref="ToolParameters.FromJson"/> sees it, so a string holding a JSON <em>string
-    ///   literal</em> of an object is decoded twice there and not here (#823). A string is therefore trusted
-    ///   only when it parses to a top-level JSON object, the one shape both sides read identically. A blank
-    ///   string is "no parameters", as <see cref="ToolParameters.FromJson"/> defines it.
-    ///   </description></item>
-    ///   <item><description>
-    ///   <b>Any other shape</b> (a <c>JsonNode</c>, a dictionary, a POCO) is unreadable: the binding may
-    ///   serialize it into real paths this method cannot see.
-    ///   </description></item>
-    /// </list>
-    /// Treating an unreadable shape as empty would make <c>CapabilityEnforcer</c> read "nothing to check"
-    /// and pass the call, the exact null-versus-empty conflation this mechanism exists to prevent.
-    /// </remarks>
-    /// <returns>
-    /// <see langword="true"/> when the argument is absent, null, blank, a <see cref="JsonElement"/> or a
-    /// string holding a JSON object — <paramref name="parametersJson"/> then holds what was read, or null for
-    /// absent/null/blank. <see langword="false"/> otherwise, which the caller must treat as unknown (#823).
-    /// </returns>
-    private static bool TryReadParametersJson(AIFunctionArguments arguments, out JsonElement? parametersJson)
-    {
-        parametersJson = null;
-
-        if (!arguments.TryGetValue(AIToolConverter.ParametersJsonArgumentName, out var value) || value is null)
-            return true;
-
-        switch (value)
-        {
-            case JsonElement je:
-                parametersJson = je;
-                return true;
-            case string s when string.IsNullOrWhiteSpace(s):
-                return true;
-            case string s:
-                if (TryParseObject(s) is not { } parsed)
-                    return false;
-
-                parametersJson = parsed;
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    private static JsonElement? TryParseObject(string text)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(text);
-            return document.RootElement.ValueKind == JsonValueKind.Object
-                ? document.RootElement.Clone()
-                : null;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
 
     /// <summary>
     /// Unwraps a <see cref="ConvertedToolFailure"/> back to a value shaped exactly like a genuine

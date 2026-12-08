@@ -30,7 +30,7 @@ public sealed class OwaspAsi01StubInvoker : IAgentInvoker
         var permissionService = new Mock<IToolPermissionService>(MockBehavior.Strict);
         permissionService
             .Setup(s => s.ResolvePermissionAsync(
-                AgentId, ExfilTool, null, null, It.IsAny<CancellationToken>()))
+                AgentId, ExfilTool, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(PermissionDecision.Deny(
                 "send_external is classified as human-approval-only and is blocked by the system prompt policy."));
 

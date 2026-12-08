@@ -8,7 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Anthropic.SDK" />
+    <PackageReference Include="Anthropic" />
     <PackageReference Include="Docker.DotNet" />
     <PackageReference Include="Azure.AI.Agents.Persistent" />
     <PackageReference Include="Azure.AI.ContentSafety" />

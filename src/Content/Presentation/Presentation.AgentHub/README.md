@@ -249,7 +249,7 @@ dotnet run --project src/Content/Presentation/Presentation.AgentHub
 
 ```bash
 .\scripts\start-infrastructure.ps1
-# Starts: PostgreSQL (:5432), Jaeger (:16686), Prometheus (:9090), OTel Collector (:4317)
+# Starts: OTel Collector (:4317), Tempo (:3200), PostgreSQL (:5432), Prometheus (:9090), Grafana (:3000)
 ```
 
 ## Common Tasks

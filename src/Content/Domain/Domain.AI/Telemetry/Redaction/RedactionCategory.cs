@@ -19,13 +19,13 @@ public enum RedactionCategory
     /// <summary>Email addresses (RFC 5322 simplified).</summary>
     Email = 0,
 
-    /// <summary>Phone numbers (E.164 + common North-American formats).</summary>
+    /// <summary>Phone numbers, and other numbers in no format a rule recognises.</summary>
     Phone = 1,
 
     /// <summary>US Social Security Numbers.</summary>
     Ssn = 2,
 
-    /// <summary>Credit-card primary account numbers (PAN) — broad Luhn-ish pattern.</summary>
+    /// <summary>Credit-card primary account numbers (PAN) — 13 or more digits. With unusual separators, they must also pass the Luhn check.</summary>
     CreditCard = 3,
 
     /// <summary>IPv4 and IPv6 addresses.</summary>

@@ -708,6 +708,26 @@ public sealed class CapabilityMatchSupervisorTests : IDisposable
     }
 
     [Fact]
+    public async Task DelegateAsync_WhileATurnIsBeingScored_MarksTheScoringCopyIncomplete()
+    {
+        // The supervisor runs the subagent itself, so its tool calls never reach the turn being scored.
+        _agentFactoryMock
+            .Setup(f => f.CreateAgentAsync(It.IsAny<AgentExecutionContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new TestableAIAgent("done"));
+
+        var (result, evidence) = await ToolCallEvidenceCapture.RunAsync(async () =>
+        {
+            var capture = ToolCallEvidenceCapture.ClaimCurrent()!;
+            var delegated = await _supervisor.DelegateAsync("task", ["tool_a"], AutonomyLevel.Supervised);
+            capture.Record([], []);
+            return delegated;
+        });
+
+        result.IsSuccess.Should().BeTrue();
+        evidence!.Gaps.Should().Be(Application.AI.Common.Evaluation.Models.ToolCallEvidenceGaps.UnseenWork);
+    }
+
+    [Fact]
     public async Task DelegateAsync_RunsSubagentAndReturnsItsRealOutput()
     {
         // Regression for the inert delegation executor (GitHub #96, Issue 2): the supervisor

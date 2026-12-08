@@ -3,6 +3,7 @@ using System.Diagnostics.Metrics;
 using System.Text;
 using System.Text.Json;
 using Application.AI.Common.Categorization;
+using Application.AI.Common.Evaluation.Models;
 using Application.AI.Common.Exceptions;
 using Application.AI.Common.Helpers;
 using Application.AI.Common.Interfaces;
@@ -114,6 +115,11 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 		// stored (#964). First, before either branch below, so no path runs the model on an unstored message.
 		await AgentTurnAdmission.AdmitCurrentAsync(cancellationToken);
 
+		// Claimed before the agent runs, and on every path, so no turn nested inside this one can claim it instead.
+		// Null unless a scorer is waiting. Only a completed single-agent turn records into it; a turn that fails after
+		// the agent started leaves what the agent was watched doing.
+		var evidenceCapture = ToolCallEvidenceCapture.ClaimCurrent();
+
 		// Hoisted above the try so a failure caught below still reports which skill(s) this turn was
 		// attempting to run under (#695) — attribution matters for a failed outcome too, not only a
 		// successful one. Stays empty if the turn fails before resolution reaches it.
@@ -204,11 +210,15 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 
 			object? response;
 			IReadOnlyList<ToolExchange> toolExchanges;
+			IEnumerable<AIContent> toolContents;
 			var turnSw = Stopwatch.StartNew();
 
 			// Begin rather than assign-and-null: nulling on teardown would disarm whatever an
 			// enclosing flow had armed, leaving the outer call ungoverned for the rest of its life.
+			// Watched for the whole run, so a turn that fails partway still shows what it did. Null still matters: it keeps
+			// this turn's agent from reporting into a capture an enclosing turn is watching with.
 			using (ToolAdmissionAccessor.Begin(_admissionPipeline))
+			using (ToolCallEvidenceCapture.Watch(evidenceCapture, agent, messages))
 			{
 				try
 				{
@@ -224,16 +234,18 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 					var streamSink = AgentTurnStreamSink.Current;
 					if (streamSink is not null)
 					{
-						var (text, exchanges) = await RunStreamingTurnAsync(
+						var (text, exchanges, contents) = await RunStreamingTurnAsync(
 							agent, messages, streamSink, _redactor, _logger, runCts.Token);
 						response = text;
 						toolExchanges = exchanges;
+						toolContents = contents;
 					}
 					else
 					{
 						var agentResponse = await agent.RunAsync(messages, cancellationToken: runCts.Token);
 						response = agentResponse;
 						toolExchanges = ToolCallTranscriptExtractor.Extract(agentResponse, _logger);
+						toolContents = agentResponse.Messages.SelectMany(message => message.Contents);
 					}
 
 					turnSw.Stop();
@@ -316,16 +328,23 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 			RecordTurnCompletionMetrics(
 				request.AgentName, request.TurnNumber, turnSw.Elapsed, usage.InputTokens, usage.OutputTokens, usage.CostUsd);
 
-			return new AgentTurnResult
+			var governance = _admissionPipeline.GetTrace();
+
+			var completed = new AgentTurnResult
 			{
 				Success = true,
 				Response = responseText,
 				UpdatedHistory = updatedHistory,
 				ToolsInvoked = toolsInvoked,
 				ToolCalls = toolCalls,
-				Governance = _admissionPipeline.GetTrace(),
-				SkillIds = skillIds
+				Governance = governance,
+				SkillIds = skillIds,
+				SkillActivity = TurnSkillActivityBuilder.BuildCompleted(toolExchanges, governance)
 			}.WithUsage(usage);
+
+			// Last, once nothing in the turn can fail: a turn recorded here counts as completed.
+			evidenceCapture?.Record(toolExchanges, toolContents);
+			return completed;
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 		{
@@ -357,12 +376,14 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 		catch (Exception ex) when (FindConfigurationError(ex) is { } configError)
 		{
 			_logger.LogError(ex,
-				"Agent {AgentName} turn {TurnNumber} failed — AI provider not configured",
+				"Agent {AgentName} turn {TurnNumber} failed — the host is not configured to run it",
 				request.AgentName, request.TurnNumber);
 
 			RecordTurnError(request.AgentName);
 
-			return await FailedTurnAsync(request, skillIds, takenUsage, assistantRowWritten, configError.Message, AgentTurnErrorKind.Configuration);
+			return await FailedTurnAsync(
+				request, skillIds, takenUsage, assistantRowWritten, DescribeConfigurationError(configError, request.AgentName),
+				AgentTurnErrorKind.Configuration);
 		}
 		catch (Exception ex)
 		{
@@ -406,8 +427,11 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 	/// in <c>update.Contents</c> and feeds them through the identical
 	/// <see cref="ToolCallTranscriptExtractor"/> pairing logic — one extraction algorithm, two content
 	/// sources, so the two paths cannot silently diverge on how a call is paired to its result.
+	/// It returns those contents too, with anything else that might show tool use, such as an approval request.
+	/// A scorer needs them to tell whether the exchanges show everything.
 	/// </remarks>
-	private static async Task<(string Text, IReadOnlyList<ToolExchange> ToolExchanges)> RunStreamingTurnAsync(
+	private static async Task<(string Text, IReadOnlyList<ToolExchange> ToolExchanges, IReadOnlyList<AIContent> Contents)>
+		RunStreamingTurnAsync(
 		AIAgent agent,
 		IReadOnlyList<ChatMessage> messages,
 		IAgentTurnStreamSink sink,
@@ -436,17 +460,14 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 			{
 				await EmitToolCallActivityAsync(content, orderedSink, redactor, logger, cancellationToken);
 
-				if (content is FunctionCallContent or FunctionResultContent)
+				if (ToolCallEvidence.CanShowToolUse(content))
 					capturedContents.Add(content);
 			}
 		}
 
-		var toolExchanges = capturedContents.Count == 0
-			? []
-			: ToolCallTranscriptExtractor.Extract(
-				[new ChatMessage(ChatRole.Assistant, capturedContents)], logger);
+		var toolExchanges = ToolCallTranscriptExtractor.ExtractFromContents(capturedContents, logger);
 
-		return (builder.ToString(), toolExchanges);
+		return (builder.ToString(), toolExchanges, capturedContents);
 	}
 
 	/// <summary>
@@ -741,15 +762,39 @@ public partial class ExecuteAgentTurnCommandHandler : IRequestHandler<ExecuteAge
 	}
 
 	/// <summary>
-	/// Walks the exception chain for an <see cref="AiProviderNotConfiguredException"/> so a
-	/// provider-misconfiguration is classified even when the agent pipeline wraps it.
+	/// Finds a setup problem the operator can fix and whose message is written to be shown, even when the agent
+	/// pipeline wraps it. An <see cref="AiProviderNotConfiguredException"/> anywhere among the causes comes first.
+	/// Otherwise, it is a <see cref="SkillNotFoundException"/> in the chain of inner exceptions, for a skill the agent
+	/// needs that is not in this host's skill paths. Anything else stays a generic internal error.
 	/// </summary>
-	private static AiProviderNotConfiguredException? FindConfigurationError(Exception? ex)
+	private static Exception? FindConfigurationError(Exception? ex)
 	{
+		if (AiProviderNotConfiguredException.FindIn(ex) is { } settingsError)
+			return settingsError;
+
 		for (; ex is not null; ex = ex.InnerException)
-			if (ex is AiProviderNotConfiguredException configError)
-				return configError;
+			if (ex is SkillNotFoundException)
+				return ex;
 		return null;
+	}
+
+	/// <summary>
+	/// The message a configuration error reports. A name no agent answers to is read as a skill id (see
+	/// <see cref="AgentDefinition.ResolveSkillIds"/>), so when it matches neither, the factory's "Skill 'X' not found"
+	/// blamed a skill for what was really a mistyped or undiscovered agent (#1071). Both registries are asked again
+	/// here, so a missing skill that a real agent or skill depends on still reports that skill.
+	/// </summary>
+	private string DescribeConfigurationError(Exception configError, string agentName)
+	{
+		if (configError is SkillNotFoundException
+			&& _agentRegistry.TryGet(agentName) is null
+			&& _skillRegistry.TryGet(agentName) is null)
+		{
+			return $"No agent or skill named '{agentName}' was found. Check that it is in this host's agent paths " +
+				"(AI:Agents) or skill paths (AI:Skills).";
+		}
+
+		return configError.Message;
 	}
 
 

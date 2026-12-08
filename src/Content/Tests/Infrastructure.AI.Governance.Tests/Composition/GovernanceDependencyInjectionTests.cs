@@ -191,6 +191,31 @@ public sealed class GovernanceDependencyInjectionTests
             "a bare GovernanceConfig has EnableResponseSanitization=true and must not silently wire the no-op chain");
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void AddGovernance_ScannerSaysItInspectsInputOnlyWhenDetectionIsOn(bool enabled, bool detection)
+    {
+        // Skill-evidence capture asks the scanner, not the setting, whether text was checked, because the
+        // setting can be reloaded after the scanner was chosen here. Every registration path must answer.
+        var config = new GovernanceConfig
+        {
+            Enabled = enabled,
+            EnablePromptInjectionDetection = detection,
+            EnableMcpSecurity = false,
+            EnableResponseSanitization = false,
+        };
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddGovernance(config);
+
+        using var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<IPromptInjectionScanner>().InspectsInput.Should().Be(detection);
+    }
+
     // The control: every flag off must still resolve the no-op set via AddGovernance.
     [Fact]
     public void AddGovernance_AllFlagsOff_ResolvesNoOpResponseSanitizer()

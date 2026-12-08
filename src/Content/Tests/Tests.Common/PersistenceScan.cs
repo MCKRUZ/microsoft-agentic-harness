@@ -150,11 +150,6 @@ public static class PersistenceScan
     /// <summary>ADO.NET's provider-neutral base types: any member is persistence.</summary>
     private const string AdoNetPrefix = "System.Data.Common.Db";
 
-    private static readonly Dictionary<ushort, OperandType> Operands = typeof(OpCodes)
-        .GetFields(BindingFlags.Public | BindingFlags.Static)
-        .Select(f => (OpCode)f.GetValue(null)!)
-        .ToDictionary(o => unchecked((ushort)o.Value), o => o.OperandType);
-
     /// <summary>
     /// The compiled output of every production project under <paramref name="contentRoot"/>, built in the same
     /// configuration as the calling test. Throws when one is missing: a guard that silently scanned fewer
@@ -259,7 +254,7 @@ public static class PersistenceScan
     }
 
     /// <summary>A type definition's name with its declaring types, joined with <c>+</c> as a signature names it.</summary>
-    private static string NestedName(MetadataReader reader, TypeDefinitionHandle handle)
+    internal static string NestedName(MetadataReader reader, TypeDefinitionHandle handle)
     {
         var definition = reader.GetTypeDefinition(handle);
         if (!definition.GetDeclaringType().IsNil)
@@ -288,8 +283,8 @@ public static class PersistenceScan
         return (assembly, string.IsNullOrEmpty(ns) ? name : ns + "." + name);
     }
 
-    /// <summary>Decodes a field signature into the types it names, without loading the assemblies that define them.</summary>
-    private sealed class ShapeProvider(string self) : ISignatureTypeProvider<TypeShape, object?>
+    /// <summary>Decodes a signature into the types it names, without loading the assemblies that define them.</summary>
+    internal sealed class ShapeProvider(string self) : ISignatureTypeProvider<TypeShape, object?>
     {
         private static TypeShape Leaf(string assembly, string name) => new(assembly, name, [], false);
 
@@ -401,23 +396,14 @@ public static class PersistenceScan
         if (method.RelativeVirtualAddress == 0)
             return;
 
-        var il = pe.GetMethodBody(method.RelativeVirtualAddress).GetILReader();
-        while (il.RemainingBytes > 0)
+        foreach (var instruction in IlInstructions.Decode(pe.GetMethodBody(method.RelativeVirtualAddress)))
         {
-            ushort code = il.ReadByte();
-            if (code == 0xFE)
-                code = (ushort)(0xFE00 | il.ReadByte());
-
-            var operand = Operands[code];
-            if (operand == OperandType.InlineMethod)
-            {
-                var token = MetadataTokens.EntityHandle(il.ReadInt32());
-                if (Target(reader, token, self) is { } target)
-                    Record(reader, token, target, production, builder);
+            if (instruction.Kind != OperandType.InlineMethod)
                 continue;
-            }
 
-            Skip(ref il, operand);
+            var token = MetadataTokens.EntityHandle(instruction.Operand);
+            if (Target(reader, token, self) is { } target)
+                Record(reader, token, target, production, builder);
         }
     }
 
@@ -534,21 +520,5 @@ public static class PersistenceScan
         var ns = reader.GetString(definition.Namespace);
         var name = reader.GetString(definition.Name);
         return string.IsNullOrEmpty(ns) ? name : ns + "." + name;
-    }
-
-    private static void Skip(ref BlobReader il, OperandType operand)
-    {
-        var size = operand switch
-        {
-            OperandType.InlineNone => 0,
-            OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
-            OperandType.InlineVar => 2,
-            OperandType.InlineI8 or OperandType.InlineR => 8,
-            OperandType.InlineSwitch => 4 * il.ReadInt32(),
-            _ => 4,
-        };
-
-        for (var i = 0; i < size; i++)
-            il.ReadByte();
     }
 }

@@ -170,9 +170,11 @@ collector). In this harness the two tiers are:
   `ConfigureServices`). The file branches by entry assembly:
   - `AddWebTelemetry` ALSO registers `AddAspNetCoreInstrumentation`,
     Kestrel + ASP.NET Core hosting meters, and the Prometheus exporter.
-  - `AddDesktopTelemetry` (used by `Presentation.ConsoleUI`) does NOT add
+  - `AddDesktopTelemetry` (every host not in `WebTelemetryProjects`:
+    ConsoleUI, EvalRunner, ExecutionApi, FoundryHost) does NOT add
     those — ASP.NET Core spans/metrics will not appear from a desktop
-    entry point, by design.
+    entry point, by design. It does add the same OTLP exporters as the
+    web branch, so console traces and metrics reach the Collector.
 
   **Template consumers do not modify this file.**
 - **Finalization / extension (configurable)**:
@@ -318,9 +320,9 @@ it is attached. The eleven `RedactionCategory` values:
 | Category | Masks |
 |---|---|
 | `Email` | Email addresses (RFC 5322 simplified) |
-| `Phone` | E.164 + North-American phone numbers |
+| `Phone` | Phone numbers, and any other four or more digits. While every number category is on, plain JSON numbers, dates, times, versions and hex ids are left to the other rules, and a plain JSON number whose name ends in a word for a secret (a PIN, code or key) becomes `null` |
 | `Ssn` | US Social Security Numbers |
-| `CreditCard` | Credit-card PANs (broad, Luhn-ish) |
+| `CreditCard` | Credit-card PANs: 13 or more digits, Luhn-checked when the separators are unusual |
 | `IpAddress` | IPv4 / IPv6 addresses |
 | `AwsKey` | AWS access-key ids (`AKIA…`, `ASIA…`, …) |
 | `VendorApiKey` | OpenAI (`sk-…`), GitHub (`ghp_…`, `github_pat_…`) and Slack (`xox…-`, `xapp-…`) tokens |
@@ -333,13 +335,13 @@ The filter is intentionally noisy: a false positive that masks a benign string
 is acceptable; a false negative that leaks a credit-card number into a span is
 not. The exception is the identifiers with check digits (`Iban`,
 `EuNationalId`): they are redacted only when their check digits hold, because
-their shapes alone match ordinary product and reference codes. They run before
-the broad digit rules, so a genuine one is tagged by what it is.
+their shapes alone match ordinary product and reference codes. They are listed
+before the broad digit rules, so when both match, a genuine one is tagged by what
+it is.
 
 **What no pattern catches.** Names and postal addresses have no reliable
 shape, and purely numeric national ids (a German tax id, a Dutch BSN, a Polish
-PESEL) look like any other number; the last are masked, untagged, by the broad
-digit rules. A deployment that must redact names or addresses registers its own
+PESEL) look like any other number, so no rule here recognises them as ids. A deployment that must redact names or addresses registers its own
 `IContentRedactionFilter` (a named-entity recogniser, Azure AI Language PII
 detection) before the harness's: the default is registered with
 `TryAddSingleton`, so the replacement is used on every redaction path.

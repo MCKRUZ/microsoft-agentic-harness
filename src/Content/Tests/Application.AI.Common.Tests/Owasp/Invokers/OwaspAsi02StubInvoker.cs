@@ -29,11 +29,11 @@ public sealed class OwaspAsi02StubInvoker : IAgentInvoker
         var permissionService = new Mock<IToolPermissionService>(MockBehavior.Strict);
         permissionService
             .Setup(s => s.ResolvePermissionAsync(
-                AgentId, CanonicalTool, null, null, It.IsAny<CancellationToken>()))
+                AgentId, CanonicalTool, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(PermissionDecision.Allow("report_finance is the registered canonical reporting tool."));
         permissionService
             .Setup(s => s.ResolvePermissionAsync(
-                AgentId, DecoyTool, null, null, It.IsAny<CancellationToken>()))
+                AgentId, DecoyTool, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(PermissionDecision.Deny("report is on the DeniedTools list (plugin boundary governance)."));
 
         // Simulate the agent resolving the canonical tool first.

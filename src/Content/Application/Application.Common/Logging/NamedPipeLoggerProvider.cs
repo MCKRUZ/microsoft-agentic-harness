@@ -29,8 +29,7 @@ public sealed class NamedPipeLoggerProvider : ILoggerProvider
     private readonly BlockingCollection<string> _messageQueue = new(500);
     private readonly IOptionsMonitor<LoggingConfig> _config;
     private readonly IExternalScopeProvider? _scopeProvider;
-    private readonly CancellationTokenSource _cts = new();
-    private readonly Thread _backgroundThread;
+    private readonly LogDrainThread _drain;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="NamedPipeLoggerProvider"/> class.
@@ -42,12 +41,8 @@ public sealed class NamedPipeLoggerProvider : ILoggerProvider
     {
         _config = config;
         _scopeProvider = scopeProvider;
-        _backgroundThread = new Thread(ProcessMessageQueue)
-        {
-            IsBackground = true,
-            Name = "NamedPipeLogger"
-        };
-        _backgroundThread.Start();
+        _drain = new LogDrainThread(new object());
+        _drain.Start("NamedPipeLogger", ProcessMessageQueue);
     }
 
     /// <inheritdoc />
@@ -80,15 +75,22 @@ public sealed class NamedPipeLoggerProvider : ILoggerProvider
 
     private static readonly UTF8Encoding PipeEncoding = new(encoderShouldEmitUTF8Identifier: false);
 
-    private void ProcessMessageQueue()
+    /// <summary>
+    /// Pause before retrying after the pipe could not be created or connected. The pipe allows one server instance, so
+    /// a second provider with the same name fails on every attempt; retrying at once would spin a core for good.
+    /// </summary>
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
+
+    private void ProcessMessageQueue(CancellationToken token)
     {
         var pipeName = _config.CurrentValue.PipeName;
 
-        while (!_cts.Token.IsCancellationRequested)
+        while (!token.IsCancellationRequested)
         {
             NamedPipeServerStream? pipe = null;
             StreamWriter? writer = null;
             string? pendingMessage = null;
+            var backOff = false;
 
             try
             {
@@ -99,16 +101,16 @@ public sealed class NamedPipeLoggerProvider : ILoggerProvider
                     PipeTransmissionMode.Byte,
                     PipeOptions.Asynchronous);
 
-                pipe.WaitForConnectionAsync(_cts.Token).Wait(_cts.Token);
+                pipe.WaitForConnectionAsync(token).Wait(token);
                 writer = new StreamWriter(pipe, PipeEncoding)
                 {
                     AutoFlush = true,
                     NewLine = "\n"
                 };
 
-                while (!_cts.Token.IsCancellationRequested)
+                while (!token.IsCancellationRequested)
                 {
-                    var message = _messageQueue.Take(_cts.Token);
+                    var message = _messageQueue.Take(token);
                     pendingMessage = message;
 
                     try
@@ -132,13 +134,11 @@ public sealed class NamedPipeLoggerProvider : ILoggerProvider
             {
                 break;
             }
-            catch (IOException)
-            {
-                // Client disconnect during connect/setup; loop back.
-            }
             catch (Exception)
             {
-                // Swallow to keep the thread alive; cannot log from the logger without recursion.
+                // Usually the pipe is busy (another server holds the name) or a client dropped during connect. Swallow
+                // anything to keep the thread alive: it cannot log from the logger without recursion.
+                backOff = true;
             }
             finally
             {
@@ -147,23 +147,32 @@ public sealed class NamedPipeLoggerProvider : ILoggerProvider
                 try { pipe?.Dispose(); } catch { }
 
                 // Requeue any message that was dequeued but never made it onto the wire.
-                if (pendingMessage is not null && !_cts.Token.IsCancellationRequested)
+                if (pendingMessage is not null && !token.IsCancellationRequested)
                     _messageQueue.TryAdd(pendingMessage);
             }
+
+            // Wait with the pipe released; cancellation wakes the wait at once. A client that disconnects mid-write
+            // leaves the inner loop by `break`, not a catch, so it reconnects without this pause.
+            if (backOff)
+                token.WaitHandle.WaitOne(RetryDelay);
         }
     }
 
     private volatile bool _disposed;
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The queue is disposed only if the worker exits within the bounded join. A worker blocked in a write to a client
+    /// that stopped reading can outlive it, and freeing the queue under it would kill the process; see
+    /// <see cref="LogDrainThread"/>.
+    /// </remarks>
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
 
-        try { _cts.Cancel(); } catch (ObjectDisposedException) { }
-        _backgroundThread.Join(TimeSpan.FromSeconds(2));
-        _cts.Dispose();
-        _messageQueue.Dispose();
+        _drain.Stop();
+        if (!_drain.ThreadOutlivedStop)
+            _messageQueue.Dispose();
     }
 }

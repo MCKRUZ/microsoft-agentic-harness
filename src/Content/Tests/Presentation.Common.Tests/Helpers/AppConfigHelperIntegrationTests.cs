@@ -52,7 +52,6 @@ public sealed class AppConfigHelperIntegrationTests
         var config = AppConfigHelper.CreateManualAppConfig();
 
         config.Agent.DefaultRequestTimeoutSec.Should().Be(30);
-        config.Agent.DefaultTokenBudget.Should().Be(128_000);
     }
 
     [Fact]

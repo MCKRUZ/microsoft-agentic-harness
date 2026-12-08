@@ -1,3 +1,4 @@
+using Domain.AI.Governance;
 using System.Diagnostics;
 using Application.AI.Common.Interfaces.Governance;
 using Application.AI.Common.Interfaces.Telemetry;
@@ -188,7 +189,7 @@ public sealed class MagenticContentCaptureIntegrationTests
 
         var sanitizer = new Mock<ICompositeResponseSanitizer>();
         sanitizer
-            .Setup(s => s.Sanitize("secret is AKIA<split>ABCDEFGHIJ123456", It.IsAny<string?>()))
+            .Setup(s => s.Sanitize("secret is AKIA<split>ABCDEFGHIJ123456", It.IsAny<string?>(), It.IsAny<SanitizationBudget?>()))
             .Returns(Domain.AI.Governance.SanitizationResult.Clean("secret is AKIAABCDEFGHIJ123456"));
 
         MagenticSpanEmitter.RecordPlanCreatedWithContent(
