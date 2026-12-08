@@ -82,6 +82,15 @@ function* walk(dir) {
     }
 }
 
+/**
+ * The course's modules/*.html are fragments that build.sh concatenates into the course's
+ * index.html, so their links are written for index.html's location. index.html itself is
+ * checked, which covers every link and anchor the fragments contribute.
+ */
+function isBuildFragment(folder, rel) {
+    return folder === 'agentic-harness-course' && rel.startsWith('modules/');
+}
+
 /** Resolve an href relative to the page's own location on the deployed site. */
 function resolveOnSite(pageSitePath, href) {
     const base = posix.dirname(pageSitePath === '' ? '.' : pageSitePath);
@@ -96,6 +105,7 @@ function checkLinksAndAnchors(deployedFiles) {
         for (const abs of walk(source)) {
             if (!abs.endsWith('.html')) continue;
             const rel = relative(source, abs).split(/[\\/]/).join('/');
+            if (isBuildFragment(folder, rel)) continue;
             const pageSitePath = mountPoint ? `${mountPoint}/${rel}` : rel;
             const where = `documentation/${folder}/${rel}`;
             const html = readFileSync(abs, 'utf8');
