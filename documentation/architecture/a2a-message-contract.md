@@ -39,7 +39,7 @@ serializer-config drift between processes.
   "callerKind": "FederatedCredential",
   "calleeAgentId": "workspace-agent",
   "calleeSkill": "search-tickets",
-  "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+  "traceparent": null,
   "extensions": { "tenantId": "contoso" }
 }
 ```
@@ -52,7 +52,7 @@ serializer-config drift between processes.
 | `callerKind` | yes | Caller identity kind, e.g. `FederatedCredential`. |
 | `calleeAgentId` | yes | Target agent id; resolves DNS / DI key on the callee side. |
 | `calleeSkill` | no | Target skill name. Null → callee's default skill. |
-| `traceparent` | no | W3C trace-context header value, captured client-side. |
+| `traceparent` | no | Reserved for a W3C trace-context header value. The harness currently never sets or reads it. |
 | `extensions` | no | Vendor-extensible headers, bounded by `MaxExtensionHeaders`. |
 
 ## Request / response
@@ -94,7 +94,7 @@ Stable failure codes:
 | `a2a.cancelled` | Cooperative cancellation. |
 | `a2a.bad_response` | Cross-process callee returned an unparseable body. |
 | `a2a.transport_failure` | HTTP-level error (DNS, TLS, connection reset). |
-| `a2a.http_4xx` / `a2a.http_5xx` | HTTP error not covered above. |
+| `a2a.http_<status>` (e.g. `a2a.http_404`, `a2a.http_503`) | HTTP error not covered above; the suffix is the numeric status code. |
 | `a2a.unknown_callee` | No `RemoteAgents` entry matches the envelope's `calleeAgentId`. |
 | `a2a.unknown_transport` | Configured `Transport` value is invalid. |
 | `a2a.auth_acquisition_failed` | Client-side JWT acquirer failed. |
@@ -145,9 +145,9 @@ Both sides emit spans on `ActivitySource = "AgenticHarness.A2A"`.
 
 The correlation id appears on both spans so log search joins the two
 ends even when the W3C trace-context propagator is broken or stripped
-by an intermediary. For cross-process calls, the caller also stamps
-`traceparent` onto the envelope; the server extracts it onto the
-inbound span as a standard parent link.
+by an intermediary. The envelope's `traceparent` field is reserved: the
+caller does not stamp it and the server does not read it, so join the
+two ends of a cross-process call on `gen_ai.a2a.correlation_id`.
 
 ## Authentication
 
@@ -197,7 +197,11 @@ folding identity into the connection cert.
   use this transport.
 - `Http`: cross-process dispatch. Requires the consumer to register an
   `IA2ATokenAcquirer` and `IA2ATokenValidator` and to set
-  `ExpectedAudience` + `ExpectedIssuer`.
+  `ExpectedAudience` + `ExpectedIssuer`. The client POSTs the envelope
+  to `/a2a/dispatch` under the callee's configured
+  `RemoteAgents` URL, so the callee host must map
+  `POST /a2a/dispatch` to `IA2AServer.DispatchAsync` itself. No shipped
+  host maps that endpoint.
 
 `A2ASurfaceConfig.MaxExtensionHeaders` (default `16`) bounds the
 extension dictionary the server will deserialize — protects against
@@ -218,9 +222,11 @@ services.AddKeyedScoped<IA2ASkillHandler, MySearchHandler>("workspace-agent:sear
 `HarnessA2AServer` looks up the keyed handler in this precedence:
 
 1. `{calleeAgentId}:{calleeSkill}` if `CalleeSkill` is non-null;
-2. `{calleeAgentId}` otherwise.
+2. `{calleeAgentId}` otherwise, and also when a named skill has no
+   handler of its own (the call falls back to the agent's default
+   handler).
 
-Missing handlers surface as `a2a.skill_not_found`.
+`a2a.skill_not_found` is returned only when neither key resolves.
 
 ## Version pin
 

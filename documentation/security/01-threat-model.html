@@ -236,7 +236,7 @@
                         <div class="def-term">Outside world → harness</div>
                         <div class="def-desc">
                             HTTP requests, SignalR connections, and MCP calls cross here. Validated by authentication,
-                            authorization, CORS, rate limiting, and input validation.
+                            authorization and input validation, plus AgentHub's own CORS policy and rate limiter.
                             See <a href="02-identity-and-access.html">Identity &amp; Access</a>.
                         </div>
                     </div>
@@ -261,7 +261,9 @@
                         <div class="def-term">Tenant → tenant / user → user</div>
                         <div class="def-desc">
                             The line between one customer's knowledge and another's, and between a user's private
-                            memory and the shared corpus. Enforced per-record by the tenant-isolated graph store.
+                            memory and the shared corpus. Enforced per-record by the tenant-isolated graph store when
+                            <code>AppConfig:AI:Rag:GraphRag:MultiTenantIsolation</code> is on (default <code>false</code>);
+                            each user's own memories stay scoped either way.
                             See <a href="08-data-protection.html">Data Protection</a>.
                         </div>
                     </div>
@@ -346,7 +348,9 @@
                         permission resolver. The harness defends against <em>itself</em> with the
                         <a href="09-owasp-evals.html">OWASP Agentic Top-10 evaluation pack</a> — ten deterministic
                         tests, one per OWASP Agentic Security Initiative threat category, that simulate an attack
-                        against each layer and fail the build if the layer no longer stops it.
+                        against a layer. Be clear about what they prove today: only the ASI06 test drives the real
+                        control; the other nine score a fixed payload from a stub invoker, so removing one of those layers
+                        would not fail them.
                     </p>
                     <p>
                         This is the difference between "we have a defense" and "we have proof the defense is still
@@ -362,9 +366,10 @@
                             <p style="margin: 0">
                                 This harness ships the <em>mechanisms</em>. You still own the <em>policy</em>: which
                                 hosts go on your egress allowlist, which tools an agent may auto-run, what autonomy
-                                tier each agent gets, and your tenant model. The controls are closed-by-default, so
-                                an unconfigured harness is safe-but-restrictive — opening it up is a series of
-                                deliberate choices you make, each documented on its layer's page.
+                                tier each agent gets, and your tenant model. Not every control is on by default: per-call tool
+                                governance runs on ordinary agent turns only when <code>EnforceToolInvocation</code> is on,
+                                content safety ships allow-all, and cross-tenant isolation is opt-in. Each layer's page says
+                                what is on out of the box and how to turn the rest on.
                             </p>
                         </div>
                     </div>

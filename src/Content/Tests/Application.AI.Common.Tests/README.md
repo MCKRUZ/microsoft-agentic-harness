@@ -6,60 +6,60 @@ Unit and integration tests for the **Application.AI.Common** project — the AI 
 
 ## Test Organization
 
-Files mirror the production project structure: `Behaviors/`, `MediatRBehaviors/`, `Middleware/`, `Services/`, `Factories/`, `Helpers/`, `OpenTelemetry/`, `Models/`, `Connectors/`, `Exceptions/`, `Extensions/`, `Config/`, `Interfaces/`, `MetaHarness/`, and `Integration/`. Each class targets a single production type. Naming convention: `MethodName_Scenario_ExpectedResult` for test methods.
+Files mostly mirror the production project structure: `Behaviors/`, `Categorization/`, `Config/`, `Connectors/`, `CQRS/`, `Escalation/`, `Evaluation/`, `Exceptions/`, `Extensions/`, `Factories/`, `FunctionInvocation/`, `Governance/`, `Helpers/`, `Interfaces/`, `MediatRBehaviors/`, `MetaHarness/`, `Middleware/`, `Models/`, `OpenTelemetry/`, `Owasp/`, `Plugins/`, `Pricing/`, `Services/`, `Skills/`, and `StructuredOutput/`. `Fakes/` holds test doubles and `Integration/` holds multi-component tests. Each class targets a single production type. Naming convention: `MethodName_Scenario_ExpectedResult` for test methods.
 
-## All Test Classes
+## Key Test Classes
 
-| Test Class | What It Tests | Approx Test Count | Unit/Integration |
-|------------|---------------|-------------------|------------------|
-| `HookBehaviorTests` | Hook execution pipeline behavior | 5 | Unit |
-| `HookBehaviorAgentTurnTests` | Hook behavior for agent turn commands | 4 | Unit |
-| `MetaHarnessConfigTests` | MetaHarness configuration binding | 3 | Unit |
-| `ConnectorOperationResultTests` | Connector result value object | 4 | Unit |
-| `ConnectorToolAdapterTests` | Connector-to-AITool adapter bridge | 5 | Unit |
-| `DependencyInjectionTests` | Service registration completeness | 3 | Unit |
-| `AgentExecutionExceptionTests` | Exception construction/serialization | 3 | Unit |
-| `AttackDetectionExceptionTests` | Attack detection exception | 3 | Unit |
-| `ContentSafetyExceptionTests` | Content safety exception | 3 | Unit |
-| `ContextBudgetExceededExceptionTests` | Budget exception messages | 3 | Unit |
-| `HarnessProposalParsingExceptionTests` | Proposal parsing error | 3 | Unit |
-| `McpConnectionExceptionTests` | MCP connection failure | 3 | Unit |
-| `SkillNotFoundExceptionTests` | Skill lookup miss | 3 | Unit |
-| `SkillParsingExceptionTests` | SKILL.md parsing error | 3 | Unit |
-| `ToolExecutionExceptionTests` | Tool execution failure | 3 | Unit |
-| `AgentContextExtensionsTests` | Extension methods on context | 4 | Unit |
-| `ILoggerAgentExtensionsTests` | Agent-specific logging extensions | 3 | Unit |
-| `AgentExecutionContextFactoryTests` | Factory creates valid contexts | 5 | Unit |
-| `AgentFactoryTests` | Agent construction from skills | 6 | Unit |
-| `PromptTemplateHelperTests` | Template placeholder substitution | 5 | Unit |
-| `TokenEstimationHelperTests` | Token count estimation accuracy | 4 | Unit |
-| `InterfaceRecordTests` | Interface record contract shapes | 3 | Unit |
-| `AgentContextPropagationBehaviorTests` | Context flowing through pipeline | 4 | Unit |
-| `AuditTrailBehaviorTests` | Audit log recording | 4 | Unit |
-| `ContentSafetyBehaviorTests` | Content blocking in the pipeline, and the policy for content that cannot be screened (refused or let through, recorded as unscreened) | 7 | Unit |
-| `PromptInjectionBehaviorTests` | Injection detection blocking | 4 | Unit |
-| `UnhandledExceptionBehaviorTests` | Global exception wrapping | 3 | Unit |
-| `HarnessCandidateTests` | MetaHarness candidate model | 3 | Unit |
-| `ObservabilityMiddlewareTests` | OTel span enrichment | 4 | Unit |
-| `ToolDiagnosticsMiddlewareTests` | Tool call diagnostics | 4 | Unit |
-| `ContextModelsTests` | Context model value objects | 4 | Unit |
-| `ToolExecutionModelsTests` | Tool execution DTOs | 4 | Unit |
-| `ToolExecutionRequestTests` | Request record validation | 3 | Unit |
-| `AiSourceNamesTests` | Telemetry source name constants | 2 | Unit |
-| `AiTelemetryConfiguratorTests` | Telemetry pipeline wiring | 3 | Unit |
-| `MetricsInstrumentTests` | Custom metrics instruments | 6 | Unit |
-| `AgentFrameworkSpanProcessorTests` | Span processor enrichment | 4 | Unit |
-| `ConversationSpanProcessorTests` | Conversation-level spans | 4 | Unit |
-| `AgentExecutionContextTests` | Context property access | 5 | Unit |
-| `ToolPermissionFilterTests` | Tool filtering by permissions | 4 | Unit |
-| `ContextBudgetTrackerTests` | Budget allocation and tracking | 6 | Unit |
-| `AIToolConverterTests` | Keyed DI tool to AITool conversion | 4 | Unit |
-| `ToolDescriptionBuilderTests` | Schema-based tool descriptions | 3 | Unit |
-| `ContextBudgetTrackerIntegrationTests` | Budget across multiple operations | 4 | Integration |
-| `MiddlewarePipelineIntegrationTests` | Full middleware chain end-to-end | 5 | Integration |
-| `PromptTemplateHelperIntegrationTests` | Template with real skill data | 3 | Integration |
-| `TokenEstimationHelperIntegrationTests` | Estimation against real prompts | 3 | Integration |
-| `_SmokeTests` | Basic assembly load and DI wiring | 2 | Unit |
+| Test Class | What It Tests | Unit/Integration |
+|------------|---------------|------------------|
+| `HookBehaviorTests` | Hook execution pipeline behavior | Unit |
+| `HookBehaviorAgentTurnTests` | Hook behavior for agent turn commands | Unit |
+| `MetaHarnessConfigTests` | MetaHarness configuration binding | Unit |
+| `ConnectorOperationResultTests` | Connector result value object | Unit |
+| `ConnectorToolAdapterTests` | Connector-to-AITool adapter bridge | Unit |
+| `DependencyInjectionTests` | Service registration completeness | Unit |
+| `AgentExecutionExceptionTests` | Exception construction/serialization | Unit |
+| `AttackDetectionExceptionTests` | Attack detection exception | Unit |
+| `ContentSafetyExceptionTests` | Content safety exception | Unit |
+| `ContextBudgetExceededExceptionTests` | Budget exception messages | Unit |
+| `HarnessProposalParsingExceptionTests` | Proposal parsing error | Unit |
+| `McpConnectionExceptionTests` | MCP connection failure | Unit |
+| `SkillNotFoundExceptionTests` | Skill lookup miss | Unit |
+| `SkillParsingExceptionTests` | SKILL.md parsing error | Unit |
+| `ToolExecutionExceptionTests` | Tool execution failure | Unit |
+| `AgentContextExtensionsTests` | Extension methods on context | Unit |
+| `ILoggerAgentExtensionsTests` | Agent-specific logging extensions | Unit |
+| `AgentExecutionContextFactoryTests` | Factory creates valid contexts | Unit |
+| `AgentFactoryTests` | Agent construction from skills | Unit |
+| `PromptTemplateHelperTests` | Template placeholder substitution | Unit |
+| `TokenEstimationHelperTests` | Token count estimation accuracy | Unit |
+| `InterfaceRecordTests` | Interface record contract shapes | Unit |
+| `AgentContextPropagationBehaviorTests` | Context flowing through pipeline | Unit |
+| `AuditTrailBehaviorTests` | Audit log recording | Unit |
+| `ContentSafetyBehaviorTests` | Content blocking in the pipeline, and the policy for content that cannot be screened (refused or let through, recorded as unscreened) | Unit |
+| `PromptInjectionBehaviorTests` | Injection detection blocking | Unit |
+| `UnhandledExceptionBehaviorTests` | Global exception wrapping | Unit |
+| `HarnessCandidateTests` | MetaHarness candidate model | Unit |
+| `ObservabilityMiddlewareTests` | OTel span enrichment | Unit |
+| `ToolDiagnosticsMiddlewareTests` | Tool call diagnostics | Unit |
+| `ContextModelsTests` | Context model value objects | Unit |
+| `ToolExecutionModelsTests` | Tool execution DTOs | Unit |
+| `ToolExecutionRequestTests` | Request record validation | Unit |
+| `AiSourceNamesTests` | Telemetry source name constants | Unit |
+| `AiTelemetryConfiguratorTests` | Telemetry pipeline wiring | Unit |
+| `MetricsInstrumentTests` | Custom metrics instruments | Unit |
+| `AgentFrameworkSpanProcessorTests` | Span processor enrichment | Unit |
+| `ConversationSpanProcessorTests` | Conversation-level spans | Unit |
+| `AgentExecutionContextTests` | Context property access | Unit |
+| `ToolPermissionFilterTests` | Tool filtering by permissions | Unit |
+| `ContextBudgetTrackerTests` | Budget allocation and tracking | Unit |
+| `AIToolConverterTests` | Keyed DI tool to AITool conversion | Unit |
+| `ToolDescriptionBuilderTests` | Schema-based tool descriptions | Unit |
+| `ContextBudgetTrackerIntegrationTests` | Budget across multiple operations | Integration |
+| `MiddlewarePipelineIntegrationTests` | Full middleware chain end-to-end | Integration |
+| `PromptTemplateHelperIntegrationTests` | Template with real skill data | Integration |
+| `TokenEstimationHelperIntegrationTests` | Estimation against real prompts | Integration |
+| `SmokeTests` (`_SmokeTests.cs`) | Basic assembly load and DI wiring | Unit |
 
 ## Testing Patterns and Example
 
@@ -67,29 +67,49 @@ Tests follow Arrange-Act-Assert with Moq for dependency isolation and FluentAsse
 
 ```csharp
 [Fact]
-public async Task DenyDecision_ReturnsForbidden()
+public async Task PreToolUse_BlockingHook_ShortCircuits()
 {
-    // Arrange — configure mocks to simulate a denied permission
-    _executionContext.Setup(c => c.AgentId).Returns("agent-1");
-    _permissionService
-        .Setup(s => s.ResolvePermissionAsync("agent-1", "test_tool", null, null, It.IsAny<CancellationToken>()))
-        .ReturnsAsync(PermissionDecision.Deny("Tool is denied."));
+    // Arrange — a PreToolUse hook that blocks the call
+    _hookExecutor
+        .Setup(e => e.ExecuteHooksAsync(
+            HookEvent.PreToolUse,
+            It.IsAny<HookExecutionContext>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(new List<HookResult>
+        {
+            HookResult.Block("Blocked by security hook")
+        });
+
+    var request = new TestToolRequest("dangerous_tool");
+    var handlerCalled = false;
 
     // Act — invoke the pipeline behavior
-    var behavior = CreateBehavior();
-    var result = await behavior.Handle(
-        new TestToolRequest("test_tool"),
-        CreateNext(),
+    var result = await _toolBehavior.Handle(
+        request,
+        () =>
+        {
+            handlerCalled = true;
+            return Task.FromResult(Result<string>.Success("should not reach"));
+        },
         CancellationToken.None);
 
-    // Assert — verify the result maps correctly
+    // Assert — the handler never ran and the result is Forbidden
+    handlerCalled.Should().BeFalse();
     result.IsSuccess.Should().BeFalse();
     result.FailureType.Should().Be(ResultFailureType.Forbidden);
-    result.Errors.Should().Contain("Tool is denied.");
+    result.Errors.Should().Contain("Blocked by security hook");
+
+    // PostToolUse should NOT fire when blocked
+    _hookExecutor.Verify(
+        e => e.ExecuteHooksAsync(
+            HookEvent.PostToolUse,
+            It.IsAny<HookExecutionContext>(),
+            It.IsAny<CancellationToken>()),
+        Times.Never);
 }
 ```
 
-**Mocking pattern**: Class-level `Mock<T>` fields for shared dependencies, `CreateBehavior()` factory method for SUT construction, `CreateNext()` for MediatR delegate simulation. `Moq.Verify()` used to assert side effects like denial recording.
+**Mocking pattern**: Class-level `Mock<T>` fields for shared dependencies, with the system under test built in the constructor (xUnit runs it fresh for each test). The MediatR `next` delegate is an inline lambda, so a test can record whether the handler ran. `Moq.Verify()` asserts side effects, such as `PostToolUse` hooks not firing after a block.
 
 ## How to Run
 
@@ -101,10 +121,10 @@ dotnet test src/Content/Tests/Application.AI.Common.Tests/Application.AI.Common.
 dotnet test src/Content/Tests/Application.AI.Common.Tests/Application.AI.Common.Tests.csproj --collect:"XPlat Code Coverage"
 
 # Single class
-dotnet test --filter "FullyQualifiedName~HookBehaviorTests"
+dotnet test src/Content/Tests/Application.AI.Common.Tests/Application.AI.Common.Tests.csproj --filter "FullyQualifiedName~HookBehaviorTests"
 
 # Single test
-dotnet test --filter "FullyQualifiedName~HookBehaviorTests.PreToolUseHook_BlocksExecution"
+dotnet test src/Content/Tests/Application.AI.Common.Tests/Application.AI.Common.Tests.csproj --filter "FullyQualifiedName~HookBehaviorTests.PreToolUse_BlockingHook_ShortCircuits"
 ```
 
 ## How to Add a New Test
@@ -140,7 +160,7 @@ public sealed class NewBehaviorTests
 }
 ```
 
-5. Run `dotnet test --filter "FullyQualifiedName~NewBehaviorTests"` to verify.
+5. Run `dotnet test src/Content/Tests/Application.AI.Common.Tests/Application.AI.Common.Tests.csproj --filter "FullyQualifiedName~NewBehaviorTests"` to verify.
 
 ## Shared Helpers and Fixtures
 
@@ -156,6 +176,7 @@ public sealed class NewBehaviorTests
 | xunit | Test framework |
 | Moq | Mocking |
 | FluentAssertions | Fluent assertion syntax |
+| Microsoft.Extensions.TimeProvider.Testing | `FakeTimeProvider` for time-dependent tests |
 | coverlet.collector | Code coverage collection |
 | Microsoft.NET.Test.Sdk | VS Test platform integration |
 | xunit.runner.visualstudio | IDE test discovery |

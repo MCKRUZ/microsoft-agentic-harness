@@ -1,12 +1,12 @@
 # Azure AD Setup Guide
 
-This guide describes how to configure the two Azure AD app registrations required to run AgentHub and the WebUI together.
+This guide describes how to configure the two Azure AD app registrations required to run AgentHub and the WebUI together with Azure AD sign-in, AgentHub's default authentication mode.
 
 ## Architecture: Two-App Model
 
 | Registration | Purpose | Config location |
 |---|---|---|
-| **AgentHub** (API app) | Exposes `access_as_user` scope | `appsettings.Development.json` → `AzureAd` |
+| **AgentHub** (API app) | Exposes `access_as_user` scope | `dotnet user-secrets` → `AzureAd` |
 | **AgentWebUI** (SPA app) | Requests the API scope | `.env.local` → `VITE_AZURE_*` |
 
 `authConfig.ts` constructs the API scope as:
@@ -57,7 +57,7 @@ dotnet user-secrets set "AzureAd:ClientId"  "<api-app-client-id>"
 dotnet user-secrets set "AzureAd:Audience"  "api://<api-app-client-id>"
 ```
 
-Or add an `appsettings.Development.json` (gitignored):
+Or put them in `appsettings.Development.json`. That file is committed to the repo, so prefer user-secrets and keep your real IDs out of commits:
 
 ```json
 {
@@ -87,8 +87,10 @@ Copy-Item .env.example .env.local
 VITE_AZURE_SPA_CLIENT_ID=<spa-app-client-id>
 VITE_AZURE_TENANT_ID=<your-tenant-id>
 VITE_AZURE_API_CLIENT_ID=<api-app-client-id>
-VITE_API_BASE_URL=http://localhost:5001
+VITE_API_BASE_URL=
 ```
+
+Set `VITE_API_BASE_URL` to empty so API calls go through the Vite proxy (SignalR connections already use relative paths).
 
 `.env.local` is gitignored — never commit it.
 
@@ -102,6 +104,6 @@ From `src/Content/Presentation/Presentation.WebUI`:
 npm run dev:all
 ```
 
-This starts AgentHub on port 5001 and Vite on port 5173 concurrently with color-coded output.
+This starts AgentHub on port 52000 (HTTPS 52001) and Vite on port 5173 concurrently with color-coded output.
 
 Open `http://localhost:5173`. MSAL redirects to Azure AD → returns with a token. All `/api/*` and `/hubs/*` calls are proxied by Vite — no CORS configuration needed in development.

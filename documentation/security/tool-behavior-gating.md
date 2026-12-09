@@ -8,7 +8,7 @@ Tool governance in the harness works from **lists of names** — a plugin's allo
 
 The harness can now invert that default. With **`AI:Governance:ToolBehaviorGating:RequireApprovalForNonReadOnlyTools`** switched on, any tool that has not declared itself read-only requires human approval before it runs. A new mutating tool appearing on an upstream server is gated the moment it appears, with nobody editing a list.
 
-The posture is **off by default**, and applies through the existing tool governor — so it also requires `AI:Governance:EnforceToolInvocation`. Turning one on without the other **fails host startup** rather than silently doing nothing.
+The posture is **off by default**, and applies through the existing tool governor, which runs only when governance enforcement is active: always on Execution API bundle runs, and on ordinary agent turns only if `AI:Governance:EnforceToolInvocation` is `true` (default `false`, set by no shipped host). So the posture requires `EnforceToolInvocation`: turning it on without enforcement **fails host startup** rather than applying to bundle runs alone (see section 4).
 
 ## 2. Where the declaration comes from
 
@@ -47,7 +47,7 @@ Two further rules the model enforces:
 
 ## 4. Where the check runs
 
-Inside `IToolInvocationGovernor`, as a third source of "a human must rule on this" alongside the permission layer's `Ask` and the policy engine's `RequireApproval`. It is deliberately **not** a sixth gate on the admission chain.
+Inside `IToolInvocationGovernor`, as a third source of "a human must rule on this" alongside the permission layer's `Ask` and the policy engine's `RequireApproval`. It is deliberately **not** a stage of its own on the six-stage admission chain.
 
 The governor is stage 2 of `IToolCallAdmissionPipeline`, which every execution path that can reach a tool goes through and which contains the only copy of the admission sequence — so the posture reaches the agent turn, the Execution API, and all three plan step executors without being added anywhere else. Making it a gate of its own would have meant giving it its own route to a human, and two independent approval questions about one call is precisely the failure the governor's single-question design exists to prevent: an approver clears "write tools need sign-off" and thereby silently clears a second question they were never shown.
 

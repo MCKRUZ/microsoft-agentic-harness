@@ -8,63 +8,69 @@ Unit and integration tests for the **Domain.Common** project — the shared doma
 
 Files are organized by domain concern: `Config/`, `Constants/`, `Enums/`, `Extensions/`, `Helpers/`, `Logging/`, `MetaHarness/`, `Middleware/`, `Models/`, `Workflow/`, `Telemetry/`, and `Integration/`. Root-level files cover core types like `Result`, `ResultExtensions`, and `StringExtensions`. Naming convention: `MethodName_Scenario_ExpectedResult`.
 
-## All Test Classes
+## Key Test Classes
 
-| Test Class | What It Tests | Approx Test Count | Unit/Integration |
-|------------|---------------|-------------------|------------------|
-| `ResultTests` | Result factory methods (Success, Fail, ValidationFailure, etc.) | 11 | Unit |
-| `ResultGenericTests` | Result<T> typed success/failure | 5 | Unit |
-| `ResultExtensionsTests` | Extension methods on Result | 4 | Unit |
-| `ResultExtensionsLogicTests` | Complex Result chaining logic | 5 | Unit |
-| `AIConfigTests` | AI configuration binding | 4 | Unit |
-| `AppConfigTests` | Root AppConfig model | 4 | Unit |
-| `McpConfigTests` | MCP configuration section | 3 | Unit |
-| `ClaimConstantsTests` | Auth claim name constants | 2 | Unit |
-| `PolicyNameConstantsTests` | Policy name string constants | 2 | Unit |
-| `EnumExtensionsTests` | Enum extension utilities | 3 | Unit |
-| `AuthPermissionsTests` | Auth permission enum values | 3 | Unit |
-| `ResultFailureTypeTests` | Failure type enum completeness | 3 | Unit |
-| `JsonAlphabetizerHelperTests` | JSON property alphabetical ordering | 4 | Unit |
-| `JsonAlphabetizerHelperLogicTests` | Nested JSON alphabetization | 3 | Unit |
-| `ResultHelperTests` | Result construction helpers | 4 | Unit |
-| `ResultHelperLogicTests` | Complex result helper scenarios | 3 | Unit |
-| `SecureInputValidatorHelperTests` | Input sanitization and injection prevention | 5 | Unit |
-| `SecureInputValidatorHelperLogicTests` | Edge-case validation scenarios | 4 | Unit |
-| `StringExtensionsTests` | String manipulation extensions | 4 | Unit |
-| `ExecutionScopeTests` | Execution scope model | 3 | Unit |
-| `ExecutionScopeLogicTests` | Scope nesting and hierarchy | 3 | Unit |
-| `FileLoggerOptionsTests` | File logger options model | 3 | Unit |
-| `EvalTaskTests` | MetaHarness evaluation task model | 3 | Unit |
-| `ExecutionTraceRecordTests` | Execution trace recording | 3 | Unit |
-| `HarnessCandidateTests` | Harness candidate model | 3 | Unit |
-| `HarnessScoresTests` | Score aggregation model | 3 | Unit |
-| `HarnessSnapshotTests` | Configuration snapshot model | 3 | Unit |
-| `RegressionCheckResultTests` | Regression check model | 3 | Unit |
-| `RegressionSuiteTests` | Regression suite model | 3 | Unit |
-| `TraceScopeTests` | Trace scope model | 3 | Unit |
-| `TraceScopeLogicTests` | Trace scope nesting logic | 3 | Unit |
-| `GlobalErrorHandlerOptionsTests` | Error handler config model | 3 | Unit |
-| `AuditEntryTests` | Audit entry model | 3 | Unit |
-| `EndpointHealthResultTests` | Health check result model | 3 | Unit |
-| `LogEntryTests` | Log entry model | 3 | Unit |
-| `RunManifestTests` | Run manifest model | 3 | Unit |
-| `AppSourceNamesTests` | Telemetry source name constants | 3 | Unit |
-| `DecisionFrameworkTests` | Rule-based decision engine | 5 | Unit |
-| `DecisionFrameworkLogicTests` | Multi-rule evaluation logic | 4 | Unit |
-| `DecisionResultTests` | Decision result model | 3 | Unit |
-| `DecisionResultLogicTests` | Result interpretation logic | 3 | Unit |
-| `DecisionRuleTests` | Individual rule definition | 3 | Unit |
-| `NodeStateTests` | Workflow node state model | 3 | Unit |
-| `NodeStateLogicTests` | Node state transitions | 4 | Unit |
-| `StateConfigurationTests` | State machine configuration | 3 | Unit |
-| `WorkflowExceptionTests` | Workflow exception types | 3 | Unit |
-| `WorkflowStateTests` | Workflow state model | 4 | Unit |
-| `WorkflowStateLogicTests` | State transition guard logic | 4 | Unit |
-| `DecisionFrameworkIntegrationTests` | Full decision pipeline | 3 | Integration |
-| `HelperIntegrationTests` | Helper cross-interaction | 3 | Integration |
-| `ResultChainIntegrationTests` | Result chaining across operations | 3 | Integration |
-| `WorkflowStateMachineIntegrationTests` | Complete state machine flow | 4 | Integration |
-| `_SmokeTests` | Assembly load verification | 2 | Unit |
+| Test Class | What It Tests | Unit/Integration |
+|------------|---------------|------------------|
+| `ResultTests` | Result factory methods (Success, Fail, ValidationFailure, etc.) | Unit |
+| `ResultGenericTests` | Result<T> typed success/failure | Unit |
+| `ResultExtensionsTests` | Extension methods on Result | Unit |
+| `ResultExtensionsLogicTests` | Complex Result chaining logic | Unit |
+| `AIConfigTests` | AI configuration binding | Unit |
+| `AppConfigTests` | Root AppConfig model | Unit |
+| `McpServerDefinitionTests`, `McpServerAuthConfigTests`, `McpEnumTests`, `McpServerConfigTests`, `McpServersConfigTests` (`Config/McpConfigTests.cs`) | MCP configuration section | Unit |
+| `SandboxConfigToolOverridesTests`, `SandboxOptionsToolOverridesTests` (`Config/SandboxConfigTests.cs`) | `ToolOverrides` keys on `SandboxConfig` and `SandboxOptions` are case-insensitive | Unit |
+| `GovernanceConfigArmsAgtKernelTests` | `GovernanceConfig.ArmsAgtKernel`, the single decision between the real and no-op governance registrations | Unit |
+| `ClaimConstantsTests` | Auth claim name constants | Unit |
+| `PolicyNameConstantsTests` | Policy name string constants | Unit |
+| `EnumExtensionsTests` | Enum extension utilities | Unit |
+| `AuthPermissionsTests` | Auth permission enum values | Unit |
+| `ResultFailureTypeTests` | Failure type enum completeness | Unit |
+| `JsonAlphabetizerHelperTests` | JSON property alphabetical ordering | Unit |
+| `JsonAlphabetizerHelperLogicTests` | Nested JSON alphabetization | Unit |
+| `ResultHelperTests` | Result construction helpers | Unit |
+| `ResultHelperLogicTests` | Complex result helper scenarios | Unit |
+| `SecureInputValidatorHelperTests` | Input sanitization and injection prevention | Unit |
+| `SecureInputValidatorHelperLogicTests` | Edge-case validation scenarios | Unit |
+| `StringExtensionsTests` | String manipulation extensions | Unit |
+| `ExecutionScopeTests` | Execution scope model | Unit |
+| `ExecutionScopeLogicTests` | Scope nesting and hierarchy | Unit |
+| `FileLoggerOptionsTests` | File logger options model | Unit |
+| `EvalTaskTests` | MetaHarness evaluation task model | Unit |
+| `ExecutionTraceRecordTests` | Execution trace recording | Unit |
+| `HarnessCandidateTests` | Harness candidate model | Unit |
+| `HarnessScoresTests` | Score aggregation model | Unit |
+| `HarnessSnapshotTests` | Configuration snapshot model | Unit |
+| `RegressionCheckResultTests` | Regression check model | Unit |
+| `RegressionSuiteTests` | Regression suite model | Unit |
+| `TraceScopeTests` | Trace scope model | Unit |
+| `TraceScopeLogicTests` | Trace scope nesting logic | Unit |
+| `GlobalErrorHandlerOptionsTests` | Error handler config model | Unit |
+| `AuditEntryTests` | Audit entry model | Unit |
+| `EndpointHealthResultTests` | Health check result model | Unit |
+| `LogEntryTests` | Log entry model | Unit |
+| `RunManifestTests` | Run manifest model | Unit |
+| `AppSourceNamesTests` | Telemetry source name constants | Unit |
+| `DecisionFrameworkTests` | Rule-based decision engine | Unit |
+| `DecisionFrameworkLogicTests` | Multi-rule evaluation logic | Unit |
+| `DecisionResultTests` | Decision result model | Unit |
+| `DecisionResultLogicTests` | Result interpretation logic | Unit |
+| `DecisionRuleTests` | Individual rule definition | Unit |
+| `NodeStateTests` | Workflow node state model | Unit |
+| `NodeStateLogicTests` | Node state transitions | Unit |
+| `StateConfigurationTests` | State machine configuration | Unit |
+| `DecisionEvaluationExceptionTests`, `InvalidStateTransitionExceptionTests`, `NoMatchingRuleExceptionTests` (`Workflow/WorkflowExceptionTests.cs`) | Workflow exception types | Unit |
+| `WorkflowStateTests` | Workflow state model | Unit |
+| `WorkflowStateLogicTests` | State transition guard logic | Unit |
+| `IdentifierSanitizerTests` | Shared character-allowlist primitive for identifiers | Unit |
+| `ToolCallIdentifierSanitizerTests` | Deterministic tool-call identifier transform shared by transcript extraction and AG-UI streaming | Unit |
+| `PathSyntaxTests` | Path rules answered from the text alone, without touching the file system | Unit |
+| `EnumNameHelperTests` | Parsing enum values from configuration or wire data by name only | Unit |
+| `DecisionFrameworkIntegrationTests` | Full decision pipeline | Integration |
+| `HelperIntegrationTests` | Helper cross-interaction | Integration |
+| `ResultChainIntegrationTests` | Result chaining across operations | Integration |
+| `WorkflowStateMachineIntegrationTests` | Complete state machine flow | Integration |
+| `SmokeTests` (`_SmokeTests.cs`) | Assembly load verification | Unit |
 
 ## Testing Patterns and Example
 
@@ -96,10 +102,10 @@ dotnet test src/Content/Tests/Domain.Common.Tests/Domain.Common.Tests.csproj
 dotnet test src/Content/Tests/Domain.Common.Tests/Domain.Common.Tests.csproj --collect:"XPlat Code Coverage"
 
 # Single class
-dotnet test --filter "FullyQualifiedName~ResultTests"
+dotnet test src/Content/Tests/Domain.Common.Tests/Domain.Common.Tests.csproj --filter "FullyQualifiedName~ResultTests"
 
 # Single test
-dotnet test --filter "FullyQualifiedName~ResultTests.Fail_CreatesFailureResult"
+dotnet test src/Content/Tests/Domain.Common.Tests/Domain.Common.Tests.csproj --filter "FullyQualifiedName~ResultTests.Fail_CreatesFailureResult"
 ```
 
 ## How to Add a New Test
@@ -136,7 +142,7 @@ public class NewStateTests
 }
 ```
 
-5. Run: `dotnet test --filter "FullyQualifiedName~NewStateTests"`
+5. Run: `dotnet test src/Content/Tests/Domain.Common.Tests/Domain.Common.Tests.csproj --filter "FullyQualifiedName~NewStateTests"`
 
 ## Shared Helpers and Fixtures
 

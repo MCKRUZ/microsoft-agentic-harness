@@ -47,7 +47,7 @@ An agent in this system is more than a system prompt. It is a composite of ident
 var context = new AgentExecutionContext
 {
     Name = "research-agent",
-    Instruction = manifest.Instructions,
+    Instruction = definition.Instructions,   // AgentDefinition parsed from AGENT.md
     Tools = resolvedTools,
     DeploymentName = "gpt-4o",
     AIAgentFrameworkType = AIAgentFrameworkClientType.AzureOpenAI
@@ -60,8 +60,8 @@ var agent = await agentFactory.CreateAgentAsync(context);
 Skills are the harness's answer to "how does an agent know what it knows without blowing its context budget?" The `SkillDefinition` class models a three-tier progressive disclosure system:
 
 - **Tier 1 (Index Card)**: ~100 tokens. ID, Name, Description, Category, Tags. Always in memory.
-- **Tier 2 (Folder)**: ~5,000 tokens. Full instructions body. Loaded when the skill is selected.
-- **Tier 3 (Filing Cabinet)**: Unbounded. Templates, references, scripts. Loaded only during execution.
+- **Tier 2 (Folder)**: ~5,000 tokens. Full instructions body. Served on demand: the agent pulls it with the `load_skill` tool.
+- **Tier 3 (Filing Cabinet)**: Unbounded. Templates, references, scripts. Meant to be read on demand with the `read_skill_resource` tool, but the skill loader does not populate a skill's resource lists yet, so in practice there is nothing to read.
 
 Without this tiering, an agent with 20 skills would burn 100K+ tokens on instructions alone before the user said anything.
 
@@ -75,10 +75,10 @@ Without this tiering, an agent with 20 skills would burn 100K+ tokens on instruc
 // Skills support two modes:
 // Managed: harness-native skills with explicit tool declarations
 // Injected: plugin-provided skills that get all MCP tools passed through
-var skill = skillRegistry.TryGet("agents/research");
-Console.WriteLine($"Mode: {skill.Mode}");              // Managed or Injected
-Console.WriteLine($"Plugin: {skill.PluginSource}");     // null for Managed skills
-Console.WriteLine($"Prerequisites: {skill.Prerequisites.Count}"); // skills that must complete first
+var skill = skillRegistry.TryGet("research-agent");     // id = the SKILL.md `name` (kebab-case); null if unknown
+Console.WriteLine($"Mode: {skill?.Mode}");              // Managed or Injected
+Console.WriteLine($"Plugin: {skill?.PluginSource}");     // null unless the skill was loaded from a plugin
+Console.WriteLine($"Prerequisites: {skill?.Prerequisites.Count}"); // skills that must complete first
 ```
 
 ### Tool Declarations
@@ -92,52 +92,54 @@ tools:
     operations: [create_sprint, create_work_item]
     fallback: jira_issues
     optional: true
-    when_to_use: "Creating work items from analysis results"
-    when_not_to_use: "Reading existing items (use query tool instead)"
+    when-to-use: "Creating work items from analysis results"
+    when-not-to-use: "Reading existing items (use query tool instead)"
 ```
 
 The `ToolConcurrencyClassification` enum (`ReadOnly`, `WriteSerial`, `Unknown`) lets the harness safely parallelize batched tool calls.
 
 ### Permissions Model
 
-The permission system is built for defense in depth. `ToolPermissionRule` defines allow/deny/ask rules with priority ordering. `SafetyGate` marks paths that are always dangerous regardless of permission mode. `DenialRecord` tracks denial history for rate limiting.
+The permission system is built for defense in depth. `ToolPermissionRule` defines allow/deny/ask rules with priority ordering. `SafetyGate` marks paths that are always dangerous regardless of permission mode (a call that touches one always asks a human, even when an Allow rule matches). `DenialRecord` tracks denial history for rate limiting.
 
 ```csharp
-// A rule from agent manifest:
-var rule = new ToolPermissionRule
-{
-    ToolPattern = "file_system",
-    OperationPattern = "write",
-    Behavior = PermissionBehaviorType.Ask,    // Requires user confirmation
-    Source = PermissionRuleSource.AgentManifest,
-    Priority = 100
-};
+// A rule from an agent manifest (ToolPermissionRule is a positional record):
+var rule = new ToolPermissionRule(
+    ToolPattern: "file_system",
+    OperationPattern: "write",
+    Behavior: PermissionBehaviorType.Ask,    // Requires user confirmation
+    Source: PermissionRuleSource.AgentManifest,
+    Priority: 100);
 ```
 
-Rules are evaluated in priority order across 9 possible sources (AgentManifest, SkillDefinition, UserSettings, ProjectSettings, LocalSettings, SessionOverride, PolicySettings, CliArgument, PluginDeclaration). The `PluginDeclaration` source was added to support plugin-level autonomy and denied-tool rules that feed into the 3-phase resolver alongside agent-level rules.
+Rules can come from 11 sources (AgentManifest, SkillDefinition, UserSettings, ProjectSettings, LocalSettings, SessionOverride, PolicySettings, CliArgument, AutonomyTier, PluginDeclaration, CapabilityEnvelope). The `PluginDeclaration` source carries plugin-level autonomy and denied-tool rules into the resolver alongside agent-level rules. The resolver sorts rules by `Priority` and works in phases: a denial rate-limit check, then Deny rules and safety gates, then authoritative baselines, then Ask, then Allow; a call that no rule matches is asked about.
+
+Per-call tool governance (`IToolInvocationGovernor`, which consults the permission resolver) runs only when governance enforcement is active: always on Execution API bundle runs (a per-caller capability envelope is in scope, and the run fails closed), and on ordinary agent turns only if `AppConfig:AI:Governance:EnforceToolInvocation` is `true`. It defaults to `false` and no shipped host sets it, so on ordinary turns the governor passes calls through.
 
 ### Hooks (Lifecycle Events)
 
-Hooks let external code intercept the agent at 16 lifecycle points. A `HookDefinition` subscribes to an event with an execution mechanism (Command, Prompt, Middleware, Http).
+Hooks let external code intercept the agent at 16 lifecycle points. A `HookDefinition` subscribes to an event with an execution mechanism (Command, Prompt, Middleware, Http). Http hooks POST to a webhook (private and link-local addresses are refused); Prompt hooks fill a template and return it as additional context (no model call); Command and Middleware hooks are not implemented yet (they log a warning and pass through).
 
 ```csharp
 var hook = new HookDefinition
 {
+    Id = "notify-file-system-use",
     Event = HookEvent.PreToolUse,
-    Type = HookType.Command,
-    ToolMatcher = "file_system:write",  // Only triggers for file writes
-    Timeout = TimeSpan.FromSeconds(5),
+    Type = HookType.Http,
+    WebhookUrl = "https://hooks.example.com/agent-events",
+    ToolMatcher = "file_system",        // Only triggers for file_system calls
+    TimeoutMs = 5000,                   // the default
     RunOnce = false
 };
 ```
 
-`HookResult` returns either `Continue` (let the operation proceed, optionally with modified input) or `Block` (short-circuit the entire pipeline).
+`HookResult` carries a `Continue` flag: `HookResult.PassThrough()` lets the operation proceed (optionally with modified input), and `HookResult.Block(reason)` sets `Continue` to `false` with a stop reason, short-circuiting the entire pipeline.
 
 ### Context and Compaction
 
 When an agent's context window fills up, it needs strategies to compress. The domain models define three compaction algorithms via `CompactionStrategy`: Full (LLM summarizes everything), Partial (compress old, keep recent), and Micro (trim individual tool results).
 
-`TokenBudgetDecision` is the enum that drives loading decisions: should the system load a skill at Tier 2, trigger compaction, or fall back to Index Cards only?
+`TokenBudgetAction` (`Continue`, `Stop`, `Nudge`) and `BudgetAssessment` (both in `Context/TokenBudgetDecision.cs`) are the output of the diminishing-returns detector: should the agent keep producing output, stop, or continue with a warning that its budget is running low?
 
 ### RAG Pipeline Models
 
@@ -151,7 +153,7 @@ The Retrieval-Augmented Generation domain includes:
 
 ### Telemetry Conventions
 
-Fifteen convention classes define semantic attribute names for OpenTelemetry. These ensure consistent, queryable telemetry across every subsystem:
+Twenty-four convention classes define semantic attribute names for OpenTelemetry, alongside `GenAiSemconvRegistry` (the OpenTelemetry GenAI semantic-convention names plus the harness's `gen_ai.harness.*` extensions). These ensure consistent, queryable telemetry across every subsystem:
 
 ```csharp
 // Using conventions in a span:
@@ -161,7 +163,7 @@ activity?.SetTag(ToolConventions.Name, "file_system");
 activity?.SetTag(SafetyConventions.Outcome, SafetyConventions.OutcomeValues.Pass);
 ```
 
-Covers: Agent, Budget, Compaction, Context, Governance, Hook, MCP, Orchestration, Permission, RAG, Safety, Session, Token, Tool, User.
+Covers: A2A, Agent, Audit, Budget, Compaction, Context, Dispatch, Drift, Escalation, Governance, Hook, Learning, Magentic, MCP, Orchestration, Permission, RAG, Resilience, Safety, Session, Supervisor, Token, Tool, User.
 
 ### Governance
 
@@ -209,9 +211,9 @@ var plan = new PlanGraph
 };
 ```
 
-**StepType** determines which keyed `IPlanStepExecutor` handles the step: `LlmCall` (LLM inference), `ToolUse` (sandbox-routed tool), `HumanGate` (approval gate), `ConditionalBranch` (expression evaluation), and `SubPlanInvocation` (nested plan with depth limiting).
+**StepType** determines which keyed `IPlanStepExecutor` handles the step: `LlmCall` (LLM inference), `ToolUse` (sandbox-routed tool), `HumanGate` (approval gate), `ConditionalBranch` (expression evaluation), `SubPlanInvocation` (nested plan with depth limiting), and `Retrieval` (a RAG retrieval query whose assembled context feeds downstream steps).
 
-**StepConfiguration** is a polymorphic base record with five concrete subtypes, serialized via `[JsonPolymorphic]` with a `type` discriminator:
+**StepConfiguration** is a polymorphic base record with six concrete subtypes, serialized via `[JsonPolymorphic]` with a `type` discriminator:
 
 | Config Type | Key Properties |
 |---|---|
@@ -220,6 +222,7 @@ var plan = new PlanGraph
 | `HumanGateConfig` | EscalationMessage, ApprovalStrategy (AnyOf/AllOf/Quorum), Approvers, RiskLevel, Timeout |
 | `ConditionalBranchConfig` | ConditionExpression, TrueEdgeTargetId, FalseEdgeTargetId |
 | `SubPlanConfig` | ChildPlanId (reference) or InlinePlanDefinition (inline graph), IsolateContext |
+| `RetrievalStepConfiguration` | Query, Strategy, TopK, CollectionName, UseMultiSource |
 
 **RetryPolicy** configures retry behavior: `MaxRetries`, `InitialDelay`, `BackoffStrategy` (Fixed/Linear/Exponential), and `OnExhausted` which is an `ErrorRecovery` enum determining what happens after all retries fail: `FailStep`, `SkipStep`, `FailPlan`, or `Escalate`.
 
@@ -264,7 +267,7 @@ var request = new SandboxExecutionRequest
 
 **ToolCapability** is a flags enum declaring what a tool needs to execute. The capability enforcer verifies these requirements before allowing execution. Values: `None`, `FileRead`, `FileWrite`, `NetworkAccess`, `Subprocess`, `EnvRead`, `DatabaseRead`, `DatabaseWrite`, `LlmInvocation`.
 
-**ToolPermissionProfile** declares a tool's capability requirements and access scope: `RequiredCapabilities` (the tool's own undiminished declaration), `DeniedCapabilities` (an operator's per-tool override, kept separate rather than folded into `RequiredCapabilities`), `EffectiveCapabilities` (`RequiredCapabilities & ~DeniedCapabilities` — the value sandbox provisioning and attestation read), `AllowedPrograms`, and `MinimumIsolation`. An earlier version also scoped allow/deny to specific filesystem paths and network hosts (`AllowedPaths`/`DeniedPaths`/`AllowedHosts`/`DeniedHosts`); that mechanism was removed as dead configuration — nothing on the live tool-call path ever checked a requested path or host against it.
+**ToolPermissionProfile** declares a tool's capability requirements and access scope: `RequiredCapabilities` (the tool's own undiminished declaration), `DeniedCapabilities` (an operator's per-tool override, kept separate rather than folded into `RequiredCapabilities`), `EffectiveCapabilities` (`RequiredCapabilities & ~DeniedCapabilities` — the value sandbox provisioning and attestation read), `AllowedPrograms`, `MinimumIsolation`, and path and host scoping (`AllowedPaths`/`DeniedPaths`/`AllowedHosts`/`DeniedHosts`; deny overrides allow, and an empty allow list means unrestricted). `CapabilityEnforcer` (its `PathScoping` and `HostScoping` partials) checks each requested path or host against that scoping, and refuses a call when scoping is configured but the requested value cannot be determined. The check runs inside per-call tool governance, so it applies only when governance enforcement is active: always on Execution API bundle runs, and on ordinary agent turns only if `AppConfig:AI:Governance:EnforceToolInvocation` is `true` (default `false`).
 
 A tool declares its required capabilities by overriding `ITool.RequiredCapabilities`/`ITool.MinimumIsolation` (in `Application.AI.Common`) — a default interface member, not a Domain-layer attribute, since `ITool` is the tool contract itself. Can be overridden (restricted, never expanded) at runtime via appsettings configuration.
 
@@ -284,10 +287,10 @@ Domain.AI/
 │   └── SubagentDefinition.cs    # Child agent spec (type, tools, limits, model override)
 ├── Compaction/                  # CompactionStrategy, CompactionResult, BoundaryMessage, Trigger
 ├── Config/                      # ConfigScope (priority), DiscoveredConfigFile
-├── Context/                     # TokenBudgetDecision, ToolResultReference
+├── Context/                     # TokenBudgetAction + BudgetAssessment, ContextSnapshot, ToolResultReference
 ├── Governance/                  # GovernanceDecision, PolicyAction, PolicyScope, InjectionScanResult
-├── Hooks/                       # HookDefinition, HookEvent (16 events), HookResult, ExecutionContext
-├── KnowledgeGraph/Models/       # GraphNode, GraphEdge, GraphTriplet, ProvenanceStamp, FeedbackWeights
+├── Hooks/                       # HookDefinition, HookEvent (16 events), HookResult, HookExecutionContext
+├── KnowledgeGraph/Models/       # GraphNode, GraphEdge, GraphTriplet, ProvenanceStamp, NodeFeedbackWeight, EdgeFeedbackWeight
 ├── MCP/                         # McpPrompt, McpResource, McpRequestContext
 ├── Models/                      # AgentRunManifest, ContentSafetyResult, ToolResult, FileSearchResult
 ├── Observability/Models/        # AuditEntry, SessionRecord, ToolExecutionRecord, SafetyEventRecord
@@ -300,7 +303,7 @@ Domain.AI/
 ├── Sandbox/                     # SandboxExecutionRequest/Result, ToolCapability, ToolPermissionProfile, ResourceLimits
 ├── Compression/
 │   ├── Enums/
-│   │   └── ToolOutputCategory.cs    # Default | Diagnostic | DataHeavy | Conversational
+│   │   └── ToolOutputCategory.cs    # Json | FileContent | SearchResults | Tabular | FreeText
 │   └── Models/
 │       └── CompressionResult.cs     # Compression outcome with strategy and truncation info
 ├── Skills/
@@ -324,11 +327,13 @@ Domain.AI/
 │   ├── SkillTrainingCheckpoint.cs    # Per-step snapshot (run, skill content + SHA-256 hash, score, action)
 │   ├── SkillTrainingRunResult.cs     # Final run outcome with per-step audit trail + HasAcceptedAny flag
 │   └── TrainSkillConfig.cs      # Epochs, steps, LR schedule, gate metric, patience, slow-update/meta toggles
-├── Telemetry/Conventions/       # 15 convention classes (semantic OTel attributes)
+├── Telemetry/Conventions/       # 24 convention classes + GenAiSemconvRegistry (semantic OTel attributes)
 └── Tools/
     ├── ToolDeclaration.cs       # Skill's tool requirement (name, ops, fallback, guidance)
     └── ToolConcurrencyClassification.cs  # ReadOnly | WriteSerial | Unknown
 ```
+
+The tree shows the key folders only. Domain.AI also has `Attestation/`, `Audit/`, `Budget/`, `Bundles/`, `Caching/`, `Changes/`, `ClaimVerification/`, `Compliance/`, `Constants/`, `DriftDetection/`, `Egress/`, `Escalation/`, `Evaluation/`, `GitOps/`, `Iac/`, `Identity/`, `Learnings/`, `Orchestration/`, `Resilience/`, `Retrieval/`, `Routing/`, `Runs/`, `SkillEvidence/`, `Verification/`, `WorkMemory/`, `Workspace/` and `Telemetry/Redaction/`.
 
 ## Key Types Reference
 
@@ -337,11 +342,11 @@ Domain.AI/
 | **Agents** | | |
 | `AgentDefinition` | First-class agent parsed from AGENT.md (instructions, tool ceiling, skill ids) | IAgentMetadataRegistry, AgentFactory, AgentHub |
 | `AgentExecutionContext` | Runtime config passed to agent factory | AgentFactory.CreateAgentAsync |
-| `SubagentDefinition` | Child agent spec | RunOrchestratedTask handler |
+| `SubagentDefinition` | Child agent spec | ISubagentProfileRegistry (BuiltInSubagentProfiles), ISupervisor delegation via AgentExecutionContextFactory.CreateFromDelegation, ISubagentToolResolver |
 | **Skills** | | |
 | `SkillDefinition` | Skill metadata with dual-mode (Managed/Injected) and prerequisites | ISkillMetadataRegistry, AgentExecutionContextFactory |
 | `SkillMode` | Managed (harness-native) vs Injected (plugin) mode | AgentExecutionContextFactory |
-| `SkillResource` | Attached file artifact | Skill content providers |
+| `SkillResource` | Attached file artifact | `read_skill_resource` (via DisclosableSkillFactory); the loader does not populate resource lists yet |
 | **Tools** | | |
 | `ToolDeclaration` | Skill's tool requirement | AgentExecutionContextFactory |
 | `ToolConcurrencyClassification` | Parallelism safety | IToolConcurrencyClassifier |
@@ -371,7 +376,7 @@ Domain.AI/
 | `AgentConventions` | Span attribute constants | All instrumentation code |
 | `SafetyConventions` | Safety metric tags | ContentSafetyBehavior |
 | **Compression** | | |
-| `ToolOutputCategory` | Classification for compression strategy selection | ITool, ToolOutputCompressor |
+| `ToolOutputCategory` | Classification for compression strategy selection | ITool, ToolOutputCompressor (used only by `ToolOutputCompressionBehavior`, which acts only on `IToolRequest`; no production request implements it, so it never runs) |
 | `CompressionResult` | Compression outcome with strategy used | ICompressionStrategy implementations |
 
 ## Common Tasks

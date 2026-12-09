@@ -91,7 +91,7 @@
                                 <ul>
                                     <li><strong>Container Apps:</strong> Consumption plan (scale to 0), 1 container</li>
                                     <li><strong>Azure OpenAI:</strong> Pay-as-you-go, S0 tier, ~1K TPM</li>
-                                    <li><strong>Data:</strong> SQLite on local disk, FAISS in-memory, Kuzu embedded</li>
+                                    <li><strong>Data:</strong> SQLite on local disk (including the GraphRAG graph, <code>graph.db</code>), FAISS in-memory</li>
                                     <li><strong>AI Search:</strong> Free tier (50MB, 3 indexes)</li>
                                     <li><strong>Monitoring:</strong> Application Insights (first 5GB free)</li>
                                 </ul>
@@ -320,7 +320,7 @@
                     </table>
                     <p>
                         Baseline requires a calibration period (~100 queries). Configure thresholds via
-                        <code>AppConfig.AI.Governance.Drift</code>.
+                        <code>AppConfig.AI.DriftDetection</code>.
                     </p>
 
                     <h3 id="circuit-breakers">Circuit Breakers (Polly)</h3>
@@ -354,7 +354,7 @@
                     </p>
                     <ul>
                         <li><strong>AllOf:</strong> all approvers must approve before the action proceeds.</li>
-                        <li><strong>AnyOf:</strong> first approval wins &mdash; fastest path for low-risk escalations.</li>
+                        <li><strong>AnyOf:</strong> the first response wins, whether it approves or denies &mdash; fastest path for low-risk escalations.</li>
                         <li><strong>Quorum:</strong> majority of approvers must agree.</li>
                     </ul>
                     <p>
@@ -367,9 +367,9 @@
                             <div class="callout-title">Circuit breaker state is ephemeral</div>
                             <p>
                                 Circuit breaker state is in-memory by default. If a Container App replica restarts,
-                                the circuit resets. For production, configure the
-                                <code>ICircuitBreakerStateStore</code> to use Redis or Cosmos DB for shared state
-                                across replicas.
+                                the circuit resets. The harness keeps breaker state in process
+                                (<code>IProviderHealthMonitor</code>) and ships no shared store; if you need breaker state shared
+                                across replicas (for example in Redis or Cosmos DB), you must supply that yourself.
                             </p>
                         </div>
                     </div>
@@ -467,7 +467,8 @@
                         <div class="callout-body">
                             <div class="callout-title">Infrastructure as Code with Bicep</div>
                             <p>
-                                Each resource group has its own Bicep module under <code>infra/</code>. Run
+                                Give each resource group its own Bicep module, for example under an <code>infra/</code> folder in
+                                your deployment repo (this template does not ship one). Run
                                 <code>az deployment group create</code> to apply changes incrementally. The modules
                                 are idempotent &mdash; safe to run multiple times.
                             </p>
@@ -498,7 +499,7 @@
                             </tr>
                             <tr>
                                 <td><strong>RAG returning irrelevant results</strong></td>
-                                <td>Check the <code>rag.grounding_score</code> histogram in traces. Run CRAG evaluation.</td>
+                                <td>Check the <code>rag.grounding.score</code> histogram in traces. Run CRAG evaluation.</td>
                                 <td>Retune chunking strategy, check embedding model, rebuild index</td>
                             </tr>
                             <tr>
@@ -508,7 +509,7 @@
                             </tr>
                             <tr>
                                 <td><strong>Knowledge graph queries timing out</strong></td>
-                                <td>Check the <code>rag.retrieval.duration</code> histogram. Check backend health (Neo4j on AKS pod, or the Postgres/Kuzu store).</td>
+                                <td>Check the <code>rag.retrieval.duration</code> histogram. Check backend health (Neo4j on AKS pod, the Postgres store, or the GraphRAG SQLite file <code>graph.db</code>).</td>
                                 <td>Scale the graph backend, tune queries, add graph indexes</td>
                             </tr>
                             <tr>

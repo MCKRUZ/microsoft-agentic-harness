@@ -2,7 +2,7 @@
 
 The ASP.NET Core WebAPI that serves as the backend for the Agentic Harness web experience. It is a composition root -- it wires together all application and infrastructure layers, then exposes agent capabilities through SignalR hubs (real-time streaming), AG-UI protocol SSE endpoints (standards-compliant streaming), and REST controllers (data queries). When you run the harness with a browser UI, this is what the frontend talks to.
 
-When you launch it, you see: a Kestrel server on port 52000/52001, automatic SPA dev server launch (Vite on :5173/:5174), and Swagger UI at `/swagger`. Connected clients receive streamed agent responses token-by-token over SignalR, plus live OpenTelemetry span data for trace visualization.
+When you launch it, you see: a Kestrel server on `http://localhost:52000` / `https://localhost:52001` (loopback only by default) and, in Debug builds, automatic SPA dev server launch (Vite on :5173/:5174). Connected clients receive streamed agent responses token-by-token over SignalR, plus live OpenTelemetry span data for trace visualization.
 
 ## Architecture Context
 
@@ -50,11 +50,13 @@ Presentation.Common → Infrastructure.* → Application.* → Domain.*
 | `StartConversation(agentName, conversationId)` | Create/resume a conversation, returns history |
 | `SendMessage(conversationId, messageId, content)` | Send user message, triggers agent turn |
 | `RetryFromMessage(conversationId, assistantMessageId)` | Regenerate from a specific point |
-| `EditAndResubmit(conversationId, userMessageId, newContent)` | Edit and re-run |
+| `EditAndResubmit(conversationId, userMessageId, newUserMessageId, newContent)` | Edit and re-run |
 | `SetConversationSettings(conversationId, settings)` | Adjust temperature/model/system prompt; applied under the turn lease, and the cached agent is invalidated so the next turn is built with the new settings |
 | `InvokeToolViaAgent(conversationId, toolName, argsJson)` | Direct tool invocation through agent |
 | `JoinConversationGroup` / `LeaveConversationGroup` | Subscribe to conversation-scoped spans |
-| `JoinGlobalTraces` / `LeaveGlobalTraces` | Subscribe to all OTel spans |
+| `JoinGlobalTraces` / `LeaveGlobalTraces` | Subscribe to all OTel spans (joining needs the `AgentHub.Traces.ReadAll` role) |
+| `JoinEvalDashboard` / `LeaveEvalDashboard` | Subscribe to `EvalRunCompleted` broadcasts (joining needs the `AgentHub.EvalDashboard.Read` role) |
+| `SubscribeToConversationSnapshots(conversationId)` / `UnsubscribeFromConversationSnapshots(conversationId)` | Observe a conversation's `ContextSnapshot` broadcasts without owning it (subscribing needs the `AgentHub.Foresight.Observe` role) |
 
 **Server-to-Client Events:**
 
@@ -62,9 +64,9 @@ Presentation.Common → Infrastructure.* → Application.* → Domain.*
 |-------|---------|------|
 | `TokenReceived` | `{ conversationId, token, isComplete }` | Each streamed token chunk |
 | `TurnComplete` | `{ conversationId, turnNumber, fullResponse, assistantMessageId, budgetExhausted, removedMessageId }` | Agent turn done. When `budgetExhausted` is true the turn was declined for a spent conversation budget: the store holds neither the caller's message (`removedMessageId`, to drop) nor `fullResponse`, so show the notice outside the transcript |
-| `ToolCallStarted` | `{ conversationId, toolName, input }` | Tool execution begins |
-| `ToolCallCompleted` | `{ conversationId, toolName, output, durationMs }` | Tool execution ends |
 | `SpanReceived` | Serialized span data | OTel span routed to client |
+| `EvalRunCompleted` | Eval run summary | An eval run finished; sent to the eval-dashboard group |
+| `ContextSnapshot` | Context-window breakdown for the turn | After each completed turn; sent to the conversation's group |
 | `Error` | `{ conversationId, message, code, removedMessageId, errorRow }` | Turn failure (sanitized, no internals). `removedMessageId` names the caller's message the store never kept because the turn was not admitted (screening, validation, a failure before the model); the client shows that message as soon as it is sent and must drop it. `null` when the message is stored. `errorRow` (`{ id, content }`) is the assistant error row a turn that failed after admission added to the conversation; the client adds it under that id. `null` when none was stored |
 | `HistoryTruncated` | `{ conversationId, keepCount, fromMessageId }` | A retry or edit dropped the tail of the conversation when the turn was admitted, before its tokens stream. Drop the message `fromMessageId` and everything after it; cut at the id, not at `keepCount`, since a client list need not match the conversation position for position. An id the client does not show is older than everything it shows, so everything shown goes. `fromMessageId` is `null` when the conversation did not hold the named message and nothing was removed |
 
@@ -109,7 +111,7 @@ Neither guarantee crosses a machine boundary. A horizontally scaled deployment n
 
 ### AG-UI Protocol (SSE Streaming)
 
-`POST /ag-ui/run` implements the AG-UI standard for agent streaming via Server-Sent Events. The `AgUiRunHandler` orchestrates the run lifecycle: receives the run request, dispatches to the agent pipeline, and writes `TEXT_MESSAGE_START`, `TEXT_MESSAGE_CONTENT`, `TEXT_MESSAGE_END`, `RUN_ERROR`, and `RUN_FINISHED` events to the SSE stream.
+`POST /ag-ui/run` implements the AG-UI standard for agent streaming via Server-Sent Events. The `AgUiRunHandler` orchestrates the run lifecycle: receives the run request, dispatches to the agent pipeline, and writes `RUN_STARTED` first, then `TEXT_MESSAGE_START`, `TEXT_MESSAGE_CONTENT`, `TEXT_MESSAGE_END`, `RUN_ERROR`, and `RUN_FINISHED` events to the SSE stream. `POST /ag-ui/tool-result` resumes a run waiting on a client-side tool call with the browser's result.
 
 `RUN_ERROR` carries `code: "message_removed"` (`AgUiErrorCodes.MessageRemoved`) when the run was rejected before the model saw the caller's message and the store dropped that message: the client removes the message it sent with the run. Any other `RUN_ERROR` has no `code` key, and the message stays.
 
@@ -117,11 +119,15 @@ The same stream also carries tool-call, plan, escalation, drift and learning eve
 
 ### Authentication
 
-Two modes, controlled by `Auth:Disabled` in configuration:
+Three modes, controlled by `Auth:Disabled` and `Auth:AllowOutsideDevelopment` in configuration:
 
-**Production:** Azure AD JWT via `Microsoft.Identity.Web`. Token validation with zero clock skew, issuer/audience/signing key enforcement. SignalR WebSocket upgrades extract the token from the `access_token` query parameter.
+**Azure AD JWT (default):** via `Microsoft.Identity.Web`. Token validation with zero clock skew, issuer/audience/signing key enforcement. SignalR WebSocket upgrades extract the token from the `access_token` query parameter.
 
-**Development:** When `Auth:Disabled=true` AND environment is Development, `DevAuthHandler` auto-authenticates every request as a synthetic dev user. Double-guarded to prevent accidental production exposure.
+**Development bypass:** when `Auth:Disabled=true` and the environment is Development, `DevAuthHandler` authenticates every request as a synthetic dev user with the admin and operator roles.
+
+**Self-hosted:** when `Auth:Disabled=true` and `Auth:AllowOutsideDevelopment=true` outside Development, `SelfHostedAuthHandler` authenticates every request as a synthetic caller with no elevated roles.
+
+With `Auth:Disabled=true` outside Development and no allow flag, the host refuses to start.
 
 ### SPA Proxy (Vite Dev Servers)
 
@@ -133,7 +139,7 @@ Build configurations control which frontend SPAs are launched:
 | `Debug-AgentHub-WebUI` | WebUI only | :5173 |
 | `Debug-AgentHub-Dashboard` | Dashboard only | :5174 |
 | `Debug-AgentHub-All` | Both explicitly | :5173 + :5174 |
-| `Release` | None (pre-built static files) | -- |
+| `Release` | None: a headless API + SignalR host; build and host the SPAs separately | -- |
 
 ### OpenTelemetry Span Bridge
 
@@ -144,7 +150,7 @@ Build configurations control which frontend SPAs are launched:
 ```
 Presentation.AgentHub/
 ├── AgUi/
-│   ├── AgUiEndpoints.cs              POST /ag-ui/run endpoint registration
+│   ├── AgUiEndpoints.cs              POST /ag-ui/run + POST /ag-ui/tool-result registration
 │   ├── AgUiRunHandler.cs             SSE run orchestration
 │   ├── AgUiEventWriter.cs            SSE event serialization
 │   ├── AgUiEvents.cs                 AgUiEvent base record
@@ -157,7 +163,9 @@ Presentation.AgentHub/
 ├── Magentic/
 │   └── AgUiMagenticProgressNotifier.cs   Streams Magentic progress as AG-UI events
 ├── Auth/
-│   └── DevAuthHandler.cs             Development auth bypass
+│   ├── AuthBypassPolicy.cs           Single source of truth for whether sign-in is bypassed
+│   ├── DevAuthHandler.cs             Development auth bypass
+│   └── SelfHostedAuthHandler.cs      Self-hosted mode: synthetic caller, no elevated roles
 ├── Config/
 │   ├── AgentHubConfig.cs             Hub-specific settings
 │   ├── AgentHubConfigValidator.cs    Startup validation for AgentHubConfig
@@ -166,22 +174,35 @@ Presentation.AgentHub/
 ├── Controllers/
 │   ├── AgentsController.cs           Agent listing + conversation CRUD
 │   ├── ClientLogsController.cs       Frontend log ingestion
+│   ├── ComplianceReportsController.cs Compliance reports over audit trails + conversations
 │   ├── ConfigController.cs           Auth mode + deployment queries
 │   ├── DocumentsController.cs        RAG document ingest + search
+│   ├── EvalController.cs             Eval dashboard: ingest, history, compare, replay
+│   ├── LearningsController.cs        Read-only recall of captured learnings
 │   ├── McpController.cs              MCP tools/resources/prompts
+│   ├── MemoryController.cs           Caller's cross-session memory: remember/recall/forget
 │   ├── MetricsController.cs          Prometheus query proxy + catalog
 │   ├── SessionsController.cs         Observability session viewer
 │   └── TestConversationsController.cs Development test endpoints
 ├── DTOs/                             Request/response shapes
+├── Extensions/                       Context-snapshot mapping
+├── HealthChecks/                     /health/ai and /health/subsystems checks
 ├── Hubs/
-│   └── AgentTelemetryHub.cs          SignalR hub (conversation + telemetry)
+│   ├── AgentTelemetryHub.cs          SignalR hub (conversation + telemetry)
+│   ├── HubRateLimitFilter.cs         Per-user token bucket on LLM-dispatching methods
+│   └── KnowledgeScopeHubFilter.cs    Knowledge scope (user + tenant) around every hub call
+├── Interfaces/                       Orchestrator, connection tracker, Prometheus, SLO contracts
+├── Notifications/                    AG-UI drift/escalation/learning notifiers; SignalR eval + snapshot notifiers
+├── Planner/
+│   └── AgUiPlanProgressNotifier.cs   Streams plan progress as AG-UI events
 ├── Services/
+│   ├── ConversationOrchestrator.cs   Conversation lifecycle + turn orchestration (partials)
 │   ├── PrometheusQueryService.cs     PromQL HTTP proxy
 │   ├── DemoMetricsService.cs         Synthetic metrics for development
-│   ├── SessionIdleCleanupService.cs  Auto-complete idle sessions
-│   └── SignalRSpanExporter.cs        OTel → SignalR span bridge
+│   └── SessionIdleCleanupService.cs  Auto-complete idle sessions
 ├── Telemetry/
-│   └── SignalRSpanExporter.cs        (or here depending on organization)
+│   ├── SignalRSpanExporter.cs        OTel → SignalR span bridge
+│   └── SpanData.cs                   Span payload sent to clients
 ├── DependencyInjection.cs            AddAgentHubServices()
 ├── Program.cs                        Composition root entry point
 ├── appsettings.json                  Default configuration
@@ -192,7 +213,7 @@ Presentation.AgentHub/
 
 ```json
 {
-  "Auth": { "Disabled": true },
+  "Auth": { "Disabled": false },
   "AzureAd": {
     "TenantId": "-- user-secrets --",
     "ClientId": "-- user-secrets --",
@@ -209,16 +230,16 @@ Presentation.AgentHub/
       "MaxHistoryMessages": 20,
       "Cors": { "AllowedOrigins": ["http://localhost:5173", "http://localhost:5174"] }
     },
-    "Prometheus": { "BaseUrl": "http://localhost:9090", "TimeoutSeconds": 30, "EnableDemoData": false },
+    "Prometheus": { "BaseUrl": "http://localhost:9090", "EnableDemoData": false },
     "Observability": {
-      "PostgresConnectionString": "Host=localhost;Port=5432;Database=observability;...",
+      "PostgresConnectionString": "",
       "Exporters": { "Otlp": { "Enabled": true, "Endpoint": "http://localhost:4317" } }
     }
   },
   "Kestrel": {
     "Endpoints": {
-      "Http": { "Url": "http://*:52000" },
-      "Https": { "Url": "https://*:52001" }
+      "Http": { "Url": "http://localhost:52000" },
+      "Https": { "Url": "https://localhost:52001" }
     }
   }
 }
@@ -239,10 +260,9 @@ dotnet user-secrets set "AppConfig:AI:AgentFramework:ApiKey" "your-key" --id age
 dotnet run --project src/Content/Presentation/Presentation.AgentHub
 
 # API available at: http://localhost:52000
-# Swagger UI: http://localhost:52000/swagger
 # WebUI: http://localhost:5173 (proxied by Vite)
-# Health: http://localhost:52000/health
-# Metrics: http://localhost:52000/metrics
+# Health: http://localhost:52000/health/ai and http://localhost:52000/health/subsystems
+# Metrics: http://localhost:52000/metrics (requires an authenticated caller)
 ```
 
 ### Optional Infrastructure (for full observability)
@@ -259,12 +279,12 @@ dotnet run --project src/Content/Presentation/Presentation.AgentHub
 1. Create/extend a controller in `Controllers/`
 2. Add `[Authorize]` (or `[AllowAnonymous]` with justification)
 3. Dispatch work via MediatR: `_mediator.Send(new MyCommand(...))`
-4. Return appropriate `IResult` (`Results.Ok`, `Results.NotFound`, etc.)
+4. Return `IActionResult` through the `ControllerBase` helpers (`Ok()`, `NotFound()`, etc.)
 
 ### Adding a New Hub Method
 
 1. Add the method to `AgentTelemetryHub` with `[Authorize]`
-2. Call `ValidateOwnershipAsync()` for conversation-scoped methods
+2. For conversation-scoped methods, pass `GetCallerId()` as `callerId` to the conversation store and let it refuse a conversation the caller does not own; never re-check ownership in the hub (INC-18)
 3. Lease the conversation's turn via `IConversationTurnLease`, and run the turn under a token linked to the handle's `LeaseLost` (see *Concurrency safety* above) — `LeasedTurn.AcquireAsync` (in `Application.AI.Common.Services`) does both, and `ConversationOrchestrator.WithTurnLeaseAsync` wraps it
 4. Emit server events via `Clients.Caller.SendAsync("EventName", payload)`
 
@@ -273,7 +293,7 @@ dotnet run --project src/Content/Presentation/Presentation.AgentHub
 1. Add the event record, deriving from `AgUiEvent`, in the matching per-family file (for example `AgUi/AgUiPlanEvents.cs`)
 2. Add a `const string` for the type to the `AgUiEventType` static class
 3. Emit it in `AgUiRunHandler` at the appropriate lifecycle point
-4. Serialize via `AgUiEventWriter.WriteEvent()`
+4. Serialize via `IAgUiEventWriter.WriteAsync()`
 
 ## Dependencies
 

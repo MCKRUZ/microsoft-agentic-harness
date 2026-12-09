@@ -276,11 +276,11 @@
 <span class="ft-dir">AppConfig</span>
 ├── <span class="ft-dir">Common</span>          <span class="ft-comment">// app name, version</span>
 ├── <span class="ft-dir">Logging</span>         <span class="ft-comment">// log paths, pipe name, console suppression</span>
-├── <span class="ft-dir">Agent</span>           <span class="ft-comment">// request timeout, default token budget</span>
+├── <span class="ft-dir">Agent</span>           <span class="ft-comment">// default request timeout (token budget is under AI:AgentFramework)</span>
 ├── <span class="ft-dir">Http</span>            <span class="ft-comment">// CORS, JWT auth, OpenAPI/Swagger</span>
 ├── <span class="ft-dir">Infrastructure</span>  <span class="ft-comment">// FileSystem sandbox, state mgmt, content providers</span>
 ├── <span class="ft-dir">Connectors</span>      <span class="ft-comment">// GitHub, Jira, Azure DevOps, Slack credentials</span>
-├── <span class="ft-dir">Observability</span>   <span class="ft-comment">// sampling, PII filter, exporters (OTLP, Prom, AzMon)</span>
+├── <span class="ft-dir">Observability</span>   <span class="ft-comment">// PII filter, exporters (OTLP, Prom, AzMon), pricing, budgets</span>
 ├── <span class="ft-dir">AI</span>              <span class="ft-comment">// the big one — agents, MCP, RAG, governance, resilience</span>
 │   ├── AgentFramework
 │   ├── AIFoundry
@@ -362,10 +362,11 @@
                         <tbody>
                             <tr>
                                 <td><code>LogsBasePath</code></td>
-                                <td><code>"logs"</code></td>
+                                <td><code>null</code> (the ConsoleUI, AgentHub, ExecutionApi, EvalRunner and FoundryHost appsettings set <code>"logs"</code>)</td>
                                 <td>
-                                    Base directory for JSONL log files. Each run gets its own subfolder. Relative paths
-                                    resolve from the application working directory.
+                                    Base directory for the text and JSONL log files. Each run gets its own subfolder.
+                                    The files are only written once a run is started, and nothing in production starts
+                                    one today, so in practice read logs through LoggerUI (<code>PipeName</code>).
                                 </td>
                             </tr>
                             <tr>
@@ -483,7 +484,7 @@
                         </div>
                         <pre><code>"Infrastructure": {
   "FileSystem": {
-    "AllowedBasePaths": [ "../../../../../../.." ]
+    "AllowedBasePaths": [ "workspace" ]
   }
 }</code></pre>
                     </div>
@@ -500,9 +501,13 @@
                                 <td><code>AllowedBasePaths</code></td>
                                 <td>
                                     Array of absolute or relative paths the agent is allowed to traverse. Relative
-                                    paths resolve from the running executable's directory — that's why the default
-                                    looks like a long <code>../</code> chain (it climbs from
-                                    <code>bin/Debug/net10.0/</code> back up to the repo root).
+                                    paths resolve from the running executable's directory, so the shipped default
+                                    <code>[ "workspace" ]</code> is a <code>workspace</code> folder under the app's
+                                    output directory (created at startup) — not the repo root. The logs folder
+                                    (<code>LogsBasePath</code>) is added to the allow-list automatically. To widen it,
+                                    use an environment override (an <code>appsettings.Development.json</code> or
+                                    user-secrets), not the base <code>appsettings.json</code>; arrays merge by
+                                    position, so entry <code>0</code> in an override replaces <code>workspace</code>.
                                 </td>
                             </tr>
                         </tbody>
@@ -731,19 +736,37 @@
                         <tbody>
                             <tr>
                                 <td><code>Type</code></td>
-                                <td><code>Http</code> | <code>Stdio</code>. HTTP for remote servers, Stdio for local processes.</td>
+                                <td>
+                                    <code>Stdio</code> (the default when omitted) | <code>Sse</code> |
+                                    <code>Http</code> (Streamable HTTP). <code>Http</code>/<code>Sse</code> for remote
+                                    servers, <code>Stdio</code> for local processes.
+                                </td>
+                            </tr>
+                            <tr>
+                                <td><code>Command</code> / <code>Args</code></td>
+                                <td>
+                                    For Stdio servers — the process to launch and its arguments. Optional
+                                    <code>Env</code> (environment variables for the process),
+                                    <code>WorkingDirectory</code>, and <code>StartupTimeoutSeconds</code> (default
+                                    <code>30</code>).
+                                </td>
                             </tr>
                             <tr>
                                 <td><code>Url</code></td>
-                                <td>For HTTP servers — the MCP endpoint URL.</td>
+                                <td>For HTTP/SSE servers — the MCP endpoint URL.</td>
                             </tr>
                             <tr>
                                 <td><code>Auth</code></td>
                                 <td>
                                     Optional. <code>Type</code> is <code>None</code> | <code>ApiKey</code> |
                                     <code>Bearer</code> (static token in <code>BearerToken</code>) | <code>Entra</code>
-                                    (Azure managed identity — <code>Scopes</code>-only, via
-                                    <code>EntraTokenAuthHandler</code>). See <code>McpServerAuthConfig</code>.
+                                    (a short-lived token minted via <code>EntraTokenAuthHandler</code>;
+                                    <code>Scopes</code> is always required). For Entra, managed identity is the
+                                    preferred shape: <code>Scopes</code> only (plus <code>ClientId</code> for a
+                                    user-assigned identity) and no <code>TenantId</code>. A client secret or
+                                    certificate fallback needs both <code>TenantId</code> and <code>ClientId</code>.
+                                    Incomplete auth is caught when the harness connects to the server (the connection
+                                    fails with an error), not at startup. See <code>McpServerAuthConfig</code>.
                                 </td>
                             </tr>
                             <tr>
@@ -758,12 +781,19 @@
                         The policy engine that decides whether a tool call should run, be blocked, or escalate to a
                         human. Reads policies from YAML files.
                     </p>
+                    <p>
+                        The middle column shows the value the shipped host <code>appsettings.json</code> files use.
+                        The class defaults differ for three keys: <code>Enabled</code>,
+                        <code>EnablePromptInjectionDetection</code> and <code>EnableMcpSecurity</code> default to
+                        <code>false</code>, and <code>PolicyPaths</code> defaults to empty, so a host that leaves the
+                        section out gets none of them.
+                    </p>
 
                     <table>
                         <thead>
                             <tr>
                                 <th>Key</th>
-                                <th>Default</th>
+                                <th>Shipped value</th>
                                 <th>What it does</th>
                             </tr>
                         </thead>
@@ -771,7 +801,12 @@
                             <tr>
                                 <td><code>Enabled</code></td>
                                 <td><code>true</code></td>
-                                <td>Master switch. When off, every tool call bypasses policy checks.</td>
+                                <td>
+                                    Turns on the declarative YAML policy layer (<code>PolicyPaths</code>) only. Prompt-injection
+                                    detection and MCP security are separate switches and keep working when this is off.
+                                    Whether policies are actually checked on each tool call depends on
+                                    <code>EnforceToolInvocation</code> below.
+                                </td>
                             </tr>
                             <tr>
                                 <td><code>PolicyPaths</code></td>
@@ -813,7 +848,10 @@
                                 <td>
                                     Opt-in switch that arms <code>IToolInvocationGovernor</code> — the live tool
                                     authorization gate on the execution path (permission resolver → graded-autonomy →
-                                    capability → YAML policy). Off by default (closed-by-default enforcement is opt-in).
+                                    capability → YAML policy). Off by default and no shipped host sets it, so on
+                                    ordinary agent turns the governor passes calls through. Execution API bundle runs
+                                    arm it regardless (a per-caller capability envelope is in scope, and the run fails
+                                    closed).
                                 </td>
                             </tr>
                             <tr>
@@ -974,9 +1012,12 @@
                                 <td>
                                     Decides what is retried, what counts against a provider's health, and what stops the
                                     fallback chain. HTTP status mapping is built in: 429 and 5xx are transient;
-                                    401/402/403 are fatal for the whole chain (retrying a rejected key or an exhausted
-                                    balance wastes time, and rotating providers cannot fix shared configuration); 404 is
-                                    fatal for that provider only, so the chain still rotates. Providers that report a
+                                    by status alone, 401 and 402 are fatal for the whole chain (retrying a rejected key
+                                    or an exhausted balance wastes time, and rotating providers cannot fix shared
+                                    configuration); 403 and 404 are fatal for that provider only, so the chain still
+                                    rotates — a 403 is usually scoped to one resource (a network ACL, a private endpoint,
+                                    a role missing on one deployment). Some built-in account-level wording (a disabled
+                                    account, for example) can still turn a 403 into a chain stop. Providers that report a
                                     billing failure as a 400 are caught by wording instead — add your provider's phrasing
                                     via <code>AdditionalChainFatalMessagePatterns</code> or
                                     <code>AdditionalProviderFatalMessagePatterns</code>. Both <em>add to</em> the built-in
@@ -1030,8 +1071,10 @@
                                 <td><code>CapabilityMatchWeights</code></td>
                                 <td>—</td>
                                 <td>
-                                    Tunes the routing score: <code>ToolCoverage</code> + <code>TypeAlignment</code> +
-                                    <code>TierHeadroom</code> must sum to 1.0. Bias toward
+                                    Tunes the routing score: <code>ToolCoverage</code> (default <code>0.4</code>),
+                                    <code>TypeAlignment</code> (<code>0.3</code>) and <code>TierHeadroom</code>
+                                    (<code>0.3</code>). They need not sum to 1.0 — each is divided by the total when
+                                    the score is computed. Bias toward
                                     <code>TierHeadroom</code> for safety-first routing.
                                 </td>
                             </tr>
@@ -1065,14 +1108,6 @@
                                     counts) is captured. Never enable in production without PII filtering and retention
                                     policies in place. Tracing and metrics pipelines are always on; there are no
                                     <code>EnableTracing</code> / <code>EnableMetrics</code> toggles.
-                                </td>
-                            </tr>
-                            <tr>
-                                <td><code>SamplingRatio</code></td>
-                                <td>
-                                    0.0–1.0. A collector-tier hint, not an in-app switch — the SDK exports all spans and
-                                    the OpenTelemetry Collector performs tail-based sampling (see
-                                    <a href="10-observability.html">Observability</a>). Left at <code>1.0</code> here.
                                 </td>
                             </tr>
                             <tr>
@@ -1127,11 +1162,21 @@
                         <tbody>
                             <tr>
                                 <td><code>CacheType</code></td>
-                                <td><code>Memory</code> | <code>Redis</code>. In-process or distributed.</td>
+                                <td>
+                                    <code>None</code> | <code>Memory</code> | <code>DistributedMemory</code> |
+                                    <code>RedisCache</code>. The class default is <code>None</code> (no caching); the
+                                    ConsoleUI, ExecutionApi, EvalRunner and FoundryHost appsettings set
+                                    <code>Memory</code>.
+                                </td>
                             </tr>
                             <tr>
-                                <td><code>RedisConnectionString</code></td>
-                                <td>Required when <code>CacheType = Redis</code>. Stored as a secret.</td>
+                                <td><code>RedisClient</code></td>
+                                <td>
+                                    Used only when <code>CacheType = RedisCache</code>: <code>Endpoint</code>
+                                    (host:port), <code>Secret</code>, <code>ServiceName</code> (Sentinel),
+                                    <code>ClientId</code>, <code>CollectionName</code>. Keep <code>Secret</code> in
+                                    user-secrets or Key Vault, never in <code>appsettings.json</code>.
+                                </td>
                             </tr>
                         </tbody>
                     </table>
@@ -1156,7 +1201,7 @@
                             <tr>
                                 <td><code>ExecutionTracingEnabled</code></td>
                                 <td><code>false</code></td>
-                                <td>Whether <em>ordinary</em> agent turns also append their tool results to <code>traces.jsonl</code>. Off by default: this is a data-at-rest opt-in, not something a consumer should inherit. The meta-harness evaluation loop writes traces regardless of this flag. Tracing is also skipped when no <code>ISecretRedactor</code> is registered, so a host in that degraded mode cannot write unredacted tool output to disk. On a concurrent host (the Foundry hosted-agent runtime), enabling this has a known gap tracked in issue #541: two unrelated concurrent requests reusing the same provider call id can have the second request's trace record silently dropped. Observability only — tool execution and the model response are unaffected.</td>
+                                <td>Whether <em>ordinary</em> agent turns also append their tool results to <code>traces.jsonl</code>. Off by default: this is a data-at-rest opt-in, not something a consumer should inherit. The meta-harness evaluation loop writes traces regardless of this flag. Tracing is also skipped when no <code>ISecretRedactor</code> is registered, so a host in that degraded mode cannot write unredacted tool output to disk.</td>
                             </tr>
                             <tr>
                                 <td><code>MaxIterations</code></td>
@@ -1190,8 +1235,8 @@
 
                     <ul>
                         <li><code>ApplicationInsights</code> — telemetry exporter for App Insights.</li>
-                        <li><code>AzureADB2C</code> — JWT validation for the MCP server and AgentHub.</li>
-                        <li><code>AzureDatabase</code> — SQL connection for persistent state.</li>
+                        <li><code>ADB2C</code> — Azure AD B2C JWT settings, read by the opt-in <code>AddAuthDependencies</code> helper in Presentation.Common, which no shipped host calls.</li>
+                        <li><code>Database</code> — Azure SQL (<code>AzureSQLClient</code>) and Blob Storage (<code>AzureBlobStorage</code>) connection settings.</li>
                         <li><code>KeyVault</code> — production secret source. Replaces User Secrets in non-dev.</li>
                         <li><code>GraphApi</code> — Microsoft Graph credentials, optional for M365 connectors.</li>
                     </ul>
@@ -1216,9 +1261,11 @@ dotnet user-secrets set "AppConfig:AI:AgentFramework:DefaultDeployment" "gpt-4o"
                     </div>
                     <p>Restart the app. <code>ChatClientFactory</code> picks the right SDK based on <code>ClientType</code>.</p>
 
-                    <h3>Let the agent read a folder outside the repo</h3>
+                    <h3>Let the agent read a folder outside its workspace</h3>
                     <p>
-                        Edit <code>appsettings.Development.json</code> (so it doesn't affect production):
+                        Edit <code>appsettings.Development.json</code> (so it doesn't affect production). Arrays
+                        merge by position, so list <code>workspace</code> again as entry <code>0</code> if you
+                        still want it:
                     </p>
                     <div class="code-block">
                         <div class="code-block-header"><span class="code-block-lang">json</span></div>
@@ -1226,7 +1273,7 @@ dotnet user-secrets set "AppConfig:AI:AgentFramework:DefaultDeployment" "gpt-4o"
   "Infrastructure": {
     "FileSystem": {
       "AllowedBasePaths": [
-        "../../../../../../..",
+        "workspace",
         "C:\\projects\\my-other-repo"
       ]
     }
@@ -1266,8 +1313,7 @@ dotnet user-secrets set "AppConfig:AI:AgentFramework:DefaultDeployment" "gpt-4o"
           "Url": "https://mcp.mycompany.internal/mcp",
           "Description": "Company internal toolset",
           "Auth": {
-            "Type": "Bearer",
-            "BearerToken": "${INTERNAL_MCP_TOKEN}"
+            "Type": "Bearer"
           }
         }
       }
@@ -1276,9 +1322,17 @@ dotnet user-secrets set "AppConfig:AI:AgentFramework:DefaultDeployment" "gpt-4o"
 }</code></pre>
                     </div>
                     <p>
-                        The property is <code>BearerToken</code> (not <code>Token</code>). Use
-                        <code>${ENV_NAME}</code> substitution for any secret — never inline it in JSON. The value
-                        resolves from <code>INTERNAL_MCP_TOKEN</code> in environment or User Secrets at bind time.
+                        The property is <code>BearerToken</code> (not <code>Token</code>). Keep the token out of
+                        JSON entirely and set it in user-secrets (or Key Vault in production):
+                    </p>
+                    <div class="code-block">
+                        <div class="code-block-header"><span class="code-block-lang">bash</span></div>
+                        <pre><code>dotnet user-secrets set "AppConfig:AI:McpServers:Servers:internal-tools:Auth:BearerToken" "&lt;token&gt;" \
+  --project src/Content/Presentation/Presentation.ConsoleUI</code></pre>
+                    </div>
+                    <p>
+                        There is no <code>${ENV_NAME}</code> placeholder expansion in config: a value like
+                        <code>"${INTERNAL_MCP_TOKEN}"</code> is sent to the server literally as the token.
                     </p>
                     <p>
                         For an Azure-hosted MCP server, use <strong>managed-identity</strong> auth instead of a static
@@ -1293,8 +1347,11 @@ dotnet user-secrets set "AppConfig:AI:AgentFramework:DefaultDeployment" "gpt-4o"
 }</code></pre>
                     </div>
                     <p>
-                        Managed-identity config is <strong>Scopes-only</strong>: supplying a lone <code>TenantId</code>
-                        without scopes is rejected at bind time.
+                        <code>Scopes</code> is always required. Managed-identity config is Scopes-only (add
+                        <code>ClientId</code> for a user-assigned identity) with no <code>TenantId</code>; a
+                        <code>TenantId</code> with no client secret or certificate is rejected as a half-configured
+                        fallback. These checks run when the harness connects to the server — the connection fails
+                        with an error — not when config is bound at startup.
                     </p>
 
                     <h3>Run more autonomously (skip "Ask" prompts)</h3>
@@ -1315,7 +1372,11 @@ dotnet user-secrets set "AppConfig:AI:AgentFramework:DefaultDeployment" "gpt-4o"
                             <p style="margin: 0">
                                 <code>Autonomous</code> means the agent runs tools without asking. Fine for an
                                 automated job, dangerous for an interactive session with a curious user. Governance
-                                rules still apply, but the per-call "are you sure?" prompts are skipped.
+                                rules still apply, but the per-call "are you sure?" prompts are skipped. This setting
+                                only matters where per-call governance runs: on ordinary agent turns that means
+                                <code>AppConfig:AI:Governance:EnforceToolInvocation</code> is <code>true</code>
+                                (it defaults to <code>false</code>, and then the governor passes calls through
+                                anyway); Execution API bundle runs always enforce it.
                             </p>
                         </div>
                     </div>
@@ -1356,9 +1417,11 @@ dotnet user-secrets set "AppConfig:AI:AgentFramework:DefaultDeployment" "gpt-4o"
                     <h2 id="validation">Validation and binding errors</h2>
                     <p>
                         Misconfigured values fail fast at startup, not at the first call. The harness validates every
-                        config section in its <code>Add*Dependencies()</code> extension. If you mistype a key, you'll
-                        usually get a clear message; if you set the wrong <em>type</em> (e.g. a string where an int is
-                        expected), .NET binding throws on bind.
+                        config section in its <code>Add*Dependencies()</code> extension. A mistyped key name is
+                        <strong>not</strong> caught: binding ignores keys it doesn't recognise (no
+                        <code>ErrorOnUnknownConfiguration</code>), so the property silently keeps its default. If
+                        you set the wrong <em>type</em> (e.g. a string where an int is expected), .NET binding throws
+                        on bind.
                     </p>
 
                     <div class="callout callout-tip">
@@ -1366,7 +1429,8 @@ dotnet user-secrets set "AppConfig:AI:AgentFramework:DefaultDeployment" "gpt-4o"
                         <div class="callout-body">
                             <div class="callout-title">How to verify a config is bound correctly</div>
                             <p style="margin: 0">
-                                Put a breakpoint in <code>App.cs</code> after <code>BuildServiceProvider()</code>,
+                                Put a breakpoint in the ConsoleUI's <code>Program.cs</code> after
+                                <code>BuildValidatedServiceProvider()</code>,
                                 resolve <code>IOptionsMonitor&lt;AppConfig&gt;</code>, and inspect
                                 <code>CurrentValue</code>. Every property should be populated; any
                                 <code>null</code> where you expected a value is a binding miss — usually a typo in the
@@ -1375,8 +1439,12 @@ dotnet user-secrets set "AppConfig:AI:AgentFramework:DefaultDeployment" "gpt-4o"
                         </div>
                     </div>
 
-                    <h2 id="config-classes">Where every config class lives</h2>
-                    <p>One file per concept. The path is always <code>Domain.Common/Config/...</code>:</p>
+                    <h2 id="config-classes">Where the config classes live</h2>
+                    <p>
+                        One file per concept. The path is always <code>Domain.Common/Config/...</code>. The tree shows
+                        the main folders; <code>AI/</code> holds many more (A2A, ContentSafety, Conversations,
+                        Planner, SkillTraining, Telemetry and others):
+                    </p>
 
                     <div class="file-tree">
 <span class="ft-dir">src/Content/Domain/Domain.Common/Config/</span>
@@ -1387,22 +1455,23 @@ dotnet user-secrets set "AppConfig:AI:AgentFramework:DefaultDeployment" "gpt-4o"
 │   ├── <span class="ft-file">SkillsConfig.cs</span> / <span class="ft-file">AgentsConfig.cs</span>
 │   ├── <span class="ft-dir">MCP/</span>                              <span class="ft-comment">// McpServersConfig, server defs, auth</span>
 │   ├── <span class="ft-dir">Permissions/</span>                      <span class="ft-comment">// PermissionsConfig, tier policies</span>
-│   ├── <span class="ft-dir">Governance/</span>                       <span class="ft-comment">// EscalationConfig, threat levels</span>
+│   ├── <span class="ft-dir">Governance/</span>                       <span class="ft-comment">// EscalationConfig, DataClassification, tool gating</span>
 │   ├── <span class="ft-dir">Resilience/</span>                       <span class="ft-comment">// fallback, circuit breaker, retry</span>
 │   ├── <span class="ft-dir">Orchestration/</span>                    <span class="ft-comment">// SubagentConfig, streaming</span>
 │   ├── <span class="ft-dir">RAG/</span>                              <span class="ft-comment">// ingestion, retrieval, reranker, query xform</span>
 │   ├── <span class="ft-dir">ContextManagement/</span>                <span class="ft-comment">// compaction, tool result storage, budget</span>
 │   ├── <span class="ft-dir">Hooks/</span>, <span class="ft-dir">DriftDetection/</span>, <span class="ft-dir">Learnings/</span>, <span class="ft-dir">WorkMemory/</span>
-│   ├── <span class="ft-file">ModelRoutingConfig.cs</span>, <span class="ft-file">ToolOutputCompressionConfig.cs</span>
-│   ├── <span class="ft-file">PluginsConfig.cs</span>, <span class="ft-file">EgressConfig.cs</span>, <span class="ft-file">SandboxConfig.cs</span>, <span class="ft-file">AuditConfig.cs</span>
-│   └── <span class="ft-file">GovernanceConfig.cs</span>                  <span class="ft-comment">// + DataClassification DLP</span>
+│   ├── <span class="ft-dir">Routing/</span>, <span class="ft-dir">Plugins/</span>, <span class="ft-dir">Sandbox/</span>, <span class="ft-dir">Audit/</span>   <span class="ft-comment">// ModelRoutingConfig, PluginsConfig, SandboxConfig, AuditConfig</span>
+│   ├── <span class="ft-file">ToolOutputCompressionConfig.cs</span>, <span class="ft-file">EgressConfig.cs</span>, <span class="ft-file">ThreatLevel.cs</span>
+│   └── <span class="ft-file">GovernanceConfig.cs</span>                  <span class="ft-comment">// AppConfig.AI.Governance</span>
 ├── <span class="ft-dir">Azure/</span>                                <span class="ft-comment">// AppInsights, B2C, KeyVault, Graph, SQL</span>
 ├── <span class="ft-dir">Cache/</span>                                <span class="ft-comment">// CacheConfig</span>
 ├── <span class="ft-dir">Connectors/</span>                           <span class="ft-comment">// GitHub, Jira, AzDO, Slack</span>
 ├── <span class="ft-dir">Http/</span>                                 <span class="ft-comment">// CORS, auth, OpenAPI, policies</span>
 ├── <span class="ft-dir">Infrastructure/</span>                       <span class="ft-comment">// FileSystem, content providers, state mgmt</span>
 ├── <span class="ft-dir">MetaHarness/</span>                          <span class="ft-comment">// MetaHarnessConfig</span>
-└── <span class="ft-dir">Observability/</span>                        <span class="ft-comment">// sampling, PII, exporters, pricing</span>
+├── <span class="ft-dir">Observability/</span>                        <span class="ft-comment">// PII, exporters, pricing</span>
+└── <span class="ft-file">RetentionPeriodConfig.cs</span>              <span class="ft-comment">// shared retention period type</span>
                     </div>
 
                     <p>

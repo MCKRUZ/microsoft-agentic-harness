@@ -2,25 +2,25 @@
 
 ## What This Tests
 
-Unit tests for the **Infrastructure.AI.KnowledgeGraph** project — the knowledge graph infrastructure implementing in-memory graph storage, feedback-weighted retrieval scoring, cross-session memory (Remember/Recall/Forget), entity provenance stamping, LLM-based feedback detection, and multi-tenant knowledge isolation. Tests validate graph CRUD, score blending math, session cache behavior, scope enforcement, and provenance metadata.
+Unit tests (plus Docker-backed Neo4j and PostgreSQL store tests) for the **Infrastructure.AI.KnowledgeGraph** project — the knowledge graph infrastructure implementing in-memory graph storage, feedback-weighted retrieval scoring, cross-session memory (Remember/Recall/Forget), entity provenance stamping, LLM-based feedback detection, and multi-tenant knowledge isolation. Tests validate graph CRUD, score blending math, session cache behavior, scope enforcement, and provenance metadata.
 
 ## Test Organization
 
-Files are organized by capability: `InMemory/` (graph store), `Feedback/` (feedback store, LLM detector), `Memory/` (session cache, memory service), `Provenance/` (stamping), `Retrieval/` (feedback-weighted scorer), and `Scoping/` (validator, tenant isolation). Naming convention: `MethodName_Scenario_ExpectedResult`.
+Files are organized by capability: `InMemory/` (graph store), `Neo4j/` and `PostgreSql/` (real-database store tests), `Feedback/` (feedback store, LLM detector), `Memory/` (session cache, memory service), `Provenance/` (stamping), `Retrieval/` (feedback-weighted scorer), `Scoping/` (validator, tenant isolation), plus `Audit/`, `Compliance/`, `Learnings/`, `Remote/`, `SkillEvidence/`, `Skills/`, `WorkMemory/`, and `TestSupport/` (test doubles). Naming convention: `MethodName_Scenario_ExpectedResult`.
 
-## All Test Classes
+## Key Test Classes
 
-| Test Class | What It Tests | Approx Test Count | Unit/Integration |
-|------------|---------------|-------------------|------------------|
-| `InMemoryGraphStoreTests` | Node/edge CRUD, triplet queries, bulk operations | 8 | Unit |
-| `GraphFeedbackStoreTests` | Feedback weight storage: record, retrieve batch, decay | 5 | Unit |
-| `LlmFeedbackDetectorTests` | LLM output analysis for implicit feedback signals | 4 | Unit |
-| `InMemorySessionCacheTests` | Session-local fast cache: put, get, evict, TTL | 5 | Unit |
-| `KnowledgeMemoryServiceTests` | Remember/Recall/Forget/Improve operations | 6 | Unit |
-| `DefaultProvenanceStamperTests` | Provenance: source pipeline, task ID, timestamps | 4 | Unit |
-| `FeedbackWeightedScorerTests` | Score blending: alpha weighting, re-sort, passthrough | 4 | Unit |
-| `KnowledgeScopeValidatorTests` | Scope boundary enforcement (user/dataset/owner) | 4 | Unit |
-| `TenantIsolatedGraphStoreTests` | Tenant isolation: cross-tenant read prevention | 5 | Unit |
+| Test Class | What It Tests | Unit/Integration |
+|------------|---------------|------------------|
+| `InMemoryGraphStoreTests` | Node/edge CRUD, triplet queries, bulk operations | Unit |
+| `GraphFeedbackStoreTests` | Feedback weight storage: record, retrieve batch, decay | Unit |
+| `LlmFeedbackDetectorTests` | LLM output analysis for implicit feedback signals | Unit |
+| `InMemorySessionCacheTests` | Session-local fast cache: put, get, evict, TTL | Unit |
+| `KnowledgeMemoryServiceTests` | Remember/Recall/Forget/Improve operations | Unit |
+| `DefaultProvenanceStamperTests` | Provenance: source pipeline, task ID, timestamps | Unit |
+| `FeedbackWeightedScorerTests` | Score blending: alpha weighting, re-sort, passthrough | Unit |
+| `KnowledgeScopeValidatorTests` | Scope boundary enforcement (user/dataset/owner) | Unit |
+| `TenantIsolatedGraphStoreTests` | Tenant isolation: cross-tenant read prevention | Unit |
 
 ## Testing Patterns and Example
 
@@ -61,10 +61,13 @@ dotnet test src/Content/Tests/Infrastructure.AI.KnowledgeGraph.Tests/Infrastruct
 dotnet test src/Content/Tests/Infrastructure.AI.KnowledgeGraph.Tests/Infrastructure.AI.KnowledgeGraph.Tests.csproj --collect:"XPlat Code Coverage"
 
 # Single class
-dotnet test --filter "FullyQualifiedName~FeedbackWeightedScorerTests"
+dotnet test src/Content/Tests/Infrastructure.AI.KnowledgeGraph.Tests/Infrastructure.AI.KnowledgeGraph.Tests.csproj --filter "FullyQualifiedName~FeedbackWeightedScorerTests"
 
 # Single test
-dotnet test --filter "FullyQualifiedName~FeedbackWeightedScorerTests.BlendFeedback_WithHighWeightNode_BoostsScore"
+dotnet test src/Content/Tests/Infrastructure.AI.KnowledgeGraph.Tests/Infrastructure.AI.KnowledgeGraph.Tests.csproj --filter "FullyQualifiedName~FeedbackWeightedScorerTests.BlendFeedback_WithHighWeightNode_BoostsScore"
+
+# Skip the Docker-backed Neo4j/PostgreSQL store tests (Category=E2E)
+dotnet test src/Content/Tests/Infrastructure.AI.KnowledgeGraph.Tests/Infrastructure.AI.KnowledgeGraph.Tests.csproj --filter "Category!=E2E"
 ```
 
 ## How to Add a New Test
@@ -105,7 +108,7 @@ public sealed class NewScorerTests
 }
 ```
 
-5. Run: `dotnet test --filter "FullyQualifiedName~NewScorerTests"`
+5. Run: `dotnet test src/Content/Tests/Infrastructure.AI.KnowledgeGraph.Tests/Infrastructure.AI.KnowledgeGraph.Tests.csproj --filter "FullyQualifiedName~NewScorerTests"`
 
 ## Shared Helpers and Fixtures
 
@@ -114,6 +117,8 @@ No shared fixture files. Each test class defines private helper methods inline:
 - `SetupGraphWithNodeForChunk(...)` — wires graph store mock for specific chunks
 - `CreateRerankedResults(...)` — builds `RerankedResult` lists with specified scores
 
+The Neo4j and PostgreSQL store tests use `Neo4jStoreFixture` and `PostgreSqlStoreFixture`, which start a real database container through Testcontainers, so they need Docker running. They carry `[Trait("Category", "E2E")]`; exclude them with `--filter "Category!=E2E"`.
+
 ## Dependencies
 
 | Package | Purpose |
@@ -121,6 +126,8 @@ No shared fixture files. Each test class defines private helper methods inline:
 | xunit | Test framework |
 | Moq | Mocking |
 | FluentAssertions | Fluent assertion syntax |
+| Testcontainers | Neo4j and PostgreSQL containers for the store tests (Docker) |
+| Microsoft.Extensions.TimeProvider.Testing | `FakeTimeProvider` for time-dependent tests |
 | coverlet.collector | Code coverage |
 | Microsoft.NET.Test.Sdk | VS Test platform |
 | xunit.runner.visualstudio | IDE test discovery |

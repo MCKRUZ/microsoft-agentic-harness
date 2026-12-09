@@ -6,57 +6,57 @@ Unit tests for the **Domain.AI** project — pure domain models for the AI agent
 
 ## Test Organization
 
-Files mirror the domain model namespace structure: `Agents/`, `Skills/`, `Hooks/`, `Permissions/`, `Tools/`, `MCP/`, `KnowledgeGraph/`, `Telemetry/`, `Context/`, `Compaction/`, `Config/`, `Enums/`, `Governance/`, `Models/`, `Prompts/`, `A2A/`. Naming convention: `PropertyName_Scenario_ExpectedResult` for property tests, `MethodName_Scenario_ExpectedResult` for computed members.
+Files mirror the domain model namespace structure: `A2A/`, `Agents/`, `Attestation/`, `Bundles/`, `Changes/`, `ClaimVerification/`, `Compaction/`, `Compliance/`, `Config/`, `Context/`, `DriftDetection/`, `Escalation/`, `Governance/`, `Hooks/`, `Iac/`, `Identity/`, `KnowledgeGraph/`, `Learnings/`, `MCP/`, `Models/`, `Permissions/`, `Planner/`, `Prompts/`, `RAG/`, `Resilience/`, `Retrieval/`, `Routing/`, `Sandbox/`, `SkillTraining/`, `Skills/`, `Telemetry/`, `Tools/`, `Verification/`, `WorkMemory/`. Naming convention: `PropertyName_Scenario_ExpectedResult` for property tests, `MethodName_Scenario_ExpectedResult` for computed members.
 
-## All Test Classes
+## Key Test Classes
 
-| Test Class | What It Tests | Approx Test Count | Unit/Integration |
-|------------|---------------|-------------------|------------------|
-| `AgentCardTests` | A2A agent card model | 4 | Unit |
-| `AgentDefinitionTests` | Agent definition record | 5 | Unit |
-| `AgentMessageTests` | Agent message record properties | 4 | Unit |
-| `AgentMessageTypeTests` | Message type enum completeness | 3 | Unit |
-| `SubagentDefinitionTests` | Subagent definition model | 4 | Unit |
-| `SubagentTypeTests` | Subagent type enum values | 2 | Unit |
-| `CompactionBoundaryMessageTests` | Compaction boundary markers | 3 | Unit |
-| `CompactionEnumTests` | Compaction strategy enums | 2 | Unit |
-| `CompactionResultTests` | Compaction result model | 4 | Unit |
-| `ConfigScopeTests` | Config scope boundaries | 3 | Unit |
-| `DiscoveredConfigFileTests` | Config file discovery model | 3 | Unit |
-| `BudgetAssessmentTests` | Context budget assessment | 4 | Unit |
-| `ToolResultReferenceTests` | Tool result reference model | 3 | Unit |
-| `GovernanceDecisionTests` | Governance decision record | 5 | Unit |
-| `HookDefinitionTests` | Hook definition model | 4 | Unit |
-| `HookEventTests` | Hook event types | 3 | Unit |
-| `HookExecutionContextTests` | Hook execution context | 4 | Unit |
-| `HookResultTests` | Hook result model | 3 | Unit |
-| `HookTypeTests` | Hook type enum | 2 | Unit |
-| `GraphNodeTests` | Knowledge graph node model | 4 | Unit |
-| `KnowledgeScopeDescriptorTests` | Knowledge scope boundaries | 3 | Unit |
-| `ProvenanceStampTests` | Provenance stamping model | 4 | Unit |
-| `McpPromptTests` | MCP prompt model | 3 | Unit |
-| `McpRequestContextTests` | MCP request context | 3 | Unit |
-| `McpResourceTests` | MCP resource model | 3 | Unit |
-| `AgentRunManifestTests` | Run manifest record | 4 | Unit |
-| `ContentSafetyResultTests` | Content safety evaluation result | 4 | Unit |
-| `FileSearchResultTests` | File search result model | 3 | Unit |
-| `ToolResultTests` | Tool execution result model | 4 | Unit |
-| `DenialRecordTests` | Permission denial tracking | 3 | Unit |
-| `PermissionDecisionTests` | Allow/Deny/Ask decisions | 5 | Unit |
-| `PermissionEnumTests` | Permission behavior type enum | 3 | Unit |
-| `SafetyGateTests` | Safety gate model | 3 | Unit |
-| `ToolPermissionRuleTests` | Rule construction and matching | 5 | Unit |
-| `PromptCacheBreakReportTests` | Cache break report model | 3 | Unit |
-| `PromptHashSnapshotTests` | Prompt hash tracking | 3 | Unit |
-| `SystemPromptSectionTests` | System prompt section model | 4 | Unit |
-| `SkillDefinitionTests` | Skill defaults, computed properties | 20 | Unit |
-| `SkillResourceTests` | Skill resource model | 3 | Unit |
-| `SkillSourcesTests` | Skill source types | 3 | Unit |
-| `TelemetryConventionsTests` | OTel attribute naming constants | 5 | Unit |
-| `TokenAndToolConventionsTests` | Token/tool telemetry conventions | 4 | Unit |
-| `ToolConcurrencyClassificationTests` | Tool concurrency classification | 3 | Unit |
-| `ToolDeclarationTests` | Tool declaration model | 4 | Unit |
-| `_SmokeTests` | Assembly load verification | 2 | Unit |
+| Test Class | What It Tests | Unit/Integration |
+|------------|---------------|------------------|
+| `AgentCardTests` | A2A agent card model | Unit |
+| `AgentDefinitionTests` | Agent definition record | Unit |
+| `AgentMessageTests` | Agent message record properties | Unit |
+| `AgentMessageTypeTests` | Message type enum completeness | Unit |
+| `SubagentDefinitionTests` | Subagent definition model | Unit |
+| `SubagentTypeTests` | Subagent type enum values | Unit |
+| `CompactionBoundaryMessageTests` | Compaction boundary markers | Unit |
+| `CompactionEnumTests` | Compaction strategy enums | Unit |
+| `CompactionResultTests` | Compaction result model | Unit |
+| `ConfigScopeTests` | Config scope boundaries | Unit |
+| `DiscoveredConfigFileTests` | Config file discovery model | Unit |
+| `BudgetAssessmentTests` | Context budget assessment | Unit |
+| `ToolResultReferenceTests` | Tool result reference model | Unit |
+| `GovernanceDecisionTests` | Governance decision record | Unit |
+| `HookDefinitionTests` | Hook definition model | Unit |
+| `HookEventTests` | Hook event types | Unit |
+| `HookExecutionContextTests` | Hook execution context | Unit |
+| `HookResultTests` | Hook result model | Unit |
+| `HookTypeTests` | Hook type enum | Unit |
+| `GraphNodeTests` | Knowledge graph node model | Unit |
+| `KnowledgeScopeDescriptorTests` | Knowledge scope boundaries | Unit |
+| `ProvenanceStampTests` | Provenance stamping model | Unit |
+| `McpPromptTests` | MCP prompt model | Unit |
+| `McpRequestContextTests` | MCP request context | Unit |
+| `McpResourceTests` | MCP resource model | Unit |
+| `AgentRunManifestTests` | Run manifest record | Unit |
+| `ContentSafetyResultTests` | Content safety evaluation result | Unit |
+| `FileSearchResultTests` | File search result model | Unit |
+| `ToolResultTests` | Tool execution result model | Unit |
+| `DenialRecordTests` | Permission denial tracking | Unit |
+| `PermissionDecisionTests` | Allow/Deny/Ask decisions | Unit |
+| `PermissionEnumTests` | Permission behavior type enum | Unit |
+| `SafetyGateTests` | Safety gate model | Unit |
+| `ToolPermissionRuleTests` | Rule construction and matching | Unit |
+| `PromptCacheBreakReportTests` | Cache break report model | Unit |
+| `PromptHashSnapshotTests` | Prompt hash tracking | Unit |
+| `SystemPromptSectionTests` | System prompt section model | Unit |
+| `SkillDefinitionTests` | Skill defaults, computed properties | Unit |
+| `SkillResourceTests` | Skill resource model | Unit |
+| `SkillSourcesTests` | Skill source types | Unit |
+| `TelemetryConventionsTests` | OTel attribute naming constants | Unit |
+| `TokenAndToolConventionsTests` | Token/tool telemetry conventions | Unit |
+| `ToolConcurrencyClassificationTests` | Tool concurrency classification | Unit |
+| `ToolDeclarationTests` | Tool declaration model | Unit |
+| `SmokeTests` (`_SmokeTests.cs`) | Assembly load verification | Unit |
 
 ## Testing Patterns and Example
 
@@ -100,10 +100,10 @@ dotnet test src/Content/Tests/Domain.AI.Tests/Domain.AI.Tests.csproj
 dotnet test src/Content/Tests/Domain.AI.Tests/Domain.AI.Tests.csproj --collect:"XPlat Code Coverage"
 
 # Single class
-dotnet test --filter "FullyQualifiedName~SkillDefinitionTests"
+dotnet test src/Content/Tests/Domain.AI.Tests/Domain.AI.Tests.csproj --filter "FullyQualifiedName~SkillDefinitionTests"
 
 # Single test
-dotnet test --filter "FullyQualifiedName~SkillDefinitionTests.HasObjectives_WithContent_ReturnsTrue"
+dotnet test src/Content/Tests/Domain.AI.Tests/Domain.AI.Tests.csproj --filter "FullyQualifiedName~SkillDefinitionTests.HasObjectives_WithContent_ReturnsTrue"
 ```
 
 ## How to Add a New Test
@@ -140,7 +140,7 @@ public sealed class NewModelTests
 }
 ```
 
-5. Run: `dotnet test --filter "FullyQualifiedName~NewModelTests"`
+5. Run: `dotnet test src/Content/Tests/Domain.AI.Tests/Domain.AI.Tests.csproj --filter "FullyQualifiedName~NewModelTests"`
 
 ## Shared Helpers and Fixtures
 

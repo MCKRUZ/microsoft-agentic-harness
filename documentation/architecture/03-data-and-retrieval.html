@@ -124,10 +124,10 @@
 
                     <h3 id="embedding">Embedding</h3>
                     <p>
-                        Each chunk is sent to your Azure OpenAI embedding deployment.
-                        Embeddings are generated in batches (configurable batch size via
-                        <code>AppConfig.AI.Rag.Embeddings.BatchSize</code>). Output dimensions depend on the
-                        model you deploy (configurable via <code>AppConfig.AI.Rag.Embeddings.Dimensions</code>).
+                        Each chunk is sent to your Azure OpenAI embedding deployment
+                        (<code>AppConfig.AI.Embedding.Deployment</code>). Output dimensions depend on the
+                        model you deploy and must match <code>AppConfig.AI.Rag.VectorStore.EmbeddingDimensions</code>
+                        (default 3072).
                     </p>
 
                     <h3 id="indexing">Indexing</h3>
@@ -186,8 +186,9 @@
                             <div class="callout-title">FAISS for dev, AI Search for prod</div>
                             <p>
                                 The harness supports FAISS as an in-memory vector store for local development. No Azure
-                                resources needed. Set <code>AppConfig.AI.Rag.VectorStore.Provider: 'Faiss'</code> for
-                                local and <code>'AzureAISearch'</code> for deployed environments.
+                                resources needed. Set <code>AppConfig.AI.Rag.VectorStore.Provider: 'faiss'</code> (the default) for
+                                local and <code>'azure_ai_search'</code> for deployed environments. The values are exact
+                                lowercase keys.
                             </p>
                         </div>
                     </div>
@@ -196,8 +197,9 @@
                     <h2 id="knowledge-graph-backends">Knowledge graph backends</h2>
                     <p>
                         The knowledge graph stores entity relationships extracted from documents and conversations.
-                        Storage sits behind <strong>two</strong> interfaces: the embedded <strong>Kuzu</strong> backend
-                        implements <code>IGraphDatabaseBackend</code>, while <strong>Neo4j</strong>,
+                        Storage sits behind <strong>two</strong> interfaces: the GraphRAG graph is kept in an embedded
+                        <strong>SQLite</strong> file (<code>graph.db</code>) by <code>KuzuGraphBackend</code>, named for a
+                        planned Kuzu integration, which implements <code>IGraphDatabaseBackend</code>, while <strong>Neo4j</strong>,
                         <strong>PostgreSQL</strong>, and the dev-only in-memory store implement
                         <code>IKnowledgeGraphStore</code> (with <code>Feedback</code> and <code>TenantIsolated</code>
                         decorators layered on top). Choose based on your operational maturity and query complexity.
@@ -226,10 +228,10 @@
                                 <td>Additional managed service cost, Aura is fully managed. Chosen by the validated staging/prod payloads.</td>
                             </tr>
                             <tr>
-                                <td><strong>Kuzu</strong> <span style="opacity:0.7">(<code>IGraphDatabaseBackend</code>)</span></td>
-                                <td>Embedded (in-process)</td>
+                                <td><strong>SQLite</strong> (GraphRAG) <span style="opacity:0.7">(<code>KuzuGraphBackend</code>, <code>IGraphDatabaseBackend</code>)</span></td>
+                                <td>Embedded (in-process file <code>graph.db</code>)</td>
                                 <td>Development, testing, single-node deployments</td>
-                                <td>No external service needed, fast for small graphs. The one backend on the <code>IGraphDatabaseBackend</code> interface.</td>
+                                <td>No external service needed, fast for small graphs. The one backend on the <code>IGraphDatabaseBackend</code> interface; named for a planned Kuzu integration, no Kuzu package ships.</td>
                             </tr>
                         </tbody>
                     </table>
@@ -284,7 +286,7 @@
                                 <div class="az-box-detail">
                                     Entities and relationships persisted to the graph backend.
                                 </div>
-                                <span class="az-box-sku">Neo4j / PostgreSQL / Kuzu</span>
+                                <span class="az-box-sku">Neo4j / PostgreSQL / SQLite (GraphRAG)</span>
                             </div>
                         </div>
                         <div class="topology-connector">&#8595;</div>
@@ -312,15 +314,15 @@
                     <h2 id="plan-state-persistence">Plan state persistence</h2>
                     <p>
                         The harness uses EF Core with SQLite for plan execution state &mdash; DAG plans, step status,
-                        checkpoints. For production, swap to Azure SQL (or keep SQLite on a persistent volume if
-                        single-instance).
+                        checkpoints. SQLite is the only provider that ships: for production, keep the SQLite file on a
+                        persistent volume (single instance). Moving to Azure SQL would need a new provider.
                     </p>
 
                     <h3 id="plan-store-configuration">Plan store configuration</h3>
                     <ul>
                         <li>
-                            <code>ConnectionStrings:PlanState</code> &mdash; SQLite connection string (dev) or Azure SQL
-                            connection string (prod)
+                            <code>AppConfig:AI:Planner:DatabasePath</code> &mdash; path of the SQLite database file
+                            (default <code>data/planner.db</code>); SQLite only
                         </li>
                         <li>
                             <code>SqliteVersionInterceptor</code> handles optimistic concurrency automatically

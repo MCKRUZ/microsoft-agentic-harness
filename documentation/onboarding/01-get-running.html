@@ -540,9 +540,11 @@ What would you like to do?
 
                     <h2 id="troubleshooting">Troubleshooting: errors you'll probably hit</h2>
                     <p>
-                        On a fresh clone, these are the issues we see most often. If your error isn't here, check the
-                        <code>logs/</code> folder at the repo root — the harness writes structured JSON logs there
-                        that usually contain the real cause buried inside a generic-looking stack trace.
+                        On a fresh clone, these are the issues we see most often. If your error isn't here, run the
+                        log viewer alongside the console app
+                        (<code>dotnet run --project src/Content/Presentation/Presentation.LoggerUI</code>). The
+                        ConsoleUI keeps its own window clean and streams its logs to that viewer over a named pipe;
+                        they usually contain the real cause buried inside a generic-looking stack trace.
                     </p>
 
                     <h3 id="error-sdk"><code>error NETSDK1045: The current .NET SDK does not support targeting .NET 10.0</code></h3>
@@ -603,13 +605,16 @@ What would you like to do?
                     <h3 id="error-path"><code>File access denied</code> when running a tool</h3>
                     <p>
                         The harness sandboxes file system access — tools can only touch files under explicitly
-                        allow-listed paths. By default, that's the repo root and below.
+                        allow-listed paths. By default, that's a <code>workspace</code> folder under the app's output
+                        directory (created at startup) plus the logs folder — not the repo root.
                     </p>
                     <p>
-                        <strong>Fix:</strong> Open
-                        <code>src/Content/Presentation/Presentation.ConsoleUI/appsettings.json</code> and find the
-                        <code>AppConfig.Infrastructure.FileSystem.AllowedBasePaths</code> array. Add any paths you want
-                        the agent to read or write. Don't just open everything to <code>"/"</code> — the sandbox is
+                        <strong>Fix:</strong> Add the paths you want the agent to read or write to the
+                        <code>AppConfig:Infrastructure:FileSystem:AllowedBasePaths</code> array in an environment
+                        override (for example the ConsoleUI's <code>appsettings.Development.json</code>, or
+                        user-secrets), not in the base <code>appsettings.json</code>, whose own comment says never to
+                        widen the default there. Arrays merge by position, so entry <code>0</code> in an override
+                        replaces <code>workspace</code>; list it again if you still want it. Don't just open everything to <code>"/"</code> — the sandbox is
                         deliberate. Read <a href="06-tools.html">Tools &amp; Keyed DI</a> for the why. The exact key is documented in <a href="02-configuration.html#section-filesystem">Configuration → FileSystem</a>.
                     </p>
                     <div class="callout callout-warn">
@@ -649,23 +654,27 @@ What would you like to do?
                     <div class="def">
                         <div class="def-term">DI composition root</div>
                         <div class="def-desc">
-                            <code>Program.cs</code> built the service container — registering every layer (Domain,
-                            Application, Infrastructure, Presentation) via their respective
-                            <code>Add*Dependencies()</code> extension methods.
+                            <code>Program.cs</code> built the service container — registering the Application,
+                            Infrastructure and Presentation layers via their <code>Add…()</code> extension methods (the
+                            Domain projects have nothing to register).
                         </div>
                     </div>
                     <div class="def">
                         <div class="def-term">Hosted services</div>
                         <div class="def-desc">
-                            Background services (like the skill seeder that copies <code>SKILL.md</code> files into
-                            the working directory) started before the menu rendered.
+                            Background services (like the file-system sandbox validator, which refuses to start the
+                            app if the tool's allowed folders contain the harness's own state) started before the
+                            menu rendered. The <code>SKILL.md</code> files were already next to the app: the build
+                            copies the repo's <code>skills/</code> folder into the output directory.
                         </div>
                     </div>
                     <div class="def">
                         <div class="def-term">MediatR pipeline</div>
                         <div class="def-desc">
                             Your prompt was wrapped in an <code>ExecuteAgentTurnCommand</code> and flowed through
-                            validation, caching, and performance-logging behaviors before reaching the handler.
+                            the 23 MediatR pipeline behaviors — 6 common ones (validation, authorization, idempotency,
+                            caching, tracing, timeout) and 17 AI behaviors, such as prompt-injection and content-safety
+                            screening and the token budget — before reaching the handler.
                         </div>
                     </div>
                     <div class="def">

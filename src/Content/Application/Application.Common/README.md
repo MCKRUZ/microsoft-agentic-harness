@@ -32,7 +32,7 @@ Application.Common depends on Domain.Common (for the Result pattern and config t
                     └─────────────────────────┘
 ```
 
-In Clean Architecture, the Application layer contains use cases, interfaces, DTOs, validators, and pipeline behaviors. Application.Common contains the *generic* (non-AI-specific) subset: request validation, authorization, caching, timeout enforcement, tracing, and the logging infrastructure that everything shares. It can reference Domain.Common but nothing above it -- no Infrastructure implementations, no HTTP controllers, no AI SDKs.
+In Clean Architecture, the Application layer contains use cases, interfaces, DTOs, validators, and pipeline behaviors. Application.Common contains the *generic* (non-AI-specific) subset: request validation, authorization, idempotency, caching, timeout enforcement, tracing, and the logging infrastructure that everything shares. It can reference Domain.Common but nothing above it -- no Infrastructure implementations, no HTTP controllers, no AI SDKs.
 
 ## Key Concepts
 
@@ -42,12 +42,13 @@ Every command and query dispatched through MediatR passes through an ordered cha
 
 ```
 Incoming Request
-  → RequestValidationBehavior    Runs FluentValidation, returns Result.Fail() on error
-    → AuthorizationBehavior      Checks [Authorize] attributes on the request type
-      → CachingBehavior          Reads/writes HybridCache for ICacheableQuery requests
-        → RequestTracingBehavior Creates an OpenTelemetry Activity span
-          → TimeoutBehavior      Wraps in CancellationTokenSource with deadline
-            → YOUR HANDLER       The actual business logic
+  → RequestValidationBehavior      Runs FluentValidation, returns Result.Fail() on error
+    → AuthorizationBehavior        Checks [Authorize] attributes on the request type
+      → IdempotencyBehavior        Replays the cached response for a repeated IIdempotentRequest key
+        → CachingBehavior          Reads/writes HybridCache for ICacheableQuery requests
+          → RequestTracingBehavior Creates an OpenTelemetry Activity span
+            → TimeoutBehavior      Wraps in CancellationTokenSource with deadline
+              → YOUR HANDLER       The actual business logic
 ```
 
 Registration order in DI determines execution order (first registered = outermost wrapper).
@@ -139,6 +140,7 @@ Requests opt into pipeline behaviors by implementing marker interfaces:
 - `ICacheableQuery<T>` -- Provides `CacheKey` and expiration. CachingBehavior checks HybridCache before calling the handler.
 - `ICacheInvalidation` -- Provides `CacheKeysToInvalidate`. CachingBehavior evicts these keys on successful handler completion.
 - `IAuditable` -- Marks the request for audit trail recording (used by AI-layer AuditTrailBehavior).
+- `IIdempotentRequest` -- Provides an `IdempotencyKey`. IdempotencyBehavior (registered after AuthorizationBehavior, so a replayed key is still authorized) returns the cached response for a repeated key, scoped per user, instead of re-running the handler. No production request implements it yet, so the behavior currently passes every request through.
 
 ### Factories and Helpers
 
@@ -153,39 +155,56 @@ Requests opt into pipeline behaviors by implementing marker interfaces:
 ```
 Application.Common/
 ├── Attributes/
-│   └── AuthorizeAttribute.cs         # Declarative [Authorize(Roles="...", Policy="...")] for MediatR
+│   └── SecurityAttributes/
+│       └── AuthorizeAttribute.cs     # Declarative [Authorize(Roles="...", Policy="...")] for MediatR
 ├── DependencyInjection.cs            # Central DI: MediatR, validators, behaviors, cache, logging
 ├── Exceptions/
 │   ├── ApplicationExceptionBase.cs   # Base class with Title, StatusCode, Detail
-│   └── ExceptionTypes/               # 7 typed exceptions (BadRequest, Validation, etc.)
+│   ├── IHttpStatusException.cs       # An exception that knows which HTTP status it surfaces as
+│   └── ExceptionTypes/               # 9 typed exceptions (BadRequest, Validation, etc.)
 ├── Extensions/
+│   ├── AzureIdentityDiagnosticsExtensions.cs # Wires Azure SDK diagnostics into harness logging
+│   ├── FluentValidationValidateOptions.cs    # Bridges a FluentValidation validator into IValidateOptions
 │   ├── ILoggerExtensions.cs          # High-performance logging extensions
 │   ├── ILoggingBuilderExtensions.cs  # .ConfigureLogging() registration
 │   ├── IServiceCollectionExtensions.cs # DI helpers
 │   ├── ObjectExtensions.cs           # Object utility methods
+│   ├── OptionsBuilderFluentValidationExtensions.cs # .ValidateFluentValidation<TOptions, TValidator>()
 │   └── TimeProviderExtensions.cs     # Testable time abstractions
 ├── Factories/
 │   └── AzureCredentialFactory.cs     # TokenCredential creation from config
 ├── Helpers/
 │   ├── CacheOptionsHelper.cs         # HybridCache entry option factory
 │   ├── EmbeddedResourceHelper.cs     # Assembly resource reading
+│   ├── LastKnownGoodSetting.cs       # Live config read for background loops, with last-good fallback
+│   ├── LinkResolver.cs               # Resolves symbolic links and junctions on every path segment
 │   ├── ReflectionHelper.cs           # Dynamic property access with caching
 │   └── YamlFrontmatterHelper.cs      # YAML metadata extraction from markdown
+├── Hosting/
+│   └── UnauthenticatedModeStartupGuard.cs # Startup guard for hosts serving without authentication
 ├── Interfaces/
 │   ├── Common/
 │   │   ├── HarnessDirectory.cs       # Enum of well-known directories (Root, Config, Skills...)
-│   │   └── IDirectoryMapper.cs       # Maps HarnessDirectory → absolute path
+│   │   ├── IDirectoryMapper.cs       # Maps HarnessDirectory → absolute path
+│   │   └── IOwnerOnlyDirectoryCreator.cs # Creates directories with owner-only access on POSIX
+│   ├── Compliance/
+│   │   └── IStoreRetentionPeriod.cs  # A store that reports how long it keeps a record
+│   ├── Data/
+│   │   └── ISqlConnectionFactory.cs  # Creates database connections
+│   ├── Idempotency/
+│   │   └── IIdempotencyStore.cs      # Caller-scoped response cache for duplicate requests
 │   ├── MediatR/
 │   │   ├── IAuditable.cs             # Opt-in for audit trail
 │   │   ├── ICacheableQuery.cs        # Opt-in for read caching
 │   │   ├── ICacheInvalidation.cs     # Opt-in for cache eviction
-│   │   └── IHasTimeout.cs            # Opt-in for timeout enforcement
+│   │   ├── IHasTimeout.cs            # Opt-in for timeout enforcement
+│   │   └── IIdempotentRequest.cs     # Opt-in for retry deduplication
 │   ├── Security/
 │   │   ├── IIdentityService.cs       # Identity operations contract
 │   │   └── IUser.cs                  # Current user context
 │   └── Telemetry/
 │       └── ITelemetryConfigurator.cs  # Layer-ordered OTel source registration
-├── Logging/
+├── Logging/                          # Selected files:
 │   ├── AnsiColors.cs                 # Terminal color constants
 │   ├── BaseLogger.cs                 # Shared formatting logic
 │   ├── CallbackLogger[Provider].cs   # Lambda-based logging for tests
@@ -196,16 +215,24 @@ Application.Common/
 │   ├── InMemoryRingBufferLogger.cs   # Circular buffer for diagnostics
 │   ├── LogEntryFactory.cs            # Creates structured LogEntry records
 │   ├── LoggingHelper.cs              # Log-level color mapping, formatting utilities
+│   ├── LogRunFolder.cs               # Run folders the file log providers write under LogsBasePath
 │   ├── NamedPipeLogger[Provider].cs  # Real-time pipe stream
-│   └── StructuredJsonLogger.cs       # JSONL output
+│   ├── RedactingLogger[Factory].cs   # Redacts messages and exceptions before any local sink
+│   └── StructuredJsonLogger[Provider].cs # JSONL output
 ├── MediatRBehaviors/
 │   ├── AuthorizationBehavior.cs      # [Authorize] enforcement
 │   ├── CachingBehavior.cs            # HybridCache read/write/invalidate
+│   ├── IdempotencyBehavior.cs        # Per-user replay of IIdempotentRequest responses
 │   ├── RequestTracingBehavior.cs     # OpenTelemetry Activity per request
 │   ├── RequestValidationBehavior.cs  # FluentValidation with parallel execution
 │   └── TimeoutBehavior.cs            # CancellationTokenSource wrapping
-└── OpenTelemetry/
-    └── AppTelemetryConfigurator.cs   # Registers base harness OTel sources and meters
+├── Models/
+│   └── SloStatus.cs                  # Evaluated status of one SLO target
+├── OpenTelemetry/
+│   └── AppTelemetryConfigurator.cs   # Registers base harness OTel sources and meters
+└── Services/
+    ├── Idempotency/InMemoryIdempotencyStore.cs  # Default in-process, TTL-bounded IIdempotencyStore
+    └── Telemetry/BaggageSuppressingDistributedContextPropagator.cs # Carries trace context, never baggage
 ```
 
 ## Key Types Reference
@@ -215,6 +242,7 @@ Application.Common/
 | **Pipeline Behaviors** | | |
 | `RequestValidationBehavior<,>` | Runs validators, returns Result.Fail on error | All MediatR requests with validators |
 | `AuthorizationBehavior<,>` | Checks [Authorize] attributes | Requests with security requirements |
+| `IdempotencyBehavior<,>` | Replays the cached response for a repeated key | IIdempotentRequest-marked requests (none in production yet) |
 | `CachingBehavior<,>` | HybridCache read/write | ICacheableQuery-marked queries |
 | `TimeoutBehavior<,>` | Enforces deadline | IHasTimeout-marked requests |
 | `RequestTracingBehavior<,>` | OTel span per request | All requests (automatic) |

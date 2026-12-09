@@ -4,7 +4,7 @@
 
 GraphRAG handles **global and thematic queries** — questions like "What are the main strategic themes across these documents?" that require synthesizing information from many sources rather than finding a single relevant passage.
 
-The harness uses [ManagedCode.GraphRag](https://github.com/nicksoftware/ManagedCode.GraphRag), a native C# port of Microsoft's GraphRAG. No Python service or external process needed.
+The harness implements GraphRAG in-house: `ManagedCodeGraphRagService` (despite the name, no external package) does LLM entity extraction, keeps the graph in an embedded SQLite file (`graph.db`) through `KuzuGraphBackend` (named for a planned Kuzu integration), and runs its own Leiden community detection. No Python service or external process needed.
 
 ## How GraphRAG Works
 
@@ -36,12 +36,17 @@ Documents ──► Entity Extraction ──► Knowledge Graph ──► Commun
   "AppConfig": {
     "AI": {
       "Rag": {
-        "GraphRag": {
+        "GraphDatabase": {
           "Enabled": true,
-          "GraphProvider": "managed_code",
+          "Provider": "kuzu",
+          "DataDirectory": "./data/graph"
+        },
+        "GraphRag": {
+          "GraphProvider": "in_memory",
           "ConnectionString": "",
           "CommunityLevel": 2,
-          "MaxEntityExtractionTokens": 4096
+          "MaxEntityExtractionTokens": 4096,
+          "IndexOnIngest": false
         }
       }
     }
@@ -53,80 +58,58 @@ Documents ──► Entity Extraction ──► Knowledge Graph ──► Commun
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `Enabled` | `false` | Enable/disable GraphRAG entirely |
-| `GraphProvider` | `managed_code` | Implementation to use (`managed_code` or `custom`) |
-| `ConnectionString` | `""` | PostgreSQL connection string for persistent storage. Empty = in-memory |
-| `CommunityLevel` | `2` | Depth of community hierarchy (1 = coarse, 5 = fine-grained) |
-| `MaxEntityExtractionTokens` | `4096` | Max tokens per entity extraction LLM call |
+| `GraphDatabase.Enabled` | `true` | Registers the graph backend (`KuzuGraphBackend`) and `IGraphRagService`. When `false`, GraphRAG searches return a "GraphRAG unavailable" context |
+| `GraphDatabase.Provider` | `kuzu` | GraphRAG backend; `kuzu` is the only registered value, and it selects the SQLite-backed `KuzuGraphBackend` |
+| `GraphDatabase.DataDirectory` | `./data/graph` | Where the SQLite file `graph.db` is stored |
+| `GraphRag.Enabled` | `false` | Read only by the `/health/subsystems` report; it does not switch GraphRAG on or off |
+| `GraphRag.GraphProvider` | `managed_code` (alias of `in_memory`) | The separate knowledge-graph store (`IKnowledgeGraphStore`): `in_memory`, `postgresql` or `neo4j` |
+| `GraphRag.ConnectionString` | `""` | Required when `GraphProvider` is `postgresql` or `neo4j` |
+| `GraphRag.CommunityLevel` | `2` | Depth of community hierarchy (1 = coarse, 5 = fine-grained) |
+| `GraphRag.MaxEntityExtractionTokens` | `4096` | Max tokens per entity extraction LLM call |
+| `GraphRag.IndexOnIngest` | `false` | Build the corpus graph during document ingestion |
 
-## Storage Backends
+## Storage
 
-### In-Memory (Development)
+GraphRAG's graph lives in an embedded SQLite file, `graph.db`, under `Rag.GraphDatabase.DataDirectory` (default `./data/graph`), opened in WAL mode by `KuzuGraphBackend`. The class is named for a planned Kuzu integration; no Kuzu package ships. The graph persists across restarts without an external server, and there is no package to add.
 
-Leave `ConnectionString` empty. The graph lives in process memory — fast for development, lost on restart.
-
-### PostgreSQL (Production)
-
-Add the `ManagedCode.GraphRag.Postgres` NuGet package and provide a connection string:
-
-```json
-{
-  "ConnectionString": "Host=localhost;Database=graphrag;Username=postgres;Password=..."
-}
-```
-
-The graph persists across restarts. Use the same PostgreSQL instance as your application database or a dedicated one.
+PostgreSQL and Neo4j are options for the separate knowledge-graph store (`IKnowledgeGraphStore`, chosen by `GraphRag.GraphProvider`), not for GraphRAG's own graph. Both need `GraphRag.ConnectionString`; keep it in user-secrets or Key Vault, not `appsettings.json`.
 
 ## Query Routing
 
 The `IRagOrchestrator` automatically routes queries to GraphRAG when:
 
-1. `IQueryClassifier` classifies the query as `QueryType.GlobalThematic`
-2. GraphRAG is enabled in config
+1. Query classification is on (`Rag.QueryTransform.EnableClassification`, default `true`) and `IQueryClassifier` classifies the query as `QueryType.GlobalThematic`
+2. `Rag.GraphDatabase.Enabled` is `true` (the default); otherwise the search returns a "GraphRAG unavailable" context instead of failing
 
 You can also force GraphRAG via the `document_search` tool's `search_global` operation.
 
 ## Model Tiering
 
-Entity extraction and community summarization are LLM-intensive operations. By default, they route through `IRagModelRouter`:
+Entity extraction and global search are LLM-intensive operations. They route through the shared `IModelRouter`:
 
-- Entity extraction maps to operation `"entity_extraction"` (configure tier in `ModelTiering.OperationOverrides`)
-- Community summarization maps to operation `"community_summarization"`
+- Entity extraction maps to operation `"graph_entity_extraction"`
+- Global search maps to operation `"graph_global_search"`
 
-Both default to the economy tier (e.g., `gpt-4o-mini`) to control costs during indexing.
+Map them to a tier in `AppConfig:AI:ModelRouting:OperationOverrides`. Without an override they use `DefaultTier`; with no `Tiers` configured (the shipped state) they run on `AgentFramework.DefaultDeployment`. See [model-tiering.md](model-tiering.md).
 
 ## Indexing a Corpus
 
-GraphRAG indexing happens automatically during document ingestion when `GraphRag.Enabled = true`. The `IngestDocumentCommandHandler` calls `IGraphRagService.IndexDocumentAsync()` after chunking and embedding.
+GraphRAG indexing during ingestion is off by default. Set `GraphRag.IndexOnIngest` to `true` (it requires `GraphDatabase.Enabled` and cannot be combined with `ScopedCollections`); the `IngestDocumentCommandHandler` then calls `IGraphRagService.IndexCorpusAsync()` with the document's chunks.
 
-To reindex the entire corpus:
-
-```http
-POST /api/documents/reindex
-Content-Type: application/json
-
-{ "rebuildGraph": true }
-```
-
-Or via agent tool:
-
-```
-document_ingest(operation: "reindex", rebuildGraph: true)
-```
+There is no endpoint or `document_ingest` operation that rebuilds the graph. To rebuild it, re-ingest your documents with `IndexOnIngest` on.
 
 ## Adding a Custom GraphRAG Provider
 
-1. Implement `IGraphRagService` in `Infrastructure.AI.RAG/GraphRag/`
-2. Register as keyed service:
+1. Implement `IGraphRagService`
+2. Register it as an unkeyed singleton after `AddRagDependencies()`, so it replaces the built-in registration (the last registration wins):
 
 ```csharp
-services.AddKeyedSingleton<IGraphRagService>("custom", (sp, _) =>
-    new MyCustomGraphRagService(...));
+services.AddSingleton<IGraphRagService, MyCustomGraphRagService>();
 ```
 
-3. Set `"GraphProvider": "custom"` in config
+There is no `GraphProvider` value for this; `GraphProvider` selects the knowledge-graph store.
 
 The interface requires three methods:
-- `IndexDocumentAsync` — extract entities and relationships, update graph
+- `IndexCorpusAsync` — extract entities and relationships from chunks, update graph
 - `GlobalSearchAsync` — community-level synthesis across the full corpus
 - `LocalSearchAsync` — entity-neighborhood retrieval for specific queries

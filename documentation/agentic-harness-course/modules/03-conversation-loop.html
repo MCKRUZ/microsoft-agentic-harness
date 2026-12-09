@@ -6,20 +6,20 @@
        ============================================================ -->
   <div class="screen" id="screen-3-1">
     <h2 class="screen-title">The Conversation Loop</h2>
-    <p class="screen-subtitle">You know that moment when an AI assistant pauses, calls a tool, gets results, and then keeps going? That is not one step &mdash; it is an entire loop running behind the scenes, and every iteration goes through a gauntlet of checks.</p>
+    <p class="screen-subtitle">You know that moment when an AI assistant pauses, calls a tool, gets results, and then keeps going? That is not one step &mdash; it is an entire loop running behind the scenes, and every turn first goes through a gauntlet of checks.</p>
 
-    <p>Think of it like a chess game with a coach. The agent (the player) studies the board and picks a move. The coach (the <span class="term" data-definition="The harness is the surrounding system that manages the agent &mdash; it handles the conversation loop, validates moves, dispatches tools, and decides when to stop. Think of it as the referee plus the game clock.">harness</span>) checks the move is legal. Then the opponent (reality, via a <span class="term" data-definition="A tool call is when the AI asks the system to do something in the real world &mdash; read a file, search the web, run a calculation. The AI cannot do these things itself; it asks, and the harness executes.">tool call</span>) responds. The game continues until checkmate &mdash; or the clock runs out.</p>
+    <p>Think of it like a chess game with a coach. The agent (the player) studies the board and picks a move. The coach (the <span class="term" data-definition="The harness is the surrounding system that manages the agent &mdash; it handles the conversation loop, validates moves, dispatches tools, and decides when to stop. Think of it as the referee plus the game clock.">harness</span>) checks the move is legal. Then the opponent (reality, via a <span class="term" data-definition="A tool call is when the AI asks the system to do something in the real world &mdash; read a file, search your documents, run a calculation. The AI cannot do these things itself; it asks, and the harness executes.">tool call</span>) responds. The game continues until checkmate &mdash; or the clock runs out.</p>
 
     <div class="flow-animation" data-steps='[
       {"highlight":"flow-actor-1","label":"User sends a message: Read my project files and summarize them"},
       {"highlight":"flow-actor-2","label":"Pipeline checks: Is the message valid? Is it safe?","packet":true,"from":"actor-1","to":"actor-2"},
       {"highlight":"flow-actor-3","label":"Handler receives the validated request","packet":true,"from":"actor-2","to":"actor-3"},
-      {"highlight":"flow-actor-4","label":"Turn 1: LLM thinks and says: I need the file_system tool","packet":true,"from":"actor-3","to":"actor-4"},
+      {"highlight":"flow-actor-4","label":"Round 1: LLM thinks and says: I need the file_system tool","packet":true,"from":"actor-3","to":"actor-4"},
       {"highlight":"flow-actor-5","label":"Tool System executes file_system and returns file contents","packet":true,"from":"actor-4","to":"actor-5"},
-      {"highlight":"flow-actor-4","label":"Turn 2: LLM receives file contents and says: I also need web_search","packet":true,"from":"actor-5","to":"actor-4"},
-      {"highlight":"flow-actor-5","label":"Tool System executes web_search and returns results","packet":true,"from":"actor-4","to":"actor-5"},
-      {"highlight":"flow-actor-4","label":"Turn 3: LLM has both results and says: Here is my summary","packet":true,"from":"actor-5","to":"actor-4"},
-      {"highlight":"flow-actor-3","label":"No more tool calls detected &mdash; IsComplete = true, loop ends","packet":true,"from":"actor-4","to":"actor-3"}
+      {"highlight":"flow-actor-4","label":"Round 2: LLM receives file contents and says: I also need document_search","packet":true,"from":"actor-5","to":"actor-4"},
+      {"highlight":"flow-actor-5","label":"Tool System executes document_search and returns matching passages from your indexed documents","packet":true,"from":"actor-4","to":"actor-5"},
+      {"highlight":"flow-actor-4","label":"Round 3: LLM has both results and says: Here is my summary","packet":true,"from":"actor-5","to":"actor-4"},
+      {"highlight":"flow-actor-3","label":"No more tool calls &mdash; the LLM gave its final answer, so this turn ends","packet":true,"from":"actor-4","to":"actor-3"}
     ]'>
       <div class="flow-actors">
         <div class="flow-actor" id="flow-actor-1">
@@ -46,7 +46,7 @@
 
       <div class="flow-packet" id="flow-packet"></div>
 
-      <div class="flow-step-label" id="flow-label">Click &ldquo;Next Step&rdquo; to watch 3 turns of a real conversation</div>
+      <div class="flow-step-label" id="flow-label">Click &ldquo;Next Step&rdquo; to watch 3 rounds inside one turn of a real conversation</div>
 
       <div class="flow-controls">
         <button class="btn flow-next-btn">Next Step</button>
@@ -59,7 +59,7 @@
       <div class="callout-icon">&#x1F4A1;</div>
       <div class="callout-content">
         <strong class="callout-title">The Loop Secret</strong>
-        <p>The conversation is not one big API call. It is a <em>loop</em> &mdash; each turn goes through validation, safety, and the LLM, then checks: &ldquo;Did the AI ask for a tool, or is it done?&rdquo; Tool call means keep looping. No tool call means we are finished.</p>
+        <p>The conversation is not one big API call. It is a <em>loop</em> &mdash; each turn (one message from you) goes through validation and safety once, then the LLM works in rounds. After each reply the harness checks: &ldquo;Did the AI ask for a tool, or is it done?&rdquo; Tool call means run it and loop again (up to 5 rounds per turn). No tool call means the turn is finished.</p>
       </div>
     </div>
   </div>
@@ -68,8 +68,8 @@
        SCREEN 2 — The CQRS Pipeline (Numbered Step Cards)
        ============================================================ -->
   <div class="screen" id="screen-3-2">
-    <h2 class="screen-title">The Gauntlet: 22 Pipeline Behaviors</h2>
-    <p>Before the <span class="term" data-definition="The handler is the code that actually does the work for a command. Every request passes through the pipeline first, and only if it survives all the checks does it reach the handler. Think of it as the player who finally gets to make the move.">handler</span> ever touches your message, it must survive a gauntlet of twenty-two checkpoints. These are called <span class="term" data-definition="A pipeline behavior is a checkpoint that every request must pass through before reaching the handler. They run in a fixed order, like security checkpoints at an airport &mdash; skip one, and you do not get through.">pipeline behaviors</span>, registered across two layers: six common behaviors from <code>Application.Common</code> (outermost, because the composition root registers that layer first) wrap sixteen AI-specific behaviors from <code>Application.AI.Common</code>. MediatR runs them in registration order, the same order every time. Many of them act only on requests that opt in through a marker interface and let everything else straight through.</p>
+    <h2 class="screen-title">The Gauntlet: 23 Pipeline Behaviors</h2>
+    <p>Before the <span class="term" data-definition="The handler is the code that actually does the work for a command. Every request passes through the pipeline first, and only if it survives all the checks does it reach the handler. Think of it as the player who finally gets to make the move.">handler</span> ever touches your message, it must survive a gauntlet of twenty-three checkpoints. These are called <span class="term" data-definition="A pipeline behavior is a checkpoint that every request must pass through before reaching the handler. They run in a fixed order, like security checkpoints at an airport &mdash; skip one, and you do not get through.">pipeline behaviors</span>, registered across two layers: six common behaviors from <code>Application.Common</code> (outermost, because the composition root registers that layer first) wrap seventeen AI-specific behaviors from <code>Application.AI.Common</code>. MediatR runs them in registration order, the same order every time. Many of them act only on requests that opt in through a marker interface and let everything else straight through.</p>
 
     <div class="step-cards">
       <div class="step-card" style="border-left-color: var(--color-actor-1)">
@@ -188,14 +188,14 @@
         <div class="step-num" style="background: var(--color-actor-2)">17</div>
         <div class="step-body">
           <strong>ResponseSanitization <span style="font-size: var(--text-xs); background: var(--color-accent); color: white; padding: 2px 6px; border-radius: 3px; vertical-align: middle;">NEW</span></strong>
-          <p>Runs AFTER the handler returns. Scans tool output for leaked credentials, embedded injection payloads, and exfiltration URLs, and redacts or blocks it before it re-enters the LLM&apos;s context.</p>
+          <p>Registered, but it only acts on tool requests sent through MediatR, and none are today. Tool output is still cleaned by default on the live tool-call path: leaked credentials are redacted, injection payloads scrubbed, and exfiltration links caught before the result re-enters the LLM&apos;s context.</p>
         </div>
       </div>
       <div class="step-card" style="border-left-color: var(--color-actor-3)">
         <div class="step-num" style="background: var(--color-actor-3)">18</div>
         <div class="step-body">
           <strong>ToolOutputCompression</strong>
-          <p>Runs after the handler. Stores large tool output in full and hands the model a compressed summary plus a reference to retrieve the rest, saving context-window space.</p>
+          <p>Dormant for the same reason. On the live tool-call path, tool output over 50,000 characters is cut, and the agent can fetch the rest with <code>tool_result_fetch</code>, saving context-window space.</p>
         </div>
       </div>
       <div class="step-card" style="border-left-color: var(--color-actor-4)">
@@ -222,6 +222,13 @@
       <div class="step-card" style="border-left-color: var(--color-actor-2)">
         <div class="step-num" style="background: var(--color-actor-2)">22</div>
         <div class="step-body">
+          <strong>SkillEvidenceCapture</strong>
+          <p>Post-turn, and off by default: it records nothing until you set <code>SkillEvidence:Enabled</code> (default false) and opt a tenant in. Then it records how each skill on a real user&apos;s turn performed, as evidence for improving that skill later. No LLM call; the user&apos;s request is redacted before anything is kept.</p>
+        </div>
+      </div>
+      <div class="step-card" style="border-left-color: var(--color-actor-3)">
+        <div class="step-num" style="background: var(--color-actor-3)">23</div>
+        <div class="step-body">
           <strong>PromptUsageTracking</strong>
           <p>Innermost. After the handler runs, forwards every prompt-usage entry the handler tracked to the prompt-usage recorder, so you can tell which prompt version produced which result.</p>
         </div>
@@ -243,7 +250,7 @@
        ============================================================ -->
   <div class="screen" id="screen-3-3">
     <h2 class="screen-title">ExecuteAgentTurn &mdash; One Round</h2>
-    <p>This is the single most important piece of code in the harness. It handles one <span class="term" data-definition="A turn is one round of the conversation loop: the LLM receives messages, thinks, and produces a response. That response might include tool calls (meaning another turn is needed) or a final answer (meaning the loop ends).">turn</span> &mdash; send messages to the LLM, check if it asked for tools, and report back whether we are done.</p>
+    <p>This is the single most important piece of code in the harness. It handles one <span class="term" data-definition="A turn is one round of the conversation loop: one user message goes in and one final answer comes out. Inside a turn the LLM may ask for tools several times (up to 5 rounds); the harness runs them and hands the results back, and the turn ends when the LLM answers without asking for another tool.">turn</span> &mdash; send messages to the LLM, let it use tools along the way, and report back the answer and what it cost.</p>
 
     <div class="translation-block animate-in">
       <div class="translation-code">
@@ -251,10 +258,10 @@
         <pre><code>
 <span class="code-line"><span class="code-keyword">public async</span> Task&lt;AgentTurnResult&gt; <span class="code-function">Handle</span>(ExecuteAgentTurnCommand request, CancellationToken cancellationToken)</span>
 <span class="code-line">{</span>
-<span class="code-line">    <span class="code-keyword">var</span> skillId = _agentRegistry.<span class="code-function">TryGet</span>(request.AgentName)?.Skill ?? request.AgentName;</span>
+<span class="code-line">    <span class="code-keyword">var</span> skillIds = AgentDefinition.<span class="code-function">ResolveSkillIds</span>(_agentRegistry.<span class="code-function">TryGet</span>(request.AgentName), request.AgentName);</span>
 <span class="code-line"></span>
 <span class="code-line">    <span class="code-keyword">var</span> agent = <span class="code-keyword">await</span> _agentCache.<span class="code-function">GetOrCreateAsync</span>(</span>
-<span class="code-line">        request.ConversationId, skillId,</span>
+<span class="code-line">        request.ConversationId, skillIds,</span>
 <span class="code-line">        <span class="code-keyword">new</span> SkillAgentOptions {</span>
 <span class="code-line">            AdditionalContext = request.SystemPromptOverride,</span>
 <span class="code-line">            DeploymentName = request.DeploymentOverride,</span>
@@ -289,7 +296,7 @@
         <div class="translation-lines">
           <p class="tl">This function handles one turn. It receives the command and a way to cancel if needed.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Look up which <span class="term" data-definition="A skill ID is the kebab-case folder name of a skill (e.g. orchestrator-agent). The agent registry maps agent names to skill IDs; if no mapping exists, we use the agent name itself as the skill ID.">skill ID</span> this agent uses. If the registry has no record, fall back to using the agent name as the skill ID directly.</p>
+          <p class="tl">Look up which <span class="term" data-definition="A skill ID is the kebab-case name a skill gives itself in its SKILL.md. The agent registry holds each agent&apos;s definition, including the skills it uses; if an agent lists no skills (or is not registered), we use the agent name itself as the skill ID.">skill IDs</span> this agent uses. If the registry lists none, fall back to using the agent name as the skill ID directly.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">Ask the <span class="term" data-definition="The agent conversation cache (IAgentConversationCache) keeps a per-conversation agent instance alive so we don&apos;t rebuild it on every turn. The factory runs on the first turn, and again whenever a turn&apos;s skills or build options change (for example a per-run deployment override) or the agent is invalidated; otherwise later turns reuse the cached agent. Big latency win.">agent cache</span> for an agent. On the first turn it calls the factory to build one; on later turns it returns the cached instance, unless the turn&rsquo;s skills or build options changed, in which case it rebuilds.</p>
           <p class="tl">The cache is keyed by conversation ID, so each conversation gets its own dedicated agent.</p>
@@ -326,7 +333,7 @@
        ============================================================ -->
   <div class="screen" id="screen-3-4">
     <h2 class="screen-title">RunConversation &mdash; The Full Loop</h2>
-    <p>The previous screen showed one turn. This is the loop that chains turns together &mdash; keep going until the agent finishes or we hit the <span class="term" data-definition="MaxTurns is a safety limit on how many rounds the conversation loop can run. Without it, an agent that keeps calling tools could loop forever, burning through tokens and money. It is the chess clock that forces the game to end.">turn limit</span>.</p>
+    <p>The previous screen showed one turn. This is the loop that chains turns together &mdash; keep going until the agent finishes or we hit the <span class="term" data-definition="MaxTurns is a safety limit on how many turns (user messages) one run of the conversation loop will handle. It does not limit tool calls &mdash; those are capped separately, at 5 rounds inside each turn. It is the chess clock that forces the game to end.">turn limit</span> or the conversation&apos;s lifetime token budget.</p>
 
     <div class="translation-block animate-in">
       <div class="translation-code">
@@ -339,6 +346,9 @@
 <span class="code-line">        _logger.<span class="code-function">LogWarning</span>(<span class="code-string">"Max turns ({MaxTurns}) reached"</span>, request.MaxTurns);</span>
 <span class="code-line">        <span class="code-keyword">break</span>;</span>
 <span class="code-line">    }</span>
+<span class="code-line"></span>
+<span class="code-line">    <span class="code-keyword">var</span> budget = <span class="code-keyword">await</span> _conversationBudget.<span class="code-function">GetStatusAsync</span>(request.ConversationId, cancellationToken);</span>
+<span class="code-line">    <span class="code-keyword">if</span> (budget.IsExhausted) <span class="code-keyword">break</span>;</span>
 <span class="code-line"></span>
 <span class="code-line">    <span class="code-keyword">var</span> turnCommand = <span class="code-keyword">new</span> ExecuteAgentTurnCommand</span>
 <span class="code-line">    {</span>
@@ -365,6 +375,9 @@
           <p class="tl">&nbsp;</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">&nbsp;</p>
+          <p class="tl">Check the conversation&apos;s lifetime token budget (1,000,000 tokens by default), always before a turn starts, never in the middle of one.</p>
+          <p class="tl">If it is used up, stop gracefully &mdash; the run still counts as a success and is marked as stopped for budget.</p>
+          <p class="tl">&nbsp;</p>
           <p class="tl">Build the per-turn ExecuteAgentTurnCommand record:</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">Same agent every turn.</p>
@@ -373,7 +386,7 @@
           <p class="tl">Turn number for telemetry.</p>
           <p class="tl">Same observability session ID so all turns are joined in the Sessions dashboard.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Send the command through MediatR. The 12 pipeline behaviors run, then the handler from the previous screen.</p>
+          <p class="tl">Send the command through MediatR. The 23 pipeline behaviors run, then the handler from the previous screen.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">If the turn failed (safety block, error, etc.), stop the loop early. Normal completion is when the UserMessages list is exhausted.</p>
           <p class="tl">&nbsp;</p>
@@ -384,8 +397,8 @@
     <div class="callout callout-info">
       <div class="callout-icon">&#x1F4A1;</div>
       <div class="callout-content">
-        <strong class="callout-title">Three Ways the Loop Ends</strong>
-        <p>The outer loop ends when (1) the <code>UserMessages</code> list is exhausted &mdash; normal completion, (2) a turn fails (<code>Success = false</code>) &mdash; early break, or (3) we hit <code>MaxTurns</code> &mdash; the safety cap. Inside each turn, the tool-call loop is handled by the Microsoft.Extensions.AI <code>UseFunctionInvocation</code> middleware (up to 5 inner iterations).</p>
+        <strong class="callout-title">Four Ways the Loop Ends</strong>
+        <p>The outer loop ends when (1) the <code>UserMessages</code> list is exhausted &mdash; normal completion, (2) a turn fails (<code>Success = false</code>) &mdash; early stop, (3) we hit <code>MaxTurns</code> &mdash; the safety cap, or (4) the conversation&apos;s lifetime token budget is used up (<code>AppConfig:AI:AgentFramework:ConversationTokenBudget</code>, 1,000,000 tokens by default) &mdash; a graceful stop, checked before each turn. Inside each turn, the tool-call loop is handled by the Microsoft.Extensions.AI <code>UseFunctionInvocation</code> middleware (up to 5 inner iterations).</p>
       </div>
     </div>
   </div>
@@ -404,7 +417,7 @@
 <span class="code-line"><span class="code-comment">// Phase 1: Build the orchestrator and ask it to plan</span></span>
 <span class="code-line"><span class="code-keyword">var</span> orchestrator = <span class="code-keyword">await</span> _agentFactory.<span class="code-function">CreateAgentFromSkillAsync</span>(</span>
 <span class="code-line">    request.OrchestratorName,</span>
-<span class="code-line">    <span class="code-keyword">new</span> SkillAgentOptions { AdditionalContext = <span class="code-function">BuildAgentCatalogPrompt</span>(request.AvailableAgents) },</span>
+<span class="code-line">    <span class="code-keyword">new</span> SkillAgentOptions { AdditionalContext = <span class="code-function">BuildAgentCatalog</span>(request.AvailableAgents) },</span>
 <span class="code-line">    cancellationToken);</span>
 <span class="code-line"></span>
 <span class="code-line"><span class="code-keyword">var</span> plan = <span class="code-keyword">await</span> <span class="code-function">PlanAsync</span>(orchestrator, planMessages, request.AvailableAgents, cancellationToken);</span>
@@ -426,7 +439,7 @@
 <span class="code-line">}</span>
 <span class="code-line"></span>
 <span class="code-line"><span class="code-comment">// Phase 3: Synthesize &mdash; orchestrator reads all sub-agent answers and writes the final response</span></span>
-<span class="code-line"><span class="code-keyword">var</span> synthesis = <span class="code-keyword">await</span> orchestrator.<span class="code-function">RunAsync</span>(<span class="code-function">BuildSynthesisMessages</span>(subAgentResults), cancellationToken: cancellationToken);</span>
+<span class="code-line"><span class="code-keyword">var</span> synthesis = <span class="code-keyword">await</span> orchestrator.<span class="code-function">RunAsync</span>(<span class="code-function">BuildSynthesisPrompt</span>(request.TaskDescription, subAgentResults), cancellationToken: cancellationToken);</span>
         </code></pre>
       </div>
       <div class="translation-english">
@@ -463,8 +476,8 @@
       <!-- Question 1 -->
       <div class="quiz-question-block"
            data-correct="option-1b"
-           data-explanation-right="Exactly. The outer loop iterates over the UserMessages list and stops when it&apos;s exhausted, when a turn returns Success = false, or when index hits MaxTurns. The inner tool-call loop is a separate concern, handled by UseFunctionInvocation middleware (cap 5 iterations)."
-           data-explanation-wrong="Not quite. The handler doesn&apos;t inspect FunctionCallContent itself anymore &mdash; that&apos;s middleware territory. The outer RunConversation loop watches three things: list exhaustion, a failed turn, or hitting MaxTurns.">
+           data-explanation-right="Exactly. The outer loop iterates over the UserMessages list and stops when it&apos;s exhausted, when a turn returns Success = false, when index hits MaxTurns, or when the conversation&apos;s lifetime token budget is used up (checked before each turn). The inner tool-call loop is a separate concern, handled by UseFunctionInvocation middleware (cap 5 rounds per turn)."
+           data-explanation-wrong="Not quite. The handler doesn&apos;t inspect FunctionCallContent itself anymore &mdash; that&apos;s middleware territory. The outer RunConversation loop watches four things: list exhaustion, a failed turn, hitting MaxTurns, or an exhausted lifetime token budget.">
         <h3 class="quiz-question">1. What determines whether the outer conversation loop (in <code>RunConversationCommandHandler</code>) keeps going or stops?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="option-1a" onclick="selectOption(this)">
@@ -473,7 +486,7 @@
           </button>
           <button class="quiz-option" data-value="option-1b" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
-            <span>Iterates the UserMessages list; stops on exhaustion, on a failed turn (<code>Success = false</code>), or at <code>MaxTurns</code></span>
+            <span>Iterates the UserMessages list; stops on exhaustion, on a failed turn (<code>Success = false</code>), at <code>MaxTurns</code>, or when the lifetime token budget runs out</span>
           </button>
           <button class="quiz-option" data-value="option-1c" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
@@ -486,9 +499,9 @@
       <!-- Question 2 -->
       <div class="quiz-question-block"
            data-correct="option-2c"
-           data-explanation-right="Exactly. MaxTurns is the safety limit that prevents infinite loops. If the agent keeps requesting tools but never finishes, MaxTurns is what you increase (or the agent needs better instructions to converge on an answer)."
-           data-explanation-wrong="Not quite. The scenario describes an agent that keeps calling tools but never produces a final answer. The safety mechanism that stops this is MaxTurns &mdash; the configurable cap on how many turns the loop can run.">
-        <h3 class="quiz-question">2. Scenario: Your agent makes 15 tool calls but never finishes answering. What config would you check first?</h3>
+           data-explanation-right="Exactly. Tool calls happen inside a single turn, in the UseFunctionInvocation middleware, which the agent factory caps at 5 rounds per turn (MaximumIterationsPerRequest = 5, set in code rather than config). MaxTurns would not help: it limits how many user messages the outer loop handles, not how many tools one turn calls. An agent that keeps hitting the cap usually needs better instructions to converge on an answer."
+           data-explanation-wrong="Not quite. The scenario describes an agent that keeps calling tools inside one turn but never produces a final answer. The limit that stops this is the per-turn tool-call cap &mdash; at most 5 rounds of tool calls, set in the agent factory.">
+        <h3 class="quiz-question">2. Scenario: Your agent keeps asking for tools, round after round, and never finishes answering. Which limit stops it?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="option-2a" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
@@ -500,7 +513,7 @@
           </button>
           <button class="quiz-option" data-value="option-2c" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
-            <span>MaxTurns &mdash; the loop might be hitting its turn limit before the agent finishes</span>
+            <span>The per-turn tool-call cap &mdash; at most 5 rounds of tool calls inside one turn</span>
           </button>
         </div>
         <div class="quiz-feedback"></div>

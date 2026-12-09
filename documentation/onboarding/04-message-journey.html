@@ -77,12 +77,12 @@
                     <p>Before the trace, meet the players. We'll refer to each by name throughout.</p>
                     <div class="def"><div class="def-term"><code>App.cs</code></div><div class="def-desc">Presentation entry — owns the Spectre.Console menu and routes to example classes.</div></div>
                     <div class="def"><div class="def-term"><code>ResearchAgentExample</code></div><div class="def-desc">An example class that builds an <code>ExecuteAgentTurnCommand</code> and dispatches it via MediatR.</div></div>
-                    <div class="def"><div class="def-term">MediatR pipeline</div><div class="def-desc">A series of <code>IPipelineBehavior</code> wrappers (validation, content safety, governance, etc.) that every command flows through.</div></div>
+                    <div class="def"><div class="def-term">MediatR pipeline</div><div class="def-desc">A series of <code>IPipelineBehavior</code> wrappers (validation, authorization, prompt-injection and content-safety screening, audit, etc.) that every command flows through.</div></div>
                     <div class="def"><div class="def-term"><code>ExecuteAgentTurnCommandHandler</code></div><div class="def-desc">The handler that actually invokes the agent for a single turn.</div></div>
-                    <div class="def"><div class="def-term"><code>AgentConversationCache</code></div><div class="def-desc">Caches one built agent per conversation. A later turn reuses it only while its skills and build options match what it was built from; otherwise the agent is rebuilt.</div></div>
+                    <div class="def"><div class="def-term"><code>AgentConversationCache</code></div><div class="def-desc">Caches one built agent per conversation. A later turn reuses it only while its skills (ids and content) and build options match what it was built from; otherwise the agent is rebuilt.</div></div>
                     <div class="def"><div class="def-term"><code>AgentFactory</code></div><div class="def-desc">Builds a new agent — loads the skill, resolves tools, applies function-invocation limits, attaches OTel. (Content safety is not here: it is a MediatR behavior on the request.)</div></div>
-                    <div class="def"><div class="def-term"><code>ChatClientFactory</code></div><div class="def-desc">Creates the LLM client (Azure OpenAI, OpenAI, or AI Foundry) from <code>AppConfig.AI.AgentFramework</code>.</div></div>
-                    <div class="def"><div class="def-term">The agent</div><div class="def-desc">A <code>Microsoft.Agents.AI.AIAgent</code> — assembles the prompt, calls the LLM, dispatches tool calls, loops until done.</div></div>
+                    <div class="def"><div class="def-term"><code>ChatClientFactory</code></div><div class="def-desc">Creates the LLM client from <code>AppConfig.AI.AgentFramework</code> — one of nine client types (Azure OpenAI, OpenAI, Azure AI Inference, Anthropic, Foundry and others).</div></div>
+                    <div class="def"><div class="def-term">The agent</div><div class="def-desc">A <code>Microsoft.Agents.AI.AIAgent</code> — assembles the prompt and calls the LLM. The tool-call loop runs in the <code>FunctionInvokingChatClient</code> that <code>AgentFactory</code> wires into its chat client.</div></div>
 
                     <hr />
 
@@ -94,25 +94,27 @@
                             <div class="step-title">You type a message and press Enter</div>
                             <p>
                                 <code>App.RunAsync()</code> sits in a menu loop. When you pick
-                                "Research Agent", it calls <code>ResearchAgentExample.RunAsync()</code>. That example
-                                reads your prompt from the console, then builds a strongly-typed command:
+                                "Research Agent", it calls <code>ResearchAgentExample.RunAsync()</code>. In single-turn
+                                mode that example reads your question from the console, opens a fresh DI scope, and
+                                builds a strongly-typed command:
                             </p>
                             <div class="code-block">
                                 <div class="code-block-header"><span class="code-block-lang">C# · ExecuteAgentTurnCommand</span></div>
-                                <pre><code>var cmd = new ExecuteAgentTurnCommand
+                                <pre><code>await using var scope = _scopeFactory.CreateAsyncScope();
+var scopedSender = scope.ServiceProvider.GetRequiredService&lt;ISender&gt;();
+
+var result = await scopedSender.Send(new ExecuteAgentTurnCommand
 {
-    AgentName       = "research",     // matches a SKILL.md ID
-    UserMessage     = userInput,
-    ConversationId  = sessionGuid,
-    TurnNumber      = currentTurn,
-    ConversationHistory = priorMessages
-};
-var result = await _mediator.Send(cmd, cancellationToken);</code></pre>
+    AgentName   = "research-agent",   // an AGENT.md id (falls back to a SKILL.md id)
+    UserMessage = question,
+    TurnNumber  = 1
+}, cancellationToken);</code></pre>
                             </div>
                             <p>
-                                Everything from here on flows through MediatR. The example doesn't know anything about
-                                Azure OpenAI, the skill loader, or tools. It just sends a command. That's the
-                                Application boundary doing its job.
+                                The multi-turn mode sends a <code>RunConversationCommand</code> instead, whose handler
+                                sends one <code>ExecuteAgentTurnCommand</code> per message. Everything from here on flows
+                                through MediatR. The example doesn't know anything about Azure OpenAI, the skill
+                                registry, or tools. It just sends a command. That's the Application boundary doing its job.
                             </p>
 
                             <div class="callout callout-jargon">
@@ -155,11 +157,12 @@ var result = await _mediator.Send(cmd, cancellationToken);</code></pre>
                                 <li><code>TokenBudgetBehavior</code> — enforces the per-turn token budget.</li>
                                 <li><code>HookBehavior</code> — invokes any configured pre/post hooks.</li>
                                 <li><code>RetrievalAuditBehavior</code> — records RAG retrievals for the turn.</li>
-                                <li><code>ResponseSanitizationBehavior</code> — <em>post-execution</em>; scrubs the assistant response.</li>
-                                <li><code>ToolOutputCompressionBehavior</code> — <em>post-execution</em>; compresses large tool outputs by content type to reduce token usage.</li>
+                                <li><code>ResponseSanitizationBehavior</code> — registered but <em>never runs</em>: it acts only on <code>IToolRequest</code>, which no production request implements. Tool output is sanitized on the live tool path instead (Step 5).</li>
+                                <li><code>ToolOutputCompressionBehavior</code> — registered but <em>never runs</em>, for the same <code>IToolRequest</code> reason. Large tool output is cut on the live tool path instead (Step 5).</li>
                                 <li><code>KnowledgeExtractionBehavior</code> — <em>post-turn, fire-and-forget</em>; extracts knowledge-graph facts.</li>
                                 <li><code>WorkEpisodeCaptureBehavior</code> — <em>post-turn, fire-and-forget</em>; captures a work-memory episode.</li>
                                 <li><code>SkillEffectivenessTrackingBehavior</code> — <em>post-turn, fire-and-forget</em>; records per-skill success/failure for procedural memory.</li>
+                                <li><code>SkillEvidenceCaptureBehavior</code> — <em>post-turn</em>; records how each skill on the turn performed as a <code>SkillTurnEvidence</code>, the evidence base for later proposing skill edits. No model call. Opt-in: off unless <code>SkillEvidence</code> is enabled and the turn's tenant has opted in.</li>
                                 <li><code>PromptUsageTrackingBehavior</code> — records prompt/token usage metrics.</li>
                             </ol>
                             <p>
@@ -212,12 +215,17 @@ return await next();   // call the next behavior / handler</code></pre>
                                 agent ID (from the manifest, which references <em>one or more</em> skills) or a single
                                 skill ID directly. An agent's <code>Skills</code> is a list — the harness supports
                                 multi-skill agents — so resolution yields a set of skill IDs, falling back to treating
-                                the name as a single skill ID:
+                                the name as a single skill ID. An agent whose manifest sets Magentic orchestration
+                                branches off to a multi-agent turn instead:
                             </p>
                             <div class="code-block">
                                 <div class="code-block-header"><span class="code-block-lang">C# · skill resolution</span></div>
-                                <pre><code>var skillIds = _agentRegistry.TryGet(request.AgentName)?.Skills
-               ?? [request.AgentName];</code></pre>
+                                <pre><code>var agentDef = _agentRegistry.TryGet(request.AgentName);
+
+if (agentDef?.OrchestrationMode == AgentOrchestrationMode.Magentic)
+    return await HandleMagenticTurnAsync(request, agentDef, cancellationToken);
+
+skillIds = AgentDefinition.ResolveSkillIds(agentDef, request.AgentName);</code></pre>
                             </div>
                         </li>
 
@@ -227,19 +235,21 @@ return await next();   // call the next behavior / handler</code></pre>
                             <p>
                                 <code>AgentConversationCache.GetOrCreateAsync()</code> keys by
                                 <code>conversationId</code>. If a cached agent exists and its build fingerprint (the ordered
-                                skill ids plus the build options) matches this turn's, it's reused (preserving any in-memory
-                                state). Otherwise, <code>AgentFactory</code> builds one
-                                — <code>CreateAgentFromSkillsAsync(...)</code> for a skill set, or
-                                <code>CreateAgentAsync(context)</code> from an assembled execution context.
+                                skill ids, each skill's content hash, and the build options) matches this turn's, it's reused
+                                (preserving any in-memory state). If the same agent's inputs changed (an edited skill, a
+                                different deployment), it is rebuilt and the conversation keeps its unlocked skills; if the
+                                conversation now belongs to a different agent, that state is cleared as well. Building goes
+                                through <code>AgentFactory.CreateAgentWithContextFromSkillsAsync(...)</code>, which returns the
+                                agent together with its execution context.
                                 <code>AgentFactory</code> lives in <code>Application.AI.Common/Factories/</code>.
                                 Building a new agent is non-trivial:
                             </p>
                             <ul>
-                                <li>Look up the <code>SkillDefinition</code>(s) from <code>ISkillMetadataRegistry</code> (parsed from <code>SKILL.md</code> at startup).</li>
+                                <li>Look up the <code>SkillDefinition</code>(s) — the agent's own nested skills first, then the global <code>ISkillMetadataRegistry</code> (parsed from <code>SKILL.md</code> at startup).</li>
                                 <li>Read the skill's <code>allowed-tools</code> declaration. Resolve each one from the keyed DI container.</li>
                                 <li>Convert internal <code>ITool</code> implementations to <code>AITool</code> via <code>AIToolConverter</code> — see <a href="06-tools.html">Tools &amp; Keyed DI</a>.</li>
-                                <li>Create the chat client through <code>IChatClientFactory</code> (Azure OpenAI, OpenAI, or AI Foundry depending on config).</li>
-                                <li>Wrap the chat client with middleware: OTel and function-invocation limits. (Content safety already ran on the request, in the MediatR pipeline.)</li>
+                                <li>Create the chat client through <code>IChatClientFactory.GetChatClientAsync</code> (the client type comes from config).</li>
+                                <li>Wrap the chat client in a middleware tower, outermost first: function invocation (the tool loop: <code>MaximumIterationsPerRequest = 5</code>, <code>MaximumConsecutiveErrorsPerRequest = 3</code>, <code>TerminateOnUnknownCalls = true</code>), <code>ToolCallEvidenceObserver</code>, OpenTelemetry, <code>ObservabilityMiddleware</code> (token usage), <code>ToolDiagnosticsMiddleware</code>, then optional compaction, cache-stats and skill-prerequisite middleware, and a caller-scoped response cache. (Content safety already ran on the request, in the MediatR pipeline.)</li>
                                 <li>Construct a <code>Microsoft.Agents.AI.AIAgent</code> with the system prompt (assembled from skill instructions + any override) and the tool list.</li>
                             </ul>
                             <div class="callout callout-tip">
@@ -262,18 +272,19 @@ return await next();   // call the next behavior / handler</code></pre>
                             <div class="step-title"><code>agent.RunAsync(messages)</code></div>
                             <p>
                                 The handler builds a message list — prior conversation history plus the new user
-                                message — and calls the agent. Behind the scenes,
-                                <code>Microsoft.Agents.AI</code> does this loop:
+                                message — and calls the agent. Behind the scenes, the
+                                <code>FunctionInvokingChatClient</code> (from <code>Microsoft.Extensions.AI</code>, wired in
+                                by <code>AgentFactory</code>) runs this loop:
                             </p>
                             <ol>
                                 <li>Serialize messages + tool schemas into an LLM request.</li>
                                 <li>Send the request to the chat client (Azure OpenAI / OpenAI).</li>
-                                <li>If the response includes a <code>tool_call</code>, dispatch the call to the matching <code>AITool</code> and append its result to the messages.</li>
-                                <li>Loop until the response has no more tool calls — that's the agent's final answer.</li>
+                                <li>If the response includes a <code>tool_call</code>, dispatch the call to the matching <code>AITool</code> — through <code>GovernedAIFunction</code> and its admission chain (see the callout below) — and append its result to the messages.</li>
+                                <li>Loop until the response has no more tool calls — that's the agent's final answer. The loop also stops after 5 tool-calling rounds per request, after 3 consecutive tool errors, or when the model calls a tool it doesn't have.</li>
                             </ol>
                             <p>
                                 The handler captures token usage and tool names from an ambient
-                                <code>LlmUsageCapture</code> that the OTel middleware writes to during the run:
+                                <code>LlmUsageCapture</code> that <code>ObservabilityMiddleware</code> writes to during the run:
                             </p>
                             <div class="code-block">
                                 <div class="code-block-header"><span class="code-block-lang">C# · ExecuteAgentTurnCommandHandler.cs</span></div>
@@ -287,34 +298,56 @@ var usage = _usageCapture.TakeSnapshot(); // total tokens, cost, tools called</c
                             <div class="callout callout-info">
                                 <span class="callout-icon">i</span>
                                 <div class="callout-body">
-                                    <div class="callout-title">Streaming and loop guards on this same call</div>
+                                    <div class="callout-title">Streaming and tool admission on this same call</div>
                                     <p style="margin: 0 0 var(--space-2)">
-                                        Two things happen around this one call that are worth knowing about.
+                                        Three things about this one call are worth knowing.
                                     </p>
                                     <p style="margin: 0 0 var(--space-2)">
                                         <strong>1 · Real token streaming.</strong> Instead of waiting for the complete
                                         answer, a turn-driver can call <code>RunStreamingAsync</code> and forward each
-                                        fragment through <code>IAgentTurnStreamSink</code> the moment it arrives. (One
-                                        caveat: the AG-UI browser transport still waits for the whole response and then
-                                        re-chunks it, so streaming is not yet end-to-end all the way to the browser.)
+                                        fragment through <code>IAgentTurnStreamSink</code> the moment it arrives. Both
+                                        browser transports attach a sink: the SignalR hub streams text, and the AG-UI
+                                        transport (<code>AgUiTurnStreamSink</code>) streams text and tool-call activity as
+                                        SSE events.
                                     </p>
                                     <p style="margin: 0">
-                                        <strong>2 · Loop guards.</strong> Every tool call inside the loop goes through
-                                        <code>GovernedAIFunction</code>, which watches for two failure modes an agent
-                                        can fall into on its own:
+                                        <strong>2 · Tool-call admission.</strong> Every tool call inside the loop goes
+                                        through <code>GovernedAIFunction</code>, which asks a six-stage admission chain
+                                        (<code>IToolCallAdmissionPipeline</code>), in this order:
                                     </p>
                                     <ul style="margin: var(--space-2) 0 0">
+                                        <li><code>IAgentToolAuthorizationGate</code> — whether the agent's workload identity may use the tool at all.</li>
                                         <li>
-                                            <em>Going in circles</em> — the spin guard
-                                            (<code>IProgressEvaluator</code>) halts an agent that keeps making the same
-                                            call over and over without getting anywhere.
+                                            <code>IToolInvocationGovernor</code> — permission, capability, envelope and
+                                            declarative policy. It runs only when governance enforcement is active: always on
+                                            Execution API bundle runs (the run fails closed), and on ordinary agent turns only
+                                            if <code>AppConfig:AI:Governance:EnforceToolInvocation</code> is <code>true</code>.
+                                            It defaults to <code>false</code> and no shipped host sets it, so on ordinary turns
+                                            the governor passes calls through.
                                         </li>
+                                        <li><code>IToolClassificationGate</code> — the data sensitivity of what the call touches.</li>
+                                        <li><code>IToolCallObserverChain</code> — the host's own rules; it can only make the outcome stricter.</li>
                                         <li>
-                                            <em>Running up the bill</em> — <code>IConversationBudgetTracker</code>
-                                            tracks tokens across the whole conversation, not just this turn, and breaks
-                                            the run gracefully once it hits its ceiling.
+                                            <code>IProgressEvaluator</code> — the spin guard: halts an agent that keeps making
+                                            the same call without getting anywhere. Opt-in
+                                            (<code>GovernanceConfig.ProgressGuard.Enabled</code>, default <code>false</code>).
                                         </li>
+                                        <li><code>ICallOnceGate</code> — durable call-once enforcement.</li>
                                     </ul>
+                                    <p style="margin: var(--space-2) 0 var(--space-2)">
+                                        Plugin and skill allowed/denied-tool filtering and the file tools' folder limits apply
+                                        regardless. On the way back, output over 50,000 characters is cut (the agent can fetch
+                                        the rest with <code>tool_result_fetch</code>), and output is sanitized (credential
+                                        redaction, injection scrubbing, exfiltration-URL detection). This is on by default: the real sanitizer is registered whenever any governance kernel flag is on (<code>EnableResponseSanitization</code> defaults to <code>true</code>, and the shipped hosts also set <code>EnableMcpSecurity</code>), so setting <code>EnableResponseSanitization</code> to <code>false</code> alone does not turn it off.
+                                    </p>
+                                    <p style="margin: 0">
+                                        <strong>3 · The conversation budget is checked between turns, not here.</strong>
+                                        <code>IConversationBudgetTracker</code> tracks tokens across the whole conversation;
+                                        <code>RunConversationCommandHandler</code> (and the AG-UI run handler) check it before
+                                        each turn and stop once it hits its ceiling. A lone
+                                        <code>ExecuteAgentTurnCommand</code> is held only to the per-turn
+                                        <code>TokenBudgetBehavior</code>.
+                                    </p>
                                 </div>
                             </div>
                         </li>
@@ -345,35 +378,40 @@ var usage = _usageCapture.TakeSnapshot(); // total tokens, cost, tools called</c
    ResearchAgentExample
         │  builds command
         ▼
-   IMediator.Send(cmd)
+   ISender.Send(command)
         │
         ▼
-   ┌────────────── MediatR pipeline (outer→inner) ─────────────┐
-   │  UnhandledException → AmbientScope → ContextPropagation →  │
-   │  IdentityResolution → AuditTrail → PromptInjection →       │
-   │  ContentSafety → TokenBudget → Hook → RetrievalAudit →     │
-   │  [handler] → ResponseSanitization → ToolOutputCompression →│
-   │  KnowledgeExtraction → WorkEpisodeCapture → PromptUsage    │
-   └──────────────────────────┬────────────────────────────────┘
-                      ▼
+   MediatR pipeline, outer → inner (each behavior wraps the next):
+   ├─ RequestValidation → Authorization → Idempotency → Caching
+   ├─ RequestTracing → Timeout
+   ├─ UnhandledException → AmbientRequestScope → AgentContextPropagation
+   ├─ AgentIdentityResolution → AuditTrail → PromptInjection → ContentSafety
+   ├─ TokenBudget → Hook → RetrievalAudit
+   ├─ ResponseSanitization* → ToolOutputCompression*
+   ├─ KnowledgeExtraction → WorkEpisodeCapture → SkillEffectivenessTracking
+   ├─ SkillEvidenceCapture → PromptUsageTracking
+   └─ handler (innermost)
+      * registered but never runs (acts only on IToolRequest)
+        │
+        ▼
    ExecuteAgentTurnCommandHandler
-        │ resolve skill IDs (Skills list)
+        │ Magentic agent? → multi-agent turn; else ResolveSkillIds
         ▼
    AgentConversationCache.GetOrCreateAsync
         │ cache miss?
         ▼
-   AgentFactory.CreateAgentFromSkillsAsync(skillIds)
-        │  looks up SKILL.md metadata
+   AgentFactory.CreateAgentWithContextFromSkillsAsync(skillIds)
+        │  resolves skills (agent-owned first, then the registry)
         │  resolves keyed tools (wrapped by GovernedAIFunction)
-        │  wires function-invocation limits + OTel
+        │  wires the chat-client middleware tower
         ▼
-   ChatClientFactory.CreateAsync
-        │  AzureOpenAI / OpenAI / AIFoundry
+   ChatClientFactory.GetChatClientAsync
+        │  one of nine client types (AzureOpenAI, OpenAI, Anthropic, ...)
         ▼
    agent.RunAsync / RunStreamingAsync(messages)
         │  ┌─ LLM call (prompt + tool schemas)
         │  │  ┐
-        │  └─ if tool_call → GovernedAIFunction gates → dispatch → result → loop
+        │  └─ if tool_call → GovernedAIFunction (6-stage admission) → dispatch → result → loop
         │     ┘
         ▼
    AgentTurnResult { text, tokens, cost, tools[] }
@@ -387,7 +425,7 @@ var usage = _usageCapture.TakeSnapshot(); // total tokens, cost, tools called</c
                     <ol>
                         <li><strong>You almost never need to modify the handler.</strong> 95% of changes happen in skills, tools, or behaviors. Adding a new capability is usually "register a new tool + reference it from a skill" — never "change the journey."</li>
                         <li><strong>Cross-cutting features live in behaviors, not in handlers.</strong> Need to log every request to a custom store? Write a <code>IPipelineBehavior</code>. Don't sprinkle <code>_logger.Log()</code> calls inside handlers.</li>
-                        <li><strong>The agent loop is owned by <code>Microsoft.Agents.AI</code>.</strong> You don't write the tool-call dispatch yourself — you give the agent tools, and it does the loop. If you want different behavior, that's the boundary to look at.</li>
+                        <li><strong>The agent loop is owned by the framework.</strong> You don't write the tool-call dispatch yourself — you give the agent tools, and the <code>FunctionInvokingChatClient</code> (<code>Microsoft.Extensions.AI</code>) that <code>AgentFactory</code> wires in runs the loop, with the limits set in <code>AgentFactory.ChatClient.cs</code>. If you want different behavior, that's the boundary to look at.</li>
                     </ol>
 
                     <hr />

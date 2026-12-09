@@ -6,7 +6,7 @@ Infrastructure.AI.KnowledgeGraph gives AI agents persistent, structured memory t
 
 The problem it solves: without persistent memory, every agent conversation starts from zero. An agent that helped you debug a production issue last week has no recollection of the architecture, the decisions made, or the context discovered. Knowledge graphs enable agents to accumulate expertise over time, with multiple backend options (in-memory for testing, PostgreSQL for simplicity, Neo4j for production graph workloads).
 
-This project depends on Application.AI.Common (for knowledge graph interfaces) and Domain.Common (for configuration). It is referenced by Infrastructure.AI.RAG (which uses graph-backed retrieval) and Presentation hosts that register the DI extensions.
+This project depends on Application.AI.Common (for knowledge graph interfaces; Domain.Common configuration comes through it) and Infrastructure.Postgres (the PostgreSQL schema-migration runner). It is referenced by Presentation.Common (which registers the DI extensions for the hosts) and Presentation.EvalRunner.
 
 **Analogy:** If the agent is a consultant, the knowledge graph is their personal wiki -- searchable, updatable, organized by relationships, and accumulated across every engagement.
 
@@ -42,7 +42,9 @@ Application.AI.Common/Interfaces/KnowledgeGraph/
 |  Multi-Tenancy:                                        |
 |    KnowledgeScopeAccessor (per-request scope)          |
 |    KnowledgeScopeValidator (permission checks)          |
-|    TenantIsolatedGraphStore (scope-enforced decorator)  |
+|    TenantIsolatedGraphStore (opt-in decorator)          |
+|    ComplianceAwareGraphStore (outermost; stamps tenant, |
+|      filters expired, audits)                           |
 +--------------------------------------------------------+
          ^
          |
@@ -58,7 +60,7 @@ Application.AI.Common/Interfaces/KnowledgeGraph/
 **Why it exists:** Different deployment environments need different graph databases. Development uses in-memory (zero setup). Simple production uses PostgreSQL (which teams likely already have). High-scale graph workloads use Neo4j (purpose-built for traversals).
 
 **How it works:**
-- All three backends implement `IKnowledgeGraphStore` with operations: `AddNodesAsync`, `AddEdgesAsync`, `GetNodeAsync`, `GetNeighborsAsync`, `GetTripletsAsync`, `DeleteNodeAsync`, `DeleteEdgeAsync`, `DeleteNodesAsync` (batch; returns the actual node count and cascade-deleted edge IDs), `DeleteEdgesByOwnerAsync` (right-to-erasure sweep of an owner's edges), `NodeExistsAsync`, `GetNodeCountAsync`, `GetEdgeCountAsync`.
+- All three backends implement `IKnowledgeGraphStore` with operations: `AddNodesAsync`, `AddEdgesAsync`, `GetNodeAsync`, `GetNeighborsAsync`, `GetTripletsAsync`, `DeleteNodeAsync`, `DeleteEdgeAsync`, `DeleteNodesAsync` (batch; returns the actual node count and cascade-deleted edge IDs), `DeleteEdgesByOwnerAsync` (right-to-erasure sweep of an owner's edges), `NodeExistsAsync`, `GetNodeCountAsync`, `GetEdgeCountAsync`, `GetNodesByOwnerAsync`, `GetAllNodesAsync`, `GetAllEdgesAsync`, `RemoveChunkIdsAsync`.
 - Registered with keyed DI (`"in_memory"`, `"postgresql"`, `"neo4j"`).
 - The default (non-keyed) registration resolves from `AppConfig.AI.Rag.GraphRag.GraphProvider`.
 
@@ -67,7 +69,7 @@ Application.AI.Common/Interfaces/KnowledgeGraph/
 - Connection string parsed from `GraphRag.ConnectionString` (format: `bolt://user:password@host:7687`)
 - Nodes stored as `:Entity` labels with `id`, `name`, `type`, `properties` (JSON), `chunk_ids` (list)
 - Edges stored as `:RELATES` relationships with `id`, `predicate`, `properties` (JSON), `chunk_id`
-- All operations instrumented with `ActivitySource` for OpenTelemetry tracing
+- Five operations start OpenTelemetry activities (`kg.neo4j.add_nodes`, `add_edges`, `get_neighbors`, `delete_nodes`, `delete_edges_by_owner`) on the `ActivitySource` named `Infrastructure.AI.KnowledgeGraph.Neo4j`. No shipped host subscribes to that source, so to see these spans add `.AddSource("Infrastructure.AI.KnowledgeGraph.Neo4j")` to your tracer setup
 
 ### Cross-Session Knowledge Memory
 
@@ -76,11 +78,12 @@ Application.AI.Common/Interfaces/KnowledgeGraph/
 **Why it exists:** Raw graph operations (add node, traverse edges) are too low-level for agent consumption. The memory service provides intent-based operations that agents can call naturally: "remember that the user prefers TypeScript" or "recall what we discussed about the deployment pipeline."
 
 **How it works:**
-1. **Remember(key, content, entityType):** Creates a graph node with ID `memory:{key}` and stores it in the session cache for fast subsequent access.
+1. **Remember(key, content, entityType):** Passes the fact through `IMemoryWriteGate` (injection scan, trust classification, provenance stamp), which marks it trusted, quarantined (stored for audit but never recalled) or rejected (not stored). Unless rejected, it creates a graph node with ID `memory:{tenant}:{user}:{key}` (key trimmed and lowercased), writes it through to the graph store, and (trusted facts only) stores it in the session cache for fast subsequent access. Returns the gate's `MemoryWriteDecision`.
 2. **Recall(query, maxResults):** Two-source lookup:
    - First checks session cache (sub-millisecond, covers recent memories)
-   - Then searches the graph store (key lookups, neighbor traversals, entity matching)
-   - Deduplicates and returns combined results
+   - Then searches the graph store (key lookups, neighbor traversals, entity matching, then a scoped content search over the caller's own `memory:` nodes)
+   - Deduplicates and returns combined results; quarantined (untrusted-provenance) facts are never returned
+   - When `AppConfig:AI:HarmonicMemory:Mode` is not `Off` (the default), recall also matches the query against each node's stored abstraction and cue anchors and fuses that with the result above
 3. **Forget(key):** Removes from both session cache and permanent graph store.
 4. **Improve(userMessage, assistantResponse, relevantNodeIds):** Uses `IFeedbackDetector` to analyze whether the user's response indicates positive or negative feedback, then applies feedback weights to the relevant knowledge nodes.
 
@@ -101,7 +104,7 @@ await _memory.ImproveAsync(userMessage, assistantResponse, relevantNodeIds);
 
 **Why it exists:** Graph database queries have latency (network hop, query execution). For knowledge accessed multiple times within a session, the cache eliminates redundant database calls.
 
-**How it works:** `InMemorySessionCache` stores `GraphNode` instances in a dictionary, supports substring matching for `Search()`, and is registered with `Scoped` lifetime so each session gets its own cache. The cache can be flushed to the permanent graph store via `FlushToGraphAsync()`.
+**How it works:** `InMemorySessionCache` stores `GraphNode` instances in a dictionary, supports substring matching for `Search()`, and is registered with `Scoped` lifetime so each session gets its own cache. Memories are written through to the graph store when remembered, so the cache is not the durable copy. `FlushToGraphAsync()` exists on the cache, but a search finds no production caller.
 
 ### Feedback-Weighted Learning
 
@@ -131,12 +134,16 @@ await _memory.ImproveAsync(userMessage, assistantResponse, relevantNodeIds);
 **How it works:**
 - `KnowledgeScopeAccessor` (scoped per request) holds the current tenant/user/dataset context.
 - `KnowledgeScopeValidator` checks whether a requested scope is accessible given the current context.
-- `TenantIsolatedGraphStore` decorates any `IKnowledgeGraphStore` to enforce scope checks on every operation.
+- `TenantIsolatedGraphStore` decorates any `IKnowledgeGraphStore` to enforce scope checks on every operation. Cross-tenant isolation of the knowledge graph (`TenantIsolatedGraphStore`) is opt-in: `AppConfig:AI:Rag:GraphRag:MultiTenantIsolation` defaults to `false`, and outside Development a startup warning says when it is off. Each user's own memories stay scoped either way.
+- `ComplianceAwareGraphStore` (on while `GraphRag:ComplianceEnabled` is `true`, the default) wraps outside it: it stamps `TenantId` on writes, filters expired nodes and audits. `TenantIsolatedGraphStore` never stamps tenant itself, so with isolation on and compliance off, nodes written without a tenant are visible to every tenant (a warning is logged when the graph store is built).
 
 ## Data Flow
 
 ```
 Agent calls: _memory.RememberAsync("key", "content")
+       |
+       v
+[IMemoryWriteGate: trusted | quarantined | rejected] (rejected --> not stored)
        |
        v
 [Create GraphNode with scope-namespaced ID "memory:{tenant}:{user}:key", OwnerId = scope.UserId]
@@ -157,9 +164,11 @@ Agent calls: _memory.RecallAsync("query", maxResults: 5)
        |
        v
 [Search IKnowledgeGraphStore]
-  1. Direct key lookup (memory:{term})
+  1. Direct key lookup (memory:{tenant}:{user}:{term})
   2. Neighbor traversal from matched nodes
   3. Entity-style ID lookup ({term}:entity)
+  4. Scoped content search over the caller's own memory: nodes
+  (quarantined facts are never returned)
        |
        v
 [Deduplicate + combine results]
@@ -180,7 +189,20 @@ Infrastructure.AI.KnowledgeGraph/
 │   └── PostgreSqlGraphStore.cs      PostgreSQL with JSON columns
 ├── Memory/
 │   ├── KnowledgeMemoryService.cs    Remember/Recall/Forget/Improve API
-│   └── InMemorySessionCache.cs      Per-session fast cache
+│   │   (+ .Harmonic.cs, .Harmonic.Recall.cs partials)
+│   ├── InMemorySessionCache.cs      Per-session fast cache
+│   ├── ProvenanceMemoryWriteGate.cs Memory write gate (trusted/quarantined/rejected)
+│   ├── ConversationFactExtractor.cs, GraphEpisodicSegmentStore.cs,
+│   └── NoOpMemoryIntentClassifier.cs
+├── Audit/                           Audit sinks (structured logging, no-op)
+├── Compliance/                      ComplianceAwareGraphStore, retention,
+│                                      erasure orchestrator, exporter
+├── Learnings/                       Graph + in-memory learnings stores
+├── WorkMemory/                      Work-episode stores + synthesizer
+├── SkillEvidence/                   Skill-evidence stores
+├── Skills/                          Skill amendment + effectiveness tracking
+├── Remote/                          Remote memory clients
+├── Migrations/                      001_baseline_kg_schema.sql
 ├── Feedback/
 │   ├── GraphFeedbackStore.cs        Feedback weight persistence
 │   └── LlmFeedbackDetector.cs       LLM-based feedback signal extraction
@@ -189,8 +211,10 @@ Infrastructure.AI.KnowledgeGraph/
 ├── Scoping/
 │   ├── KnowledgeScopeAccessor.cs    Per-request scope holder
 │   ├── KnowledgeScopeValidator.cs   Permission checking
-│   └── TenantIsolatedGraphStore.cs  Scope-enforced decorator
+│   ├── TenantIsolatedGraphStore.cs  Scope-enforced decorator (opt-in)
+│   └── KnowledgeIsolationOffStartupWarning.cs
 ├── DependencyInjection.cs           Keyed DI for backends + memory services
+├── DependencyInjection.RemoteMemory.cs  Remote memory registration
 └── Infrastructure.AI.KnowledgeGraph.csproj
 ```
 
@@ -206,8 +230,11 @@ Infrastructure.AI.KnowledgeGraph/
 | `GraphFeedbackStore` | Feedback weight storage | `IFeedbackStore` | Singleton |
 | `LlmFeedbackDetector` | Feedback signal extraction | `IFeedbackDetector` | Singleton |
 | `DefaultProvenanceStamper` | Origin metadata stamping | `IProvenanceStamper` | Singleton |
-| `KnowledgeScopeAccessor` | Current scope holder | `IKnowledgeScope` | Scoped |
+| `KnowledgeScopeAccessor` | Current scope holder | `IKnowledgeScope`, `IKnowledgeScopeWriter` (same instance) | Scoped |
 | `KnowledgeScopeValidator` | Scope permission checks | `IKnowledgeScopeValidator` | Singleton |
+| `ComplianceAwareGraphStore` | Outermost store decorator: stamps tenant, filters expired, audits (`ComplianceEnabled`, default `true`) | `IKnowledgeGraphStore` | Singleton |
+| `TenantIsolatedGraphStore` | Cross-tenant isolation decorator (opt-in, `MultiTenantIsolation`, default `false`) | `IKnowledgeGraphStore` | Singleton |
+| `ProvenanceMemoryWriteGate` | Gates every memory write: trusted, quarantined (stored, never recalled) or rejected | `IMemoryWriteGate` | Singleton |
 
 ## Configuration
 
@@ -219,6 +246,8 @@ Infrastructure.AI.KnowledgeGraph/
         "GraphRag": {
           "GraphProvider": "in_memory",        // "in_memory" | "postgresql" | "neo4j"
           "ConnectionString": "bolt://neo4j:password@localhost:7687",  // For neo4j/postgresql
+          "MultiTenantIsolation": false,      // default; opt-in cross-tenant isolation
+          "ComplianceEnabled": true,          // default; tenant stamping, expiry, audit
           "FeedbackEnabled": true,             // Enable feedback-weighted learning
           "FeedbackAlpha": 0.1                 // EMA learning rate (0.0-1.0, lower = slower adaptation)
         }
@@ -257,12 +286,13 @@ services.AddKeyedSingleton<IKnowledgeGraphStore>("my_backend", (sp, _) =>
 1. Check if the knowledge exists in the session cache (`InMemorySessionCache.Search()`).
 2. Check if the node exists in the graph (`IKnowledgeGraphStore.GetNodeAsync("memory:{tenant}:{user}:{key}")`).
 3. Verify the node ID format -- memories use `memory:{tenant}:{user}:{key}` (scope-namespaced for per-user isolation; unset scope falls back to `memory:default:anon:{key}`), entities use `{name}:entity`.
-4. Neo4j queries are traced via `ActivitySource` ("Infrastructure.AI.KnowledgeGraph.Neo4j") -- check OTel spans for Cypher execution details.
+4. Five Neo4j operations are traced via `ActivitySource` ("Infrastructure.AI.KnowledgeGraph.Neo4j"). No shipped host subscribes to that source, so add `.AddSource("Infrastructure.AI.KnowledgeGraph.Neo4j")` to your tracer setup before looking for these spans.
 
 ## Dependencies
 
 **Project References:**
-- `Application.AI.Common` -- All knowledge graph interfaces (`IKnowledgeGraphStore`, `IKnowledgeMemory`, `ISessionKnowledgeCache`, `IFeedbackStore`, `IFeedbackDetector`, `IProvenanceStamper`, `IKnowledgeScope`, `IKnowledgeScopeValidator`, `IRagModelRouter`)
+- `Application.AI.Common` -- All knowledge graph interfaces (`IKnowledgeGraphStore`, `IKnowledgeMemory`, `ISessionKnowledgeCache`, `IFeedbackStore`, `IFeedbackDetector`, `IProvenanceStamper`, `IKnowledgeScope`, `IKnowledgeScopeValidator`, `IModelRouter`)
+- `Infrastructure.Postgres` -- PostgreSQL schema-migration runner (`Infrastructure.Postgres.Migrations`), used by `PostgreSqlGraphStore`
 
 **NuGet Packages:**
 - `Neo4j.Driver` -- Bolt protocol driver for Neo4j graph database
@@ -274,4 +304,4 @@ services.AddKeyedSingleton<IKnowledgeGraphStore>("my_backend", (sp, _) =>
 
 - **Test project:** `Infrastructure.AI.KnowledgeGraph.Tests`
 - **Run:** `dotnet test --filter "FullyQualifiedName~Infrastructure.AI.KnowledgeGraph.Tests"`
-- **Mock guidance:** Use `InMemoryGraphStore` as a real implementation in tests (it requires no external dependencies). Mock `IRagModelRouter` for `LlmFeedbackDetector` tests. For Neo4j integration tests, use a Docker container (`neo4j:latest`) with Testcontainers.
+- **Mock guidance:** Use `InMemoryGraphStore` as a real implementation in tests (it requires no external dependencies). Mock `IModelRouter` for `LlmFeedbackDetector` tests. For Neo4j integration tests, use a Docker container (`neo4j:latest`) with Testcontainers.

@@ -173,7 +173,7 @@
     <h3 class="animate-in">The Code Behind the Bouncer</h3>
 
     <p class="animate-in">
-      <code>ContentSafetyBehavior</code> is a <span class="term" data-definition="A pipeline behavior is a piece of code that wraps around a command handler, running before and/or after it. Think of it as a checkpoint on an assembly line that can inspect, modify, or reject items before they reach the next station.">pipeline behavior</span> &mdash; it sits in the MediatR pipeline and inspects every command that implements <code>IContentScreenable</code> with a screening target of <code>Input</code> or <code>Both</code>. Today that is the agent turn (<code>ExecuteAgentTurnCommand</code>) and the document search query (<code>SearchDocumentsQuery</code>). It screens the request's input only; nothing screens the model's output.
+      <code>ContentSafetyBehavior</code> is a <span class="term" data-definition="A pipeline behavior is a piece of code that wraps around a command handler, running before and/or after it. Think of it as a checkpoint on an assembly line that can inspect, modify, or reject items before they reach the next station.">pipeline behavior</span> &mdash; it sits in the MediatR pipeline and inspects every command that implements <code>IContentScreenable</code> with a screening target of <code>Input</code> or <code>Both</code>. Today that is the agent turn (<code>ExecuteAgentTurnCommand</code>), the document search query (<code>SearchDocumentsQuery</code>), and <code>ScreenUserInputCommand</code>, which other entry points (such as the Foundry host) send to screen a message before using it. It screens the request's input only; nothing screens the model's output.
     </p>
 
     <div class="translation-block animate-in">
@@ -267,15 +267,15 @@
     <h2 class="animate-in">The Permission System: Three Layers of Defense</h2>
 
     <p class="animate-in">
-      Content safety catches harmful <em>content</em>. But what about harmful <em>actions</em>? An agent with access to a file deletion tool needs guardrails beyond &ldquo;is this text safe?&rdquo; The permission system controls <em>what tools an agent is allowed to use</em>, using a 3-phase resolution: Deny first, then Ask, then Allow.
+      Content safety catches harmful <em>content</em>. But what about harmful <em>actions</em>? An agent with access to a file deletion tool needs guardrails beyond &ldquo;is this text safe?&rdquo; The permission system controls <em>what tools an agent is allowed to use</em>, using a 3-phase resolution: Deny rules and safety gates first, then Ask, then Allow. If nothing matches, the answer is Ask. These per-call checks are off on ordinary chat turns by default (the <code>EnforceToolInvocation</code> setting), and always on for Execution API bundle runs.
     </p>
 
     <div class="step-cards animate-in">
       <div class="step-card">
         <div class="step-num">1</div>
         <div class="step-body">
-          <strong><span class="term" data-definition="A safety gate is an absolute deny rule that cannot be overridden or bypassed, even by admin configuration. If a path matches a safety gate, the operation is blocked &mdash; period. Think of it as a locked steel door, not a velvet rope.">Safety Gates</span> (Deny)</strong>
-          <p>Absolute blocks that cannot be bypassed. If a tool operation matches a safety gate, it is denied immediately &mdash; no exceptions, no overrides.</p>
+          <strong>Deny Rules and <span class="term" data-definition="A safety gate is a protected-path rule that no allow rule can override, even in admin configuration. If an operation touches a protected path (such as .git/, .claude/, .ssh/ or .env), the agent must stop and get a human&rsquo;s yes. Think of it as a door that always needs a guard to open it.">Safety Gates</span></strong>
+          <p>Deny rules block an operation outright. Safety gates guard protected paths such as <code>.git/</code>, <code>.claude/</code>, <code>.ssh/</code> and <code>.env</code>: touching one always stops and asks a human, and no allow rule can skip that.</p>
         </div>
       </div>
       <div class="step-card">
@@ -295,7 +295,7 @@
     </div>
 
     <p class="animate-in">
-      The order matters. Deny rules always win. This is a security pattern called &ldquo;default deny&rdquo; &mdash; nothing gets through unless it is explicitly allowed, and certain things can <em>never</em> get through.
+      The order matters. Deny rules always win, and a safety gate&rsquo;s &ldquo;ask a human&rdquo; outranks any allow rule. Nothing runs unattended unless it is explicitly allowed: when no rule matches, the answer is Ask.
     </p>
 
     <div class="translation-block animate-in">
@@ -329,7 +329,7 @@
           <p class="tl">A tool name pattern (e.g., &ldquo;file_system&rdquo;, or &ldquo;file_*&rdquo; to match any file-related tool).</p>
           <p class="tl">An optional pattern to match specific operations (e.g., &ldquo;delete*&rdquo; for delete operations only).</p>
           <p class="tl">What should happen: Allow, Ask (prompt user), or Deny?</p>
-          <p class="tl">Where did this rule come from: the agent manifest, user settings, or a safety gate?</p>
+          <p class="tl">Where did this rule come from: the agent manifest, a skill, user or project settings, a plugin, an autonomy tier, and more (eleven sources in all)?</p>
           <p class="tl">Higher priority rules win when two rules conflict for the same tool and operation.</p>
           <p class="tl">Optional flag &mdash; if true, this rule cannot be overridden even by higher-priority rules. Same idea as a safety gate.</p>
           <p class="tl">&nbsp;</p>
@@ -341,7 +341,7 @@
       <div class="callout-icon">&#128275;</div>
       <div class="callout-content">
         <strong class="callout-title">Why &ldquo;Bypass-Immune&rdquo; Matters</strong>
-        <p>In most permission systems, an admin can override any rule. Safety gates break that pattern intentionally. Even if an agent&rsquo;s configuration says &ldquo;allow all file operations,&rdquo; a safety gate on <code>/etc/passwd</code> still blocks it. This is defense-in-depth &mdash; layers of protection where no single layer&rsquo;s failure compromises the whole system.</p>
+        <p>In most permission systems, an admin can override any rule. Safety gates break that pattern intentionally. Even if an agent&rsquo;s configuration says &ldquo;allow all file operations,&rdquo; touching a protected path such as <code>.ssh/</code> or <code>.env</code> still stops and asks a human. This is defense-in-depth &mdash; layers of protection where no single layer&rsquo;s failure compromises the whole system.</p>
       </div>
     </div>
   </div>
@@ -540,7 +540,7 @@
       <!-- Question 3 -->
       <div class="quiz-question-block"
            data-correct="option-3b"
-           data-explanation-right="Exactly. Safety gates are bypass-immune because they protect against catastrophic actions where NO override should be possible. An admin misconfiguring permissions should not be able to accidentally allow an agent to delete system files. This is defense-in-depth &mdash; even if every other layer fails, safety gates hold."
+           data-explanation-right="Exactly. A safety gate always stops and asks a human, whatever the allow rules say. It guards paths like .git/, .ssh/ and .env, where no setting should be able to skip that check: an admin who writes an over-broad allow rule still cannot let the agent touch them unattended. This is defense-in-depth &mdash; even if every other layer fails, safety gates hold."
            data-explanation-wrong="Not quite. Think about WHY you would want a rule that even administrators cannot override. What kind of scenarios would require that level of protection?">
         <h3 class="quiz-question">Why are safety gates &ldquo;bypass-immune&rdquo; while regular permission rules are not?</h3>
         <div class="quiz-options">
@@ -550,7 +550,7 @@
           </button>
           <button class="quiz-option" data-value="option-3b" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
-            <span>Safety &mdash; they protect against catastrophic actions that no configuration or admin should ever be able to allow</span>
+            <span>Safety &mdash; they guard actions that no configuration or admin should ever be able to let through without a human saying yes</span>
           </button>
           <button class="quiz-option" data-value="option-3c" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>

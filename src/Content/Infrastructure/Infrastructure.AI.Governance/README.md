@@ -2,7 +2,7 @@
 
 ## What This Project Is
 
-Infrastructure.AI.Governance is the security enforcement layer for the agentic harness. It integrates the Microsoft Agent Governance Toolkit (AGT) to provide four critical safety capabilities: policy-based tool access control (can this agent use this tool?), prompt injection detection (is the user trying to hijack the agent?), tamper-evident audit logging (who did what, and can we prove the log hasn't been altered?), and MCP tool security scanning (is this externally-provided tool description trying to attack the agent?).
+Infrastructure.AI.Governance is the security enforcement layer for the agentic harness. It integrates the Microsoft Agent Governance Toolkit (AGT) and adds harness-owned scanners to provide seven safety capabilities: policy-based tool access control (can this agent use this tool?), prompt injection detection (is the user trying to hijack the agent?), tamper-evident audit logging (who did what, and can we prove the log hasn't been altered?), MCP tool security scanning (is this externally-provided tool description trying to attack the agent?), MCP tool-surface scanning with definition pinning (do two tools collide or shadow each other across servers, and has a tool's definition changed since it was first pinned?), tool-response sanitization (credential redaction, injection scrubbing, exfiltration-URL detection on tool output), and Purview data classification (`DataClassification.Mode`: `Off`, `Audit` or `Enforce`).
 
 The problem it solves in business terms: autonomous AI agents can be manipulated, misused, or compromised. Without governance, there is no way to enforce organizational policies on agent behavior, detect attacks on agent inputs, maintain compliance audit trails, or vet dynamically-loaded tools from untrusted MCP servers.
 
@@ -28,6 +28,12 @@ Microsoft.AgentGovernance (NuGet)
 |    AgtPolicyEngineAdapter --> IGovernance...   |
 |    AgtPromptInjectionAdapter --> IPrompt...    |
 |    McpSecurityScannerAdapter --> IMcpSec...    |
+|    McpToolSurfaceScannerAdapter + pin store    |
+|    CompositeResponseSanitizer (Credential-     |
+|      Redactor, ResponseInjectionScrubber,      |
+|      ExfiltrationUrlDetector)                  |
+|  Classification/: Purview / Graph label       |
+|    providers (DataClassification.Mode)         |
 |                                               |
 |  Audit — NOT an AGT adapter (#407): registers  |
 |  JsonlGovernanceAuditWriter (Infrastructure.AI |
@@ -38,7 +44,8 @@ Microsoft.AgentGovernance (NuGet)
 |                                               |
 |  NoOp fallbacks (when disabled):              |
 |    NoOpPolicyEngine, NoOpInjectionScanner,    |
-|    NoOpMcpScanner, NoOpResponseSanitizer      |
+|    NoOpMcpScanner, NoOpMcpToolSurfaceScanner, |
+|    NoOpResponseSanitizer                      |
 |    (audit is real in both paths — see below)  |
 +----------------------------------------------+
          ^
@@ -81,9 +88,9 @@ Microsoft.AgentGovernance (NuGet)
 **Why it exists:** Organizations need to control what agents can do -- blocking destructive operations, requiring approval for sensitive actions, rate-limiting expensive calls, or logging all actions for compliance.
 
 **How it works:**
-1. Policies are defined in YAML files and loaded at startup from `GovernanceConfig.PolicyPaths`.
-2. When `EvaluateToolCall(agentId, toolName, arguments)` is called, the engine matches against loaded rules.
-3. The adapter maps AGT's decision to the harness `GovernanceDecision` type, which includes: Allowed/Denied, action type (Allow/Deny/Warn/RequireApproval/Log/RateLimit), reason, matched rule name, evaluation latency, and optional approver list.
+1. Policies are defined in YAML files and loaded at startup from `GovernanceConfig.PolicyPaths` (read only when `Enabled` is `true`).
+2. When `EvaluateToolCall(agentId, toolName, arguments)` is called, the engine matches against loaded rules. The live caller is `ToolInvocationGovernor` (`IToolInvocationGovernor`), and per-call tool governance runs only when governance enforcement is active: always on Execution API bundle runs (a per-caller capability envelope is in scope, and the run fails closed), and on ordinary agent turns only if `AppConfig:AI:Governance:EnforceToolInvocation` is `true`. It defaults to `false` and no shipped host sets it, so on ordinary turns the governor passes calls through and the policy engine is not consulted.
+3. The adapter maps AGT's decision to the harness `GovernanceDecision` type, which includes: Allowed/Denied, action type (Allow/Deny/Warn/RequireApproval/Log/RateLimit), reason, matched rule (`MatchedRule`), policy name (`PolicyName`), evaluation latency, a rate-limited flag, and optional approver list.
 4. Every evaluation emits OpenTelemetry metrics: `GovernanceMetrics.Decisions`, `GovernanceMetrics.Violations`, `GovernanceMetrics.RateLimitHits`, and `GovernanceMetrics.EvaluationDuration`.
 
 ```csharp
@@ -104,7 +111,7 @@ if (!decision.IsAllowed)
 
 **How it works:**
 1. `Scan(input)` passes the text through AGT's `PromptInjectionDetector`.
-2. If injection is detected, the result includes: injection type (DirectOverride, IndirectPayload, etc.), threat level, confidence score, matched patterns, and explanation.
+2. If injection is detected, the result includes: injection type (DirectOverride, DelimiterAttack, EncodingAttack, RolePlay, etc.), threat level, confidence score, matched patterns, and explanation.
 3. Detections emit `GovernanceMetrics.InjectionDetections` counter.
 
 ```csharp
@@ -120,11 +127,16 @@ if (result.IsInjection)
 **Why it exists:** MCP tools come from external servers that may be compromised or malicious. A tool's description is sent to the LLM as part of the prompt -- a malicious description can contain hidden instructions (tool poisoning), invisible Unicode characters, base64-encoded payloads, prompt injection patterns, or typosquatting names designed to impersonate trusted tools.
 
 **How it works (standalone, not AGT-backed):**
-1. `ScanTool(name, description, schema)` runs four regex-based scans:
+1. `ScanTool(name, description, schema)` reads the description and the schema together (a parameter's own description is where a payload would otherwise hide) and runs these regex-based rules:
    - **Tool Poisoning:** Detects instruction-override language ("ignore previous", "disregard system")
-   - **Hidden Instructions:** Detects zero-width Unicode characters and base64-encoded blocks
    - **Description Injection:** Detects prompt injection patterns ("you are", "act as", "system prompt")
+   - **Exfiltration URL** (`SchemaAbuse`): Detects a URL that carries credentials or data in its query string
+   - **Tool Preference** (`CrossServerAttack`): Detects text telling the model which tools to prefer or avoid
+   - **Hidden Instructions:** Detects zero-width and other invisible Unicode characters
+   - **Encoded runs:** Decodes long base64-style runs and re-checks the decoded text against the rules above
    - **Typosquatting:** Detects Cyrillic lookalikes and special Unicode in tool names
+
+   `ScanContent(source, content, includeLengthSensitiveRules)` screens skill and agent manifests with the same rules, plus two instruction rules (a `curl`/`wget` fetch of a remote URL, and encode-and-send exfiltration); long-form bodies skip the encoded-run rule.
 2. Each detected threat includes type, severity level, description, and confidence score.
 3. Emits `GovernanceMetrics.McpScans` and `GovernanceMetrics.McpThreats` counters.
 
@@ -161,7 +173,11 @@ User message arrives
 Agent requests tool call
        |
        v
-[IGovernancePolicyEngine.EvaluateToolCall(agent, tool, args)]
+(only when enforcement is active: bundle runs, or
+ EnforceToolInvocation = true; default false)
+       |
+       v
+[IToolInvocationGovernor -> IGovernancePolicyEngine.EvaluateToolCall(agent, tool, args)]
        |
   (if denied) --> Block + audit log
        |allowed
@@ -172,13 +188,14 @@ Agent requests tool call
 Tool executes normally
 
 
-MCP server connects with new tools
+MCP tool fetch from the server (re-scanned on every fetch; a per-request
+ result cache sits outside the scan; no verdict cache)
        |
        v
-[IMcpSecurityScanner.ScanTools(tools)]
+[ScanningMcpToolProvider -> IMcpSecurityScanner.ScanTool(name, description, schema), per tool]
        |
-  (if threats detected) --> Quarantine tool + alert
-       |safe
+  (finding at or above McpToolBlockThreshold, default High) --> Tool withheld
+       |below threshold
        v
 Tools added to agent's available set
 ```
@@ -187,12 +204,25 @@ Tools added to agent's available set
 
 ```
 Infrastructure.AI.Governance/
-├── Adapters/
+├── Adapters/                           17 files, including:
 │   ├── AgtPolicyEngineAdapter.cs       Wraps AGT PolicyEngine
 │   ├── AgtPromptInjectionAdapter.cs    Wraps AGT PromptInjectionDetector
 │   ├── McpSecurityScannerAdapter.cs    Standalone MCP security scanning
+│   │   (+ .EncodedRuns.cs partial; helpers EncodedRuns, InvisibleCharacters,
+│   │    ReadableDecodeCheck, ScannerText, SlashChoiceDecoder)
+│   ├── McpToolSurfaceScannerAdapter.cs Collision, shadowing and drift scan
+│   ├── InMemoryMcpDefinitionPinStore.cs Pinned tool definitions (drift)
+│   ├── CompositeResponseSanitizer.cs   Runs the three response sanitizers
+│   ├── CredentialRedactor.cs           Redacts credentials in tool output
+│   ├── ResponseInjectionScrubber.cs    Scrubs injection text in tool output
+│   ├── ExfiltrationUrlDetector.cs      Flags exfiltration URLs in tool output
+│   ├── PolicyYamlGuard.cs              Rejects mis-cased policy YAML keys
 │   └── NoOpAdapters.cs                All no-op implementations in one file
-├── Policies/                           YAML policy files (copied to output)
+├── Classification/                     Purview data classification (6 files):
+│                                        Graph sensitivity labels, Purview Data Map,
+│                                        routing + cached providers, DTOs
+├── Policies/
+│   └── default-policy.yaml             The only shipped policy (copied to output)
 ├── DependencyInjection.cs              Conditional registration (real vs no-op);
 │                                        RegisterAudit registers
 │                                        Infrastructure.AI/Audit/JsonlGovernanceAuditWriter.cs,
@@ -211,6 +241,11 @@ Infrastructure.AI.Governance/
 | `NoOpPolicyEngine` | Passthrough (disabled) | `IGovernancePolicyEngine` | Singleton |
 | `NoOpInjectionScanner` | Always clean (disabled) | `IPromptInjectionScanner` | Singleton |
 | `NoOpMcpScanner` | Always safe (disabled) | `IMcpSecurityScanner` | Singleton |
+| `McpToolSurfaceScannerAdapter` | Structural MCP tool-surface scan: name collisions, cross-server shadowing, definition drift (rug pull). Run by `ToolChainBuilder` when `EnableMcpSecurity` is `true` | `IMcpToolSurfaceScanner` | Singleton |
+| `InMemoryMcpDefinitionPinStore` | Process-lifetime store of pinned MCP tool definitions, used for drift detection | `IMcpDefinitionPinStore` | Singleton |
+| `CompositeResponseSanitizer` | Runs `CredentialRedactor`, `ResponseInjectionScrubber` and `ExfiltrationUrlDetector` (each an `IResponseSanitizer`) over tool output | `ICompositeResponseSanitizer` | Singleton |
+| `NoOpMcpToolSurfaceScanner` | Always safe (disabled) | `IMcpToolSurfaceScanner` | Singleton |
+| `NoOpResponseSanitizer` | Passthrough (every governance flag off) | `ICompositeResponseSanitizer` | Singleton |
 
 ## Configuration
 
@@ -219,21 +254,26 @@ Infrastructure.AI.Governance/
   "AppConfig": {
     "AI": {
       "Governance": {
-        "Enabled": true,                    // declarative YAML policy layer; false = no-op policy engine
+        "Enabled": true,                    // default false; declarative YAML policy layer; false = no-op policy engine
         "PolicyPaths": [                    // YAML policy files to load (only read when Enabled is true)
-          "Policies/default-policy.yaml",
-          "Policies/production-policy.yaml"
+          "Policies/default-policy.yaml"   // every listed path must exist, or startup fails
         ],
         "EnableAudit": true,                // Enable hash-chained audit logging
+        "AuditStoragePath": ".agent-sessions/governance",  // audit log folder (default)
         "EnableMetrics": true,              // Emit OTel governance metrics
-        "EnablePromptInjectionDetection": true,  // Independent of Enabled (#386) — real scanner even if Enabled=false
-        "EnableMcpSecurity": true,          // Independent of Enabled (#386) — real scanner even if Enabled=false
-        "ConflictStrategy": "MostRestrictive"    // How to resolve conflicting policies
+        "EnablePromptInjectionDetection": true,  // default false; independent of Enabled (#386) — real scanner even if Enabled=false
+        "EnableMcpSecurity": true,          // default false; independent of Enabled (#386) — real scanner even if Enabled=false
+        "EnableResponseSanitization": true, // default true; the real sanitizer stays on while ANY governance flag is on, so false alone does not turn it off
+        "EnforceToolInvocation": false,     // default false; per-call tool governance on ordinary turns
+        "DataClassification": { "Mode": "Off" },  // Off (default) | Audit | Enforce
+        "ConflictStrategy": "PriorityFirstMatch"  // default; or DenyOverrides | AllowOverrides | MostSpecificWins
       }
     }
   }
 }
 ```
+
+Every path in `PolicyPaths` must exist: a missing file stops startup with an error naming each missing path. Only `Policies/default-policy.yaml` ships.
 
 Policy YAML files are configured as `<None Include="Policies/**/*.yaml" CopyToOutputDirectory="PreserveNewest" />` in the csproj, so they deploy alongside the binary.
 
@@ -262,7 +302,7 @@ raw engine type.
 ### How to Debug Policy Evaluation
 
 1. Check `GovernanceMetrics.Decisions` counter with the `governance.action` tag to see allow/deny distribution.
-2. The `GovernanceDecision` includes `MatchedRuleName` and `Reason` -- log these at the call site.
+2. The `GovernanceDecision` includes `MatchedRule`, `PolicyName` and `Reason` -- log these at the call site.
 3. `GovernanceMetrics.EvaluationDuration` histogram reveals if policy evaluation is a latency bottleneck.
 4. For injection false positives, check `InjectionScanResult.MatchedPatterns` and `Confidence` to tune thresholds.
 
@@ -286,9 +326,11 @@ unaffected by all five switches — it resolves the real adapter on both branche
 
 **Project References:**
 - `Application.AI.Common` -- `IGovernancePolicyEngine`, `IPromptInjectionScanner`, `IGovernanceAuditService`, `IMcpSecurityScanner` interfaces; `GovernanceMetrics` OTel instruments
+- `Infrastructure.AI` -- `JsonlGovernanceAuditWriter` (`Infrastructure.AI/Audit/`), the audit implementation
 
 **NuGet Packages:**
 - `Microsoft.AgentGovernance` (v3.0.2) -- The Agent Governance Toolkit runtime providing `GovernanceKernel`, `PolicyEngine`, `PromptInjectionDetector`, `AuditLogger`
+- `YamlDotNet` -- used by `PolicyYamlGuard` to check policy YAML before AGT loads it
 
 **Note:** Extension packages for Microsoft.Agents and MCP (`Microsoft.AgentGovernance.Extensions.Microsoft.Agents` / `.ModelContextProtocol`) do not yet exist on NuGet. The adapter wiring for those surfaces is hand-rolled until packages publish.
 

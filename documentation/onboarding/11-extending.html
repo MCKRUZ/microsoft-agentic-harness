@@ -114,13 +114,19 @@
                             <div class="code-block">
                                 <div class="code-block-header"><span class="code-block-lang">C# · TemperatureConverterTool.cs</span></div>
                                 <pre><code>using Application.AI.Common.Interfaces.Tools;
+using Domain.AI.Changes;
+using Domain.AI.Models;
 
 namespace Infrastructure.AI.Tools;
 
 public sealed class TemperatureConverterTool : ITool
 {
-    public string Name =&gt; "temperature_converter";
-    public string Description =&gt; "Converts temperatures between Celsius and Fahrenheit.";
+    public const string ToolName = "temperature_converter";
+
+    public string Name =&gt; ToolName;
+    public string Description =&gt;
+        "Converts temperatures between Celsius and Fahrenheit. " +
+        "Pass the temperature as the number parameter 'value'.";
     public IReadOnlyList&lt;string&gt; SupportedOperations =&gt;
         ["celsius_to_fahrenheit", "fahrenheit_to_celsius"];
 
@@ -146,6 +152,7 @@ public sealed class TemperatureConverterTool : ITool
     }
 }</code></pre>
                             </div>
+                            <p>The model never sees your <code>ExecuteAsync</code> signature. <code>AIToolConverter</code> offers it two arguments: <code>operation</code> (one of <code>SupportedOperations</code>) and <code>parametersJson</code>, an object of operation-specific arguments that arrives as the <code>parameters</code> dictionary. Nothing else tells the model that a <code>value</code> key is expected, so name it in <code>Description</code>.</p>
                             <div class="callout callout-tip">
                                 <span class="callout-icon">✓</span>
                                 <div class="callout-body">
@@ -169,12 +176,12 @@ public sealed class TemperatureConverterTool : ITool
 
                         <li class="step">
                             <div class="step-title">Register in keyed DI</div>
-                            <p>Open <code>Infrastructure.AI/DependencyInjection.cs</code> and add the registration:</p>
+                            <p>Open <code>Infrastructure.AI/DependencyInjection.Tools.cs</code> and add the registration inside <code>RegisterToolServices</code>, next to the other tools:</p>
                             <div class="code-block">
-                                <div class="code-block-header"><span class="code-block-lang">C# · DependencyInjection.cs</span></div>
-                                <pre><code>services.AddKeyedSingleton&lt;ITool, TemperatureConverterTool&gt;("temperature_converter");</code></pre>
+                                <div class="code-block-header"><span class="code-block-lang">C# · DependencyInjection.Tools.cs</span></div>
+                                <pre><code>services.AddKeyedSingleton&lt;ITool&gt;(TemperatureConverterTool.ToolName, (_, _) =&gt; new TemperatureConverterTool());</code></pre>
                             </div>
-                            <p>The key string must match what skills will use in their <code>allowed-tools</code>.</p>
+                            <p>The key string is what skills use in their <code>allowed-tools</code>, and it must equal the tool's <code>Name</code> (case aside). If they differ, <code>KeyedToolResolution.Resolve</code> throws <code>ToolNameMismatchException</code> wherever the tool is built. Keying on the <code>ToolName</code> constant keeps the two in step.</p>
                         </li>
 
                         <li class="step">
@@ -254,17 +261,13 @@ dotnet test src/AgenticHarness.slnx --filter FullyQualifiedName~TemperatureConve
                             <div class="code-block">
                                 <div class="code-block-header"><span class="code-block-lang">markdown · skills/code-reviewer/SKILL.md</span></div>
                                 <pre><code>---
-id: code-reviewer
-name: Code Reviewer
+name: code-reviewer
 description: Reviews code changes for bugs, style, and design issues.
 category: development
 tags: [code, review, quality]
 version: 1.0.0
-prerequisites: [data-gathering]     # optional: this skill waits for data-gathering to complete
-completion_tool: submit_review      # optional: calling this tool marks the skill as done
 allowed-tools:
   - file_system
-  - submit_review
 ---
 
 # Code Reviewer
@@ -280,16 +283,23 @@ miss, you push back on premature abstractions, and you say what you mean.
 - If you don't have enough context to judge, say so — don't fake it.
 - Quote line ranges when referring to specific code.
 
+## Team standards
+- Public types and members carry XML docs.
+- No method longer than 50 lines; no nesting deeper than 4 levels.
+- Expected failures return a Result, not an exception.
+
 ## When invoked
 1. Use file_system to load the file(s) under review.
-2. Check ./references/review-checklist.md for the team's standards.
+2. Check them against the team standards above.
 3. Produce findings grouped by category, with line references.</code></pre>
                             </div>
+                            <p>There is no <code>id:</code> key: the skill's id is its <code>name</code>, which must be kebab-case (at most 64 characters). That is the string agents list in <code>skills:</code>.</p>
+                            <p>Two optional keys order skills within one agent. <code>prerequisites: [other-skill]</code> withholds this skill's tools until <code>other-skill</code> is done, and <code>completion_tool: some_tool</code> on the other skill says which tool call marks it done (a prerequisite with no <code>completion_tool</code> counts as done straight away). Add them only when the other skill really must finish first, and only naming a skill the same agent loads: a prerequisite the agent doesn't have is never satisfied, so every tool this skill declares stays withheld. Withholding works by tool name across the whole agent, so a tool both skills declare is withheld from both until the prerequisite is met.</p>
                         </li>
 
                         <li class="step">
-                            <div class="step-title">Add the reference content</div>
-                            <p>Create <code>skills/code-reviewer/references/review-checklist.md</code> with whatever standards your team uses. This is Tier-3 content — only loaded when the agent actually reads the file via <code>file_system</code>.</p>
+                            <div class="step-title">Keep the standards in the SKILL.md body</div>
+                            <p>Put your team's standards in the body, as above, rather than in a <code>references/</code> file beside it. The agent could not reach such a file: <code>file_system</code> is confined to <code>AllowedBasePaths</code> (<code>[ "workspace" ]</code> in every host), and the skill loader does not populate a skill's Tier-3 resource lists, so <code>read_skill_resource</code> has nothing to serve. The body is Tier-2 content, loaded on demand when the agent calls <code>load_skill</code>.</p>
                         </li>
 
                         <li class="step">
@@ -310,20 +320,32 @@ miss, you push back on premature abstractions, and you say what you mean.
 
                         <li class="step">
                             <div class="step-title">Test the skill</div>
-                            <p>Skills can be tested at the harness level. Create <code>src/Content/Tests/Application.Core.Tests/Skills/CodeReviewerSkillTests.cs</code> that loads the skill and asserts the metadata:</p>
+                            <p>Skills can be tested with the same parser the loader uses. Create <code>src/Content/Tests/Infrastructure.AI.Tests/Skills/CodeReviewerSkillTests.cs</code>, which parses the real file and asserts the metadata (the constructor arguments are the ones the existing <code>SkillMetadataParserTests</code> use):</p>
                             <div class="code-block">
                                 <div class="code-block-header"><span class="code-block-lang">C# · CodeReviewerSkillTests.cs</span></div>
-                                <pre><code>public class CodeReviewerSkillTests
+                                <pre><code>using FluentAssertions;
+using Infrastructure.AI.Skills;
+using Microsoft.Extensions.Logging.Abstractions;
+using Tests.Common;
+using Xunit;
+
+namespace Infrastructure.AI.Tests.Skills;
+
+public class CodeReviewerSkillTests
 {
     [Fact]
-    public void SkillRegistry_LoadsCodeReviewerSkill()
+    public void ParseFromFile_CodeReviewerSkill_ReadsMetadata()
     {
-        var registry = TestHarness.GetService&lt;ISkillMetadataRegistry&gt;();
-        var skill = registry.TryGet("code-reviewer");
+        var parser = new SkillMetadataParser(
+            NullLogger&lt;SkillMetadataParser&gt;.Instance, new UnsandboxedSkillFileReader(),
+            TestMcpSecurityScanner.AlwaysSafe(), TestMcpSecurityScanner.DefaultConfig(),
+            TestMcpSecurityScanner.RealEgressValidator());
+        var skillDir = RepoRoot.Combine("skills", "code-reviewer");
 
-        skill.Should().NotBeNull();
-        skill!.AllowedTools.Should().Contain("file_system");
-        skill.Instructions.Should().Contain("Code Reviewer");
+        var skill = parser.ParseFromFile(Path.Combine(skillDir, "SKILL.md"), skillDir);
+
+        skill.Id.Should().Be("code-reviewer");
+        skill.AllowedTools.Should().Contain("file_system");
     }
 }</code></pre>
                             </div>
@@ -343,6 +365,33 @@ miss, you push back on premature abstractions, and you say what you mean.
                         </li>
 
                         <li class="step">
+                            <div class="step-title">Create the git-history skill</div>
+                            <p>The agent lists two skills, and both must exist under <code>skills/</code>. Recipe 2 made <code>code-reviewer</code>; create <code>skills/git-history/SKILL.md</code> for the second. This example keeps to <code>file_system</code>, so it works from a diff you save in the workspace:</p>
+                            <div class="code-block">
+                                <div class="code-block-header"><span class="code-block-lang">markdown · skills/git-history/SKILL.md</span></div>
+                                <pre><code>---
+name: git-history
+description: Explains what a change does and why, from its diff and the files it touches.
+category: development
+tags: [git, history, context]
+version: 1.0.0
+allowed-tools:
+  - file_system
+---
+
+# Git History
+
+## Role
+You establish the context of a change before anyone judges it.
+
+## When invoked
+1. Use file_system to read the diff and the files it touches.
+2. Summarize what changed, which areas it affects, and anything that looks
+   unrelated to the change's stated purpose.</code></pre>
+                            </div>
+                        </li>
+
+                        <li class="step">
                             <div class="step-title">Write the AGENT.md</div>
                             <div class="code-block">
                                 <div class="code-block-header"><span class="code-block-lang">markdown · agents/code-review-bot/AGENT.md</span></div>
@@ -353,20 +402,7 @@ description: Reviews pull requests by combining git history analysis with code r
 domain: development
 category: review
 tags: [code, review, git, pull-requests]
-skill: code-reviewer        # primary skill — entry point
-autonomy: Supervised
-state-config:
-  trackChanges: true
-decision-framework:
-  type: GO_NO_GO
-  gates:
-    - name: PR is reviewable
-      check: pr_has_diff
-    - name: Files within scope
-      check: scope_allowlist_matches
-skills:
-  - code-reviewer
-  - git-history
+skills: [code-reviewer, git-history]
 ---
 
 # Code Review Bot
@@ -378,14 +414,17 @@ You are the team's automated code review assistant. For each pull request:
 3. Synthesize findings into a structured review comment.
 
 ## Decision framework
-- GO: every gate passes, review is published.
-- NO-GO: any gate fails, escalate to a human.</code></pre>
+- GO: the diff is reviewable and no BUG findings remain; publish the review.
+- NO-GO: the diff is missing, out of scope, or has a BUG finding; say so and
+  recommend a human look.</code></pre>
                             </div>
+                            <p>Write the skill list inline, as <code>skills: [a, b]</code>. A YAML block list (<code>skills:</code> followed by <code>- a</code> lines) parses to no skills at all, and the parser does not strip a trailing <code># comment</code> from a value, so keep comments off value lines. When <code>skills:</code> lists anything, the singular <code>skill:</code> key is ignored.</p>
+                            <p>AGENT.md has no autonomy, state or decision-framework keys; the parser reads <code>id</code>, <code>name</code>, <code>description</code>, <code>domain</code>, <code>category</code>, <code>tags</code>, <code>version</code>, <code>author</code>, <code>skills</code>/<code>skill</code>, <code>allowed-tools</code> and the orchestration keys, and ignores anything else. The GO/NO-GO section above is instructions to the model, not a gate the harness enforces. What the agent may do with its tools is set in <code>AppConfig:AI:Permissions</code>, two steps below.</p>
                         </li>
 
                         <li class="step">
                             <div class="step-title">Verify the agent loader picks it up</div>
-                            <p>No restart needed — the harness watches <code>agents/</code> for changes by default (<code>AI:Agents:WatchForChanges</code>) and picks up the new <code>AGENT.md</code> automatically within <code>ChangeDebounceMilliseconds</code> (500ms default). If <code>WatchForChanges</code> is disabled, or you want to confirm the change immediately, restart the host or call the operator refresh endpoint. Either way, the agent metadata registry now contains <code>code-review-bot</code>. Because this agent lists two skills, <code>AgentExecutionContextFactory</code> will merge both skills' instructions into the system prompt and combine both skills' tool lists. If <code>code-reviewer</code> declares <code>prerequisites: [git-history]</code>, the git-history skill's <code>CompletionTool</code> must be called before code-reviewer activates.</p>
+                            <p>No restart needed — the harness watches <code>agents/</code> for changes by default (<code>AI:Agents:WatchForChanges</code>) and picks up the new <code>AGENT.md</code> automatically within <code>ChangeDebounceMilliseconds</code> (500ms default). If <code>WatchForChanges</code> is disabled, or you want to confirm the change immediately, restart the host or call the operator refresh endpoint. Either way, the agent metadata registry now contains <code>code-review-bot</code>. Because this agent lists two skills, <code>AgentExecutionContextFactory</code> will merge both skills' instructions into the system prompt and combine both skills' tool lists. If <code>code-reviewer</code> declared <code>prerequisites: [git-history]</code>, git-history would count as done straight away, because it declares no <code>completion_tool</code>; only if it declared one would calling that tool release code-reviewer's tools. Withholding works by tool name across the whole agent, so a tool both skills declare is withheld from both until the prerequisite is met. Here both skills declare <code>file_system</code>.</p>
                         </li>
 
                         <li class="step">
@@ -412,28 +451,30 @@ You are the team's automated code review assistant. For each pull request:
                             <p>Create an integration test that drives the agent through <code>RunConversationCommand</code>:</p>
                             <div class="code-block">
                                 <div class="code-block-header"><span class="code-block-lang">C# · CodeReviewBotIntegrationTests.cs</span></div>
-                                <pre><code>public class CodeReviewBotIntegrationTests : IClassFixture&lt;TestHarnessFixture&gt;
+                                <pre><code>public class CodeReviewBotIntegrationTests : IClassFixture&lt;NonAzureHeadlessFactory&gt;
 {
-    private readonly TestHarnessFixture _fixture;
+    private readonly NonAzureHeadlessFactory _factory;
 
-    public CodeReviewBotIntegrationTests(TestHarnessFixture fixture) =&gt; _fixture = fixture;
+    public CodeReviewBotIntegrationTests(NonAzureHeadlessFactory factory) =&gt; _factory = factory;
 
     [Fact]
-    public async Task ReviewBot_FindsBugsInSampleDiff()
+    public async Task ReviewBot_CompletesATurn()
     {
-        var mediator = _fixture.GetService&lt;IMediator&gt;();
+        using var scope = _factory.Services.CreateScope();
+        var mediator = scope.ServiceProvider.GetRequiredService&lt;IMediator&gt;();
+
         var result = await mediator.Send(new RunConversationCommand
         {
             AgentName = "code-review-bot",
-            UserMessage = "Review the sample diff at ./test-fixtures/buggy.diff",
+            UserMessages = ["Review the diff saved as buggy.diff in the workspace."],
         });
 
         result.Success.Should().BeTrue();
-        result.FinalResponse.Should().Contain("BUG");
+        result.FinalResponse.Should().NotBeNullOrWhiteSpace();
     }
 }</code></pre>
                             </div>
-                            <p>Use <code>WebApplicationFactory&lt;Program&gt;</code> patterns in <code>TestHarnessFixture</code> to wire an in-memory composition of the harness — the same way the existing integration tests do.</p>
+                            <p>Put it in <code>Presentation.AgentHub.Tests</code>, beside <code>Composition/NonAzureHeadlessCompositionTests.cs</code>. Its <code>NonAzureHeadlessFactory</code> (a <code>WebApplicationFactory&lt;Program&gt;</code>) boots the real AgentHub composition with the <code>Echo</code> client, so the test proves a turn runs for this agent (<code>AgentName</code> matches the AGENT.md <code>id</code>), with no model and no Azure. Echo replies with canned text, so checking the review itself (for example, that it reports a <code>BUG</code>) needs a real model: do that by hand from the console UI.</p>
                         </li>
                     </ol>
 
@@ -445,33 +486,40 @@ You are the team's automated code review assistant. For each pull request:
                     <ol class="steps">
                         <li class="step">
                             <div class="step-title">Create the plugin directory</div>
-                            <p>Create a directory (e.g. <code>plugins/code-analysis/</code>) with a <code>plugin.json</code> manifest:</p>
+                            <p>Create a directory (e.g. <code>plugins/code-analysis/</code>) with a <code>plugin.json</code> manifest, the plugin's skills under <code>skills/</code> (for example <code>skills/analyzer/SKILL.md</code>), and a <code>.mcp.json</code> file for its MCP servers:</p>
                             <div class="code-block">
                                 <div class="code-block-header"><span class="code-block-lang">json · plugins/code-analysis/plugin.json</span></div>
                                 <pre><code>{
-  "id": "code-analysis",
-  "name": "Code Analysis Plugin",
+  "name": "code-analysis",
+  "description": "Static analysis skills backed by an AST server.",
   "version": "1.0.0",
-  "skills": ["skills/analyzer/SKILL.md"],
-  "mcpServers": [
-    { "name": "ast-server", "command": "dotnet", "args": ["run", "--project", "src/AstServer"] }
-  ]
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
 }</code></pre>
                             </div>
+                            <div class="code-block">
+                                <div class="code-block-header"><span class="code-block-lang">json · plugins/code-analysis/.mcp.json</span></div>
+                                <pre><code>{
+  "mcpServers": {
+    "ast-server": { "command": "dotnet", "args": ["run", "--project", "src/AstServer"] }
+  }
+}</code></pre>
+                            </div>
+                            <p><code>skills</code> and <code>mcpServers</code> are both single path strings, relative to the plugin directory: the folder whose <code>SKILL.md</code> files are discovered, and the file holding an <code>mcpServers</code> object. Write either as an array and <code>plugin.json</code> fails to parse, so the plugin is not loaded. Each server registers under a name prefixed with the plugin's name, here <code>code-analysis:ast-server</code>. A server entry with no <code>type</code> is started as a process from <code>command</code> and <code>args</code>; <code>"type": "http"</code> reads <code>url</code> instead.</p>
                         </li>
 
                         <li class="step">
                             <div class="step-title">Declare the plugin in config</div>
-                            <p>Add the plugin declaration to <code>appsettings.json</code>:</p>
+                            <p>Add the plugin declaration to <code>appsettings.json</code>, under <code>AppConfig:AI:Plugins:Packages</code>:</p>
                             <div class="code-block">
                                 <div class="code-block-header"><span class="code-block-lang">json · appsettings.json</span></div>
                                 <pre><code>"Plugins": {
-  "Declarations": [
+  "Packages": [
     {
-      "Id": "code-analysis",
+      "Name": "code-analysis",
       "Path": "./plugins/code-analysis",
       "AllowedTools": ["file_system", "ast_parser"],
-      "DeniedTools": ["file_system_write"],
+      "DeniedTools": ["document_ingest"],
       "AutonomyLevel": "Supervised"
     }
   ]
@@ -485,16 +533,27 @@ You are the team's automated code review assistant. For each pull request:
                                 The <code>AllowedTools</code> list restricts what the plugin can access.
                                 <code>DeniedTools</code> is stronger — it's <strong>bypass-immune</strong> and cannot
                                 be overridden by any autonomy mode. Use DeniedTools for hard security boundaries.
-                                <code>AutonomyLevel</code> sets the permission tier for the plugin's tool calls.
+                                <code>AutonomyLevel</code> sets the permission tier for the plugin's tool calls. It is applied by
+                                per-call tool governance, so it takes effect only on Execution API bundle runs, or on
+                                ordinary agent turns once <code>AppConfig:AI:Governance:EnforceToolInvocation</code> is
+                                <code>true</code> (it defaults to <code>false</code>).
                             </p>
                             <div class="callout callout-warn">
                                 <span class="callout-icon">!</span>
                                 <div class="callout-body">
                                     <div class="callout-title">DeniedTools cannot be overridden</div>
                                     <p style="margin: 0">
-                                        If you put <code>file_system_write</code> in DeniedTools, no configuration —
-                                        not even an Autonomous autonomy tier — can grant the plugin write access. This
+                                        If you put <code>document_ingest</code> in DeniedTools, no configuration —
+                                        not even an Autonomous autonomy tier — can grant the plugin that tool. This
                                         is by design: it lets operators give plugins capability without unbounded risk.
+                                        DeniedTools names whole tools. There is no separate write tool, so to let a
+                                        plugin read files but never write them, allow <code>file_system</code> and add a
+                                        <code>Permissions</code> rule denying its <code>write</code> operation, as in
+                                        Recipe 3. Rules are scoped by agent, not by plugin, so the rule names the agents that load the
+                                        plugin's skills, and it needs per-call governance to be active. In the example above,
+                                        <code>ast_parser</code> stands for a tool the <code>ast-server</code> really exposes, and
+                                        <code>document_ingest</code> is already outside <code>AllowedTools</code>; it sits in DeniedTools so
+                                        it stays refused even if someone later widens the allow list.
                                     </p>
                                 </div>
                             </div>
@@ -506,10 +565,10 @@ You are the team's automated code review assistant. For each pull request:
                                         An entry that matches no real tool — first-party or MCP — is no longer a
                                         silent no-op. With no MCP server configured on the host, it fails startup
                                         outright. Otherwise it's resolved lazily as each configured server's tools
-                                        are discovered; if it's still unmatched once every server has reported,
-                                        every first-party tool is denied agent-wide, not just this plugin's own —
-                                        even while resolution is still pending, not only once it's confirmed
-                                        faulted. See
+                                        are discovered; if it's still unmatched once every server has reported (and already while it is still pending),
+                                        this plugin's skills get no tools at all, on every turn. A wider denial of every
+                                        first-party tool, agent-wide, is added as a permission rule, so that part applies only
+                                        when per-call governance is active. See
                                         <a href="10-observability.html">Observability &amp; Safety</a> for the full
                                         mechanics.
                                     </p>
@@ -518,18 +577,21 @@ You are the team's automated code review assistant. For each pull request:
                         </li>
 
                         <li class="step">
-                            <div class="step-title">Skills from plugins are Injected mode</div>
+                            <div class="step-title">When plugin skills use Injected mode</div>
                             <p>
-                                Skills loaded from a plugin automatically use <code>SkillMode.Injected</code> — they
-                                receive all MCP tools from the plugin's servers, bypassing explicit
-                                <code>allowed-tools</code> declarations. The boundary governance (AllowedTools /
-                                DeniedTools) still applies on top.
+                                A skill loaded from a plugin uses <code>SkillMode.Injected</code> only when it declares no
+                                tools at all (no <code>tools:</code>, no <code>allowed-tools</code>). An Injected skill
+                                receives the tools of every configured MCP server, not just its own plugin's (on an
+                                Execution API bundle run, only the servers the run's capability envelope grants). A
+                                plugin skill that declares tools is <code>Managed</code> and gets exactly what it
+                                declares. The boundary governance (AllowedTools / DeniedTools) still applies on top in
+                                both modes.
                             </p>
                         </li>
 
                         <li class="step">
                             <div class="step-title">Verify</div>
-                            <p>Restart the harness. Check the logs for <code>Plugin loaded: code-analysis</code>. The plugin's skills should appear in the skill registry, and its MCP server should be connectable.</p>
+                            <p>Restart the harness. Check the logs for <code>Plugin code-analysis v1.0.0 loaded: 1 skill path(s), 1 MCP server(s)</code>. The plugin's skills should appear in the skill registry, and its MCP server should be connectable.</p>
                         </li>
                     </ol>
 
@@ -588,7 +650,7 @@ You are the team's automated code review assistant. For each pull request:
 
                     <div class="page-nav">
                         <a class="page-nav-link page-nav-prev" href="10-observability.html"><div class="page-nav-label">← Previous</div><div class="page-nav-title">10 · Observability &amp; Safety</div></a>
-                        <a class="page-nav-link page-nav-next" href="12-reference.html"><div class="page-nav-label">Next →</div><div class="page-nav-title">12 · Cheatsheet &amp; Glossary</div></a>
+                        <a class="page-nav-link page-nav-next" href="18-self-hosted-docker.html"><div class="page-nav-label">Next →</div><div class="page-nav-title">18 · Self-Hosted, Non-Azure Docker</div></a>
                     </div>
                 </div>
                 <aside class="toc" aria-label="On this page"><div class="toc-title">On this page</div><ul class="toc-list"></ul></aside>

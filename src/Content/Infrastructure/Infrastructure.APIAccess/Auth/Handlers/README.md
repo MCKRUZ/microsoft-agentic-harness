@@ -110,19 +110,14 @@ using System.Security.Claims;
 
 ## Registration
 
-To use this handler, register it in your DI container:
+You don't register anything. `AddInfrastructureApiAccessDependencies` (called by every engine host through `GetServices`) already registers both pieces:
 
 ```csharp
-builder.Services.AddAuthorization(options =>
-{
-    // Register policies that use this handler
-    options.AddPolicy("Permission0", policy =>
-        policy.AddRequirements(new PermissionRequirement(AuthPermissions.Access)));
-});
-
-// Register the handler
-builder.Services.AddSingleton<IAuthorizationHandler, PermissionAuthHandler>();
+services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
+services.AddSingleton<IAuthorizationHandler, PermissionAuthHandler>();
 ```
+
+`PermissionPolicyProvider` builds the policy for any name that starts with `Permission` (the names `[PermissionAuthorize]` generates), so no `AddPolicy` calls are needed. Don't register the handler a second time (each requirement would be evaluated twice), and don't name your own policies with the `Permission` prefix: the provider answers those names itself and never reads registered policies.
 
 ## Error Handling
 
@@ -210,7 +205,7 @@ public class AdminController : ControllerBase
 
 3. **Extension Method Not Found**: Ensure the `Infrastructure.Common.Extensions` namespace is imported and the extension methods are properly implemented
 
-4. **Handler Not Called**: Verify that the handler is registered in the DI container and that policies are configured correctly
+4. **Handler Not Called**: Verify that the host calls `AddInfrastructureApiAccessDependencies` (directly or through `GetServices`) and the authorization middleware, and that the endpoint uses `[PermissionAuthorize]` rather than a hand-registered policy whose name starts with `Permission` (the provider ignores registered policies with that prefix)
 
 ## Thread Safety
 

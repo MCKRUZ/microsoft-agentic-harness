@@ -206,8 +206,10 @@
                             <p style="margin: 0">
                                 Only requests implementing <code>IContentScreenable</code> are screened, and each
                                 declares its own <code>ScreeningTarget</code>. Today that is the agent turn
-                                (<code>ExecuteAgentTurnCommand</code>) and the document search query
-                                (<code>SearchDocumentsQuery</code>). Only the input is ever screened: a target of
+                                (<code>ExecuteAgentTurnCommand</code>), the document search query
+                                (<code>SearchDocumentsQuery</code>), and the standalone input screen
+                                (<code>ScreenUserInputCommand</code>, used by Foundry input screening and the planner's
+                                LLM-call step). Only the input is ever screened: a target of
                                 <code>Both</code> screens the input too, and nothing in the harness screens model output or
                                 ingested documents. A deployment that needs either screened adds that itself.
                             </p>
@@ -272,7 +274,7 @@
                     <h2 id="response-sanitization">Output / response sanitization</h2>
                     <p>
                         The third checkpoint is the most important one for stopping indirect injection, and it runs
-                        <em>after</em> the handler — on the way back out. This is where tool output gets cleaned before
+                        on the tool path, as each tool result comes back. This is where tool output gets cleaned before
                         it is allowed to flow back into the model's context.
                     </p>
 
@@ -281,9 +283,15 @@
                         <div class="def-desc">
                             A post-execution MediatR behavior in
                             <code>src/Content/Application/Application.AI.Common/MediatRBehaviors/ResponseSanitizationBehavior.cs</code>.
-                            It is active when <code>GovernanceConfig.EnableResponseSanitization</code> is set (the
-                            default), independently of <code>GovernanceConfig.Enabled</code>. It extracts the tool output
-                            from the response and runs it through a composite sanitizer.
+                            It acts only on <code>IToolRequest</code>, which no production request implements, so it
+                            never runs. The live sanitization happens on the tool path instead:
+                            <code>ToolCallAdmissionPipeline</code> runs every tool result through the composite sanitizer
+                            (in <code>SanitizeOrRedact</code>), after cutting output over 50,000 characters (the agent can
+                            fetch the remainder with <code>tool_result_fetch</code>). This is on by default: the real sanitizer
+                            is registered whenever any governance kernel flag is on (<code>EnableResponseSanitization</code>
+                            defaults <code>true</code>, and the shipped hosts also set <code>EnableMcpSecurity</code>), so setting
+                            <code>EnableResponseSanitization</code> to <code>false</code> alone does not turn it off; with every
+                            flag off, a no-op sanitizer is registered.
                         </div>
                     </div>
 
@@ -325,11 +333,12 @@
 
                     <p>
                         The composite returns a <code>SanitizationResult</code> — a list of findings plus the
-                        highest threat level seen across all three sanitizers. If that highest threat level is greater
-                        than or equal to <code>GovernanceConfig.ResponseBlockThreshold</code>, the behavior returns a
-                        <code>GovernanceBlocked</code> failure rather than letting the tool output continue. Findings
-                        are counted in <code>GovernanceMetrics.ResponseSanitizations</code> (broken down by category
-                        and by tool name) and can optionally be written to the governance audit trail.
+                        highest threat level seen across all three sanitizers. On the live tool path the
+                        sanitized text replaces the tool output and the call continues: nothing is blocked on threat level.
+                        <code>GovernanceConfig.ResponseBlockThreshold</code> is read only by the inert
+                        <code>ResponseSanitizationBehavior</code>, so it has no effect today, and neither has that behavior's
+                        audit-trail write. Findings are counted in <code>GovernanceMetrics.ResponseSanitizations</code>
+                        (broken down by category and by tool name).
                     </p>
 
                     <div class="callout callout-info">
@@ -365,14 +374,14 @@
                                 untouched, the next turn would be hijacked and a secret would already be on the wire.
                             </p>
                             <p style="margin-bottom: 0">
-                                Instead, <code>ResponseSanitizationBehavior</code> runs the result through the composite
+                                Instead, <code>ToolCallAdmissionPipeline</code> runs the result through the composite
                                 sanitizer before it re-enters context. The <strong>credential-leak sanitizer</strong>
                                 redacts the embedded secret; the <strong>prompt-injection sanitizer</strong> detects the
                                 hidden instruction; the <strong>exfiltration-URL sanitizer</strong> blocks the
                                 attacker's URL. All three findings are collected into the
-                                <code>SanitizationResult</code>; the highest threat level crosses
-                                <code>ResponseBlockThreshold</code>, so the behavior returns a
-                                <code>GovernanceBlocked</code> failure and the poisoned output never reaches the model.
+                                <code>SanitizationResult</code>, and the model receives the sanitized text in place of the
+                                original: the secret redacted, the instruction and the URL scrubbed. The call itself is not
+                                blocked (<code>ResponseBlockThreshold</code> is read only by the inert MediatR behavior).
                                 Each finding is counted in <code>GovernanceMetrics.ResponseSanitizations</code> by
                                 category and tool name.
                             </p>
@@ -398,7 +407,7 @@
                         <li><strong>PromptInjection</strong> — input injection scan (this page)</li>
                         <li><strong>ContentSafety</strong> — input screening (this page)</li>
                         <li><em>… the request handler runs …</em></li>
-                        <li><strong>ResponseSanitization</strong> — output sanitization on the way back out (this page)</li>
+                        <li><strong>ResponseSanitization</strong> — registered here, but acts only on <code>IToolRequest</code>, which no production request implements, so it never runs; tool output is sanitized on the tool path instead (this page)</li>
                     </ol>
 
                     <p>
@@ -415,10 +424,15 @@
                             <p style="margin: 0">
                                 Tool <em>authorization</em> and <em>governance</em> are not MediatR behaviors. They run
                                 on the live tool-execution path: every agent tool is wrapped by
-                                <code>GovernedAIFunction</code>, whose <code>InvokeCoreAsync</code> runs three ambient
-                                gates — <code>IToolInvocationGovernor</code> (authorization),
-                                <code>IToolClassificationGate</code> (data-classification DLP), and
-                                <code>IProgressEvaluator</code> (spin guard) — before the tool runs. Two earlier
+                                <code>GovernedAIFunction</code>, whose <code>InvokeCoreAsync</code> runs a six-stage
+                                admission chain — <code>IAgentToolAuthorizationGate</code> (per-agent access),
+                                <code>IToolInvocationGovernor</code> (authorization),
+                                <code>IToolClassificationGate</code> (data-classification DLP),
+                                <code>IToolCallObserverChain</code> (host rules), <code>IProgressEvaluator</code>
+                                (spin guard) and <code>ICallOnceGate</code> (call-once tools) — before the tool runs. The
+                                governor enforces only on Execution API bundle runs, or on ordinary turns when
+                                <code>AppConfig:AI:Governance:EnforceToolInvocation</code> is <code>true</code> (default
+                                <code>false</code>, set by no shipped host). Two earlier
                                 MediatR behaviors named <code>ToolPermissionBehavior</code> and
                                 <code>GovernancePolicyBehavior</code> were removed as dead code (they keyed on a marker
                                 nothing implemented). See <a href="04-tools-and-permissions.html">Tools &amp;
@@ -467,9 +481,10 @@
                                 tuned through <code>GovernanceConfig</code>. <code>EnablePromptInjectionDetection</code>
                                 (on in the shipped <code>appsettings.json</code> files) turns the input injection scan on or
                                 off, and <code>InjectionBlockThreshold</code> sets how severe a detection must be to block.
-                                <code>EnableResponseSanitization</code> (on by default) turns on output sanitization, and
-                                <code>ResponseBlockThreshold</code> sets the threat level at which a sanitized response
-                                is blocked rather than passed through. Watch
+                                Tool-output sanitization in <code>ToolCallAdmissionPipeline</code> is on whenever any governance
+                                kernel flag is on, so <code>EnableResponseSanitization</code> (default <code>true</code>) set to
+                                <code>false</code> alone does not turn it off, and <code>ResponseBlockThreshold</code> is read only
+                                by the inert <code>ResponseSanitizationBehavior</code>, so it blocks nothing. Watch
                                 <code>ContentSafetyMetrics.Evaluations</code> (including its <code>unscreened</code> outcome) and
                                 <code>GovernanceMetrics.ResponseSanitizations</code> to see what is actually being
                                 caught before you loosen any threshold.

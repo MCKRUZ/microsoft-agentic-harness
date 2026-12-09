@@ -203,13 +203,17 @@
                         </li>
                         <li class="step">
                             <div class="step-meta">Outbound &middot; sanitizing</div>
-                            <div class="step-title"><code>ResponseSanitization</code> acts on the result as it unwinds back out</div>
+                            <div class="step-title"><code>ResponseSanitization</code> sits here as it unwinds back out, but acts only on <code>IToolRequest</code>, which no production request implements, so it never runs</div>
                         </li>
                     </ol>
                     <p>
                         So input is screened (<a href="07-content-safety.html">content safety</a>, injection scan)
-                        <em>before</em> the handler ever calls the model, and tool output is sanitized
-                        <em>after</em> the handler, before it can re-enter the model's context. Two more
+                        <em>before</em> the handler ever calls the model. Tool output is not sanitized by this pipeline:
+                        it is cut at 50,000 characters (the remainder fetchable with <code>tool_result_fetch</code>) and
+                        sanitized (credential redaction, injection scrubbing, exfiltration-URL detection) on the live tool
+                        path by <code>ToolCallAdmissionPipeline</code>. This is on by default: the real sanitizer is registered
+                        whenever any governance kernel flag is on, so setting <code>EnableResponseSanitization</code> to
+                        <code>false</code> alone does not turn it off. Two more
                         Application-level behaviors —
                         <code>RequestValidation</code> (FluentValidation at the boundary) and
                         <code>Authorization</code> — run on the outer ring, ahead of all of these, for every command.
@@ -217,10 +221,15 @@
                     <p>
                         <strong>Tool permission and governance are not MediatR behaviors.</strong> They run on the live
                         tool-execution path: every agent tool is wrapped by <code>GovernedAIFunction</code>, whose
-                        <code>InvokeCoreAsync</code> runs three ambient gates —
+                        <code>InvokeCoreAsync</code> runs a six-stage admission chain — <code>IAgentToolAuthorizationGate</code>
+                        (per-agent access),
                         <a href="04-tools-and-permissions.html"><code>IToolInvocationGovernor</code></a> (authorization),
                         <a href="08-data-protection.html"><code>IToolClassificationGate</code></a> (data-classification
-                        DLP), and <code>IProgressEvaluator</code> (spin guard) — before the tool runs. Two earlier
+                        DLP), <code>IToolCallObserverChain</code> (host rules), <code>IProgressEvaluator</code> (spin
+                        guard) and <code>ICallOnceGate</code> (call-once tools) — before the tool runs. The governor
+                        enforces only when governance enforcement is active: always on Execution API bundle runs, and on
+                        ordinary turns only if <code>AppConfig:AI:Governance:EnforceToolInvocation</code> is
+                        <code>true</code> (default <code>false</code>, set by no shipped host). Two earlier
                         behaviors named <code>ToolPermissionBehavior</code> and <code>GovernancePolicyBehavior</code>
                         were removed as dead code (they keyed on a marker nothing implemented).
                     </p>
@@ -232,16 +241,18 @@
                             <p style="margin: 0">
                                 If you add a new security behavior, where you register it decides what it can see.
                                 A check that must run before the LLM call belongs among the inbound screening
-                                behaviors; a check on model output belongs at or after
-                                <code>ResponseSanitization</code>. Registering it in the wrong place can silently
-                                make it a no-op.
+                                behaviors. A check on tool output belongs on the tool path (<code>ToolCallAdmissionPipeline</code>), not
+                                in this pipeline: <code>ResponseSanitization</code> only acts on <code>IToolRequest</code>,
+                                which no production request implements. Registering a check in the wrong place can
+                                silently make it a no-op.
                             </p>
                         </div>
                     </div>
 
                     <h2 id="config-knobs">Configuration knobs, by layer</h2>
                     <p>
-                        The harness ships closed-by-default; opening it up is a set of deliberate config choices.
+                        Some defenses are on from the start (the MCP server refuses to boot without auth); others
+                        ship off or only partly armed, and turning them on is a deliberate config choice.
                         These are the security-relevant settings and where they live. For the full configuration
                         reference, see the
                         <a href="../index.html">Developer Guide</a>'s Configuration page.
@@ -267,8 +278,8 @@
                             </tr>
                             <tr>
                                 <td>Identity</td>
-                                <td><code>Auth:Disabled</code> (Development only)</td>
-                                <td>Disables auth — only honored when <code>IsDevelopment()</code> is also true.</td>
+                                <td><code>Auth:Disabled</code> / <code>Auth:AllowOutsideDevelopment</code></td>
+                                <td>AgentHub sign-in bypass. In Development, <code>Auth:Disabled=true</code> uses a development handler that grants admin/operator roles. Outside Development it also needs <code>Auth:AllowOutsideDevelopment=true</code> (self-hosted mode: a synthetic caller with no elevated roles); without it the host refuses to start.</td>
                             </tr>
                             <tr>
                                 <td>Autonomy</td>
@@ -282,13 +293,13 @@
                             </tr>
                             <tr>
                                 <td>Sandbox</td>
-                                <td><code>SandboxConfig</code> → <code>ResourceLimits</code></td>
-                                <td>Memory / CPU-time / subprocess / disk caps; isolation mode.</td>
+                                <td><code>AppConfig:AI:Sandbox</code> (<code>SandboxOptions</code>) → <code>ResourceLimits</code></td>
+                                <td>Per-process memory and CPU-time caps, process-count cap, disk cap (Docker <code>/tmp</code> only). The Process tier is Windows only.</td>
                             </tr>
                             <tr>
                                 <td>Sandbox</td>
                                 <td><code>AttestationKeyOptions:HmacKeys</code> (User Secrets / Key Vault)</td>
-                                <td>HMAC signing keys for tool-result attestation. Never in appsettings.</td>
+                                <td>HMAC signing keys for tool-result attestation. Never in appsettings. No shipped host binds these options; a host that signs must call <code>services.Configure&lt;AttestationKeyOptions&gt;(...)</code> itself.</td>
                             </tr>
                             <tr>
                                 <td>Egress</td>
@@ -303,7 +314,7 @@
                             <tr>
                                 <td>Injection &amp; sanitization</td>
                                 <td><code>GovernanceConfig</code>: <code>EnablePromptInjectionDetection</code>, <code>InjectionBlockThreshold</code>, <code>EnableResponseSanitization</code>, <code>ResponseBlockThreshold</code></td>
-                                <td>Toggles and thresholds for the prompt-injection scan and tool-output sanitization. Each toggle is independent of <code>GovernanceConfig.Enabled</code>.</td>
+                                <td>Toggle and threshold for the prompt-injection scan (independent of <code>GovernanceConfig.Enabled</code>). Tool-output sanitization is on whenever any governance kernel flag is on, so <code>EnableResponseSanitization=false</code> alone does not turn it off; <code>ResponseBlockThreshold</code> is read only by the inert <code>ResponseSanitizationBehavior</code> and blocks nothing.</td>
                             </tr>
                             <tr>
                                 <td>Data</td>
@@ -313,7 +324,7 @@
                             <tr>
                                 <td>Data</td>
                                 <td><code>MultiTenantIsolation</code></td>
-                                <td>Enables per-tenant / per-owner record filtering. Off = single-tenant mode.</td>
+                                <td>Enables per-tenant / per-owner record filtering of the knowledge graph (<code>AppConfig:AI:Rag:GraphRag:MultiTenantIsolation</code>). Default <code>false</code>, with a startup warning; each user's own memories stay scoped either way.</td>
                             </tr>
                             <tr>
                                 <td>Data</td>
@@ -359,12 +370,13 @@
                         </li>
                         <li>
                             <strong>New tool? It declares its capabilities</strong>
-                            (<code>ITool.RequiredCapabilities</code>) and registers with a keyed-DI string key. By
-                            default it can touch nothing. See <a href="05-sandbox-and-execution.html">Sandbox</a>.
+                            (<code>ITool.RequiredCapabilities</code>) and registers with a keyed-DI string key. A tool that
+                            declares nothing passes the capability check; it is confined only at the Container tier. See <a href="05-sandbox-and-execution.html">Sandbox</a>.
                         </li>
                         <li>
-                            <strong>New outbound host? It is on an egress allowlist.</strong> The default is
-                            deny-all; an un-allowlisted host is blocked at runtime. See
+                            <strong>New outbound host? It is on an egress allowlist.</strong> For calls made through the
+                            <code>egress</code> named HttpClient (and MCP connections) the default is deny-all and an
+                            un-allowlisted host is blocked at runtime; other outbound clients are not routed through it. See
                             <a href="06-egress-and-ssrf.html">Egress &amp; SSRF</a>.
                         </li>
                         <li>
@@ -412,8 +424,9 @@
                         <div class="def-term">Capability model</div>
                         <div class="def-desc">
                             A permission scheme where code can do nothing unless it was explicitly granted a named
-                            capability (file read, network, subprocess, …). The harness's sandbox is
-                            closed-by-default: no capability means no access.
+                            capability (file read, network, subprocess, …). In the harness the operator grant ships
+                            as every capability except <code>EnvRead</code>; a tool that declares nothing is sealed
+                            (no network, read-only workspace) only at the Container tier.
                         </div>
                     </div>
                     <div class="def">

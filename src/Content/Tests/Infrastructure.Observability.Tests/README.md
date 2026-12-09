@@ -35,3 +35,5 @@ dotnet test src/Content/Tests/Infrastructure.Observability.Tests --collect:"XPla
 ## Note
 
 Integration tests require a PostgreSQL instance. They use `ICollectionFixture<PostgresFixture>` to manage the connection lifecycle.
+
+The connection string comes from the `OBSERVABILITY_TEST_CONN` environment variable; if it is unset, the default is `Host=localhost;Port=5432;Database=observability;Username=observability;Password=observability`. If nothing is listening on that default endpoint, the Postgres-backed tests are skipped, which is the normal state of a developer machine. Any other failure (for example, a reachable server that rejects the login) fails the run. When `OBSERVABILITY_TEST_CONN` is set, as CI does, every failure is loud, including a refused connection. The policy lives in `Tests.Common/PostgresAvailability.cs`.

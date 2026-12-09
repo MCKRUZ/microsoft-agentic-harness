@@ -102,8 +102,10 @@
                     <h1 class="page-title">Tools &amp; Permissions</h1>
                     <p class="page-lead">
                         The previous page set how much an agent may do without a human. This page is the next ring
-                        in: layer 3, which specific tools an agent may invoke right now, resolved fresh on every call.
-                        No tool runs until a deterministic resolver says it may — and the answer is recomputed for
+                        in: layer 3, which specific tools an agent may invoke right now, resolved fresh on every call
+                        while governance enforcement is active (always on Execution API bundle runs; on ordinary turns
+                        only when <code>AppConfig:AI:Governance:EnforceToolInvocation</code> is <code>true</code>, default
+                        <code>false</code>). While it is active, no tool runs until a deterministic resolver says it may — and the answer is recomputed for
                         every single tool call, not cached at startup.
                     </p>
 
@@ -193,7 +195,9 @@
                         (<code>ThreePhasePermissionResolver</code>, implementing <code>IToolPermissionService</code>)
                         at
                         <code>src/Content/Infrastructure/Infrastructure.AI/Permissions/ThreePhasePermissionResolver.cs</code>.
-                        Every tool call passes through it. Rules from every source are gathered into one list, sorted
+                        Every tool call the governor checks passes through it (the governor enforces only on Execution
+                        API bundle runs, or when <code>EnforceToolInvocation</code> is <code>true</code>; see the wrapper
+                        section below). Rules from every source are gathered into one list, sorted
                         by <code>Priority</code> ascending, and evaluated in ordered phases. The <strong>first
                         matching rule wins</strong> — evaluation stops there.
                     </p>
@@ -558,8 +562,12 @@
                                 a shell or a credential-reading tool.
                             </p>
                             <p style="margin-bottom: 0">
-                                The call still fails. The resolver gathers rules, sorts by priority, and hits the
-                                bypass-immune Deny at <code>Priority 1</code> in Phase 1 — long before the Allow
+                                The call still fails. First, when the tool chain is built, the plugin's
+                                <code>DeniedTools</code> filter (always on, whether or not the governor is armed)
+                                removes that tool from everything the plugin's skills contribute, so the model is never
+                                offered it through the plugin. Second, wherever the governor is armed, the resolver
+                                gathers rules, sorts by priority, and hits the bypass-immune Deny at
+                                <code>Priority 1</code> in Phase 1 — long before the Allow
                                 default in Phase 3 is ever consulted, and with the auto-approve override unable to
                                 touch it. The agent's elevated autonomy bought the attacker nothing for that tool. The
                                 blast radius of the compromise is capped at exactly the tools the operator chose to
@@ -576,8 +584,14 @@
                         (<code>src/Content/Application/Application.AI.Common/Services/Governance/ToolInvocationGovernor.cs</code>),
                         which in turn calls <code>_toolPermissionService.ResolvePermissionAsync</code> — the
                         <code>ThreePhasePermissionResolver</code> covered above. Because the wrapper sits on the
-                        execution path, there is no way to dispatch a tool call that skips it. Once the governor
-                        authorizes the call, two more ambient gates run before the tool executes:
+                        execution path, there is no way to dispatch a tool call that skips the wrapper. The governor
+                        itself, though, runs only when governance enforcement is active: always on Execution API
+                        bundle runs (a per-caller capability envelope is in scope, and the run fails closed), and on
+                        ordinary agent turns only if <code>AppConfig:AI:Governance:EnforceToolInvocation</code> is
+                        <code>true</code>. It defaults to <code>false</code> and no shipped host sets it, so on ordinary
+                        turns the governor passes calls through. Plugin and skill allowed/denied-tool filtering and the
+                        file tools' folder limits apply regardless. The wrapper runs a six-stage admission chain
+                        (<code>IToolCallAdmissionPipeline</code>), in this order:
                     </p>
 
                     <table>
@@ -591,18 +605,33 @@
                         <tbody>
                             <tr>
                                 <td>1</td>
-                                <td><code>IToolInvocationGovernor</code></td>
-                                <td>May this tool be called at all? Permission resolution + autonomy-tier policy (this page and <a href="03-autonomy-and-governance.html">page 03</a>)</td>
+                                <td><code>IAgentToolAuthorizationGate</code></td>
+                                <td>Is this agent (by its own id and workload identity) permitted the tool? Behind a feature switch; off, it allows the call</td>
                             </tr>
                             <tr>
                                 <td>2</td>
-                                <td><code>IToolClassificationGate</code></td>
-                                <td>Does the data classification allow it? Purview DLP (<a href="08-data-protection.html">page 08</a>)</td>
+                                <td><code>IToolInvocationGovernor</code></td>
+                                <td>May this tool be called at all? Permission resolution + autonomy-tier policy + capability and YAML policy checks, when enforcement is active (this page and <a href="03-autonomy-and-governance.html">page 03</a>)</td>
                             </tr>
                             <tr>
                                 <td>3</td>
+                                <td><code>IToolClassificationGate</code></td>
+                                <td>Does the data classification allow it? Purview DLP, opt-in (<a href="08-data-protection.html">page 08</a>)</td>
+                            </tr>
+                            <tr>
+                                <td>4</td>
+                                <td><code>IToolCallObserverChain</code></td>
+                                <td>The host's own rules; skipped when no observer is registered</td>
+                            </tr>
+                            <tr>
+                                <td>5</td>
                                 <td><code>IProgressEvaluator</code></td>
                                 <td>Is the agent spinning on repeated identical calls? (spin guard)</td>
+                            </tr>
+                            <tr>
+                                <td>6</td>
+                                <td><code>ICallOnceGate</code></td>
+                                <td>Was a call-once tool already called in this conversation?</td>
                             </tr>
                         </tbody>
                     </table>
@@ -628,8 +657,8 @@
                     </div>
 
                     <p>
-                        So an allowed tool that executes code still has to run inside the sandbox — the closed-by-default
-                        capability box that decides what the tool's process may actually do. That is layer 4, and it is
+                        So an allowed tool that executes code still has to run inside the sandbox — the capability box
+                        and resource limits that decide what the tool's process may actually do. That is layer 4, and it is
                         the next page: <a href="05-sandbox-and-execution.html">Sandbox &amp; Execution</a>.
                     </p>
 

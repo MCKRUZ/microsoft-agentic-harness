@@ -10,15 +10,15 @@ Files are organized by connector provider: `GitHub/`, `AzureDevOps/`, `Jira/`, a
 
 ## All Test Classes
 
-| Test Class | What It Tests | Approx Test Count | Unit/Integration |
-|------------|---------------|-------------------|------------------|
-| `ConnectorClientBaseTests` | Base HTTP client behavior, auth headers, retry | 5 | Unit |
-| `ConnectorClientFactoryTests` | Factory pattern for connector instantiation | 4 | Unit |
-| `GitHubIssuesConnectorTests` | GitHub Issues: list, create, update, close | 26 | Unit |
-| `GitHubReposConnectorTests` | GitHub Repos: list, search, metadata | 8 | Unit |
-| `AzureDevOpsWorkItemsConnectorTests` | Azure DevOps: work item CRUD | 10 | Unit |
-| `JiraIssuesConnectorTests` | Jira: issue list, create, update, transition | 10 | Unit |
-| `_SmokeTests` | Assembly load verification | 2 | Unit |
+| Test Class | What It Tests | Unit/Integration |
+|------------|---------------|------------------|
+| `ConnectorClientBaseTests` | Base HTTP client behavior, auth headers, retry | Unit |
+| `ConnectorClientFactoryTests` | Factory pattern for connector instantiation | Unit |
+| `GitHubIssuesConnectorTests` | GitHub Issues: list, create, update, close | Unit |
+| `GitHubReposConnectorTests` | GitHub Repos: create, configure settings, add collaborator, list | Unit |
+| `AzureDevOpsWorkItemsConnectorTests` | Azure DevOps: work item CRUD | Unit |
+| `JiraIssuesConnectorTests` | Jira: issue list, create, update, transition | Unit |
+| `SmokeTests` (`_SmokeTests.cs`) | Assembly load verification | Unit |
 
 ## Testing Patterns and Example
 
@@ -62,10 +62,10 @@ dotnet test src/Content/Tests/Infrastructure.AI.Connectors.Tests/Infrastructure.
 dotnet test src/Content/Tests/Infrastructure.AI.Connectors.Tests/Infrastructure.AI.Connectors.Tests.csproj --collect:"XPlat Code Coverage"
 
 # Single class
-dotnet test --filter "FullyQualifiedName~GitHubIssuesConnectorTests"
+dotnet test src/Content/Tests/Infrastructure.AI.Connectors.Tests/Infrastructure.AI.Connectors.Tests.csproj --filter "FullyQualifiedName~GitHubIssuesConnectorTests"
 
 # Single test
-dotnet test --filter "FullyQualifiedName~GitHubIssuesConnectorTests.ListIssues_ValidParams_ReturnsSuccessWithIssues"
+dotnet test src/Content/Tests/Infrastructure.AI.Connectors.Tests/Infrastructure.AI.Connectors.Tests.csproj --filter "FullyQualifiedName~GitHubIssuesConnectorTests.ListIssues_ValidParams_ReturnsSuccessWithIssues"
 ```
 
 ## How to Add a New Test
@@ -118,7 +118,7 @@ public class GitHubPullsConnectorTests
 }
 ```
 
-5. Run: `dotnet test --filter "FullyQualifiedName~GitHubPullsConnectorTests"`
+5. Run: `dotnet test src/Content/Tests/Infrastructure.AI.Connectors.Tests/Infrastructure.AI.Connectors.Tests.csproj --filter "FullyQualifiedName~GitHubPullsConnectorTests"`
 
 ## Shared Helpers and Fixtures
 

@@ -87,9 +87,9 @@
                         <li>Every MediatR request — via <code>RequestTracingBehavior</code>.</li>
                         <li>Every agent turn — span attributes include agent name, conversation ID, turn number, input/output tokens, cost.</li>
                         <li>Every tool call — span attributes include tool name, operation, latency, success/failure.</li>
-                        <li>Every LLM request — via the Microsoft.Extensions.AI built-in tracing, augmented by our custom <code>LlmTokenTrackingProcessor</code> that recognizes spans from Agents.AI / Semantic Kernel and enriches them with agentic context (including cache-read / cache-write token counts).</li>
+                        <li>Every LLM request — via the Microsoft.Extensions.AI built-in tracing. <code>ConversationSpanProcessor</code> recognizes spans from Agents.AI / Extensions.AI and copies agentic context (conversation id, turn index, agent name) onto them, and <code>LlmTokenTrackingProcessor</code> reads each span's <code>gen_ai.usage.*</code> token counts (including cache-read / cache-write) and records usage and estimated-cost metrics.</li>
                         <li>RAG retrievals — span per query transform, retrieval, rerank, assembly.</li>
-                        <li>Tool output compression — <code>ToolOutputCompressionBehavior</code> logs compression events, strategy used, and size reduction ratio.</li>
+                        <li>Tool output size — <code>IToolCallAdmissionPipeline</code> cuts any tool result over <code>AppConfig:AI:ContextManagement:ToolResultStorage:PerResultCharLimit</code> (50,000 characters by default), appends a visible marker, and keeps the removed text retrievable via <code>tool_result_fetch</code>. (<code>ToolOutputCompressionBehavior</code> acts only on <code>IToolRequest</code>, which no production request implements, so it never runs.)</li>
                         <li>Prompt-cache usage — <code>PromptCachingPipelinePolicy</code> + <code>TokenUsageMetrics</code> track cache-read and cache-write token counts, emitted as the <code>agent.tokens.cache_read</code> / <code>agent.tokens.cache_write</code> instruments.</li>
                         <li>Real token streaming — when a turn runs via <code>RunStreamingAsync</code>, deltas surface through <code>IAgentTurnStreamSink</code> as they arrive; the turn span captures the streamed run.</li>
                     </ul>
@@ -157,8 +157,9 @@
                         For audit records that must be provably un-altered, the harness writes a
                         <strong>hash-chained JSONL</strong> log via <code>HashChainedJsonlWriter</code>: each entry
                         carries a hash over its own content plus the previous entry's hash, so any retroactive edit or
-                        deletion breaks the chain. <code>AuditChainVerificationService</code> (behind
-                        <code>IVerifiableAuditChain</code>) walks the log and reports the first broken link. Each log is
+                        deletion breaks the chain. <code>AuditChainVerificationService</code>, a background service
+                        (on by default, <code>AppConfig:AI:Audit:VerificationEnabled</code>, every 24 hours), walks every
+                        <code>IVerifiableAuditChain</code> and reports the first broken link. Each log is
                         stored one file per day, and the chain runs across the files, so deleting a whole day breaks it
                         just as deleting one entry would. This gives
                         you a cheap, file-based tamper-evidence guarantee without a database — useful for governance
@@ -428,17 +429,28 @@
                     <p>
                         This is the live tool-gating layer, and it runs on the <strong>tool-execution path</strong>,
                         not the MediatR request pipeline. Every converted tool is wrapped by
-                        <code>GovernedAIFunction</code>, whose <code>InvokeCoreAsync</code> runs three ambient gates in
-                        order before the tool executes:
+                        <code>GovernedAIFunction</code>, whose <code>InvokeCoreAsync</code> hands every call to
+                        <code>IToolCallAdmissionPipeline</code> — one ordered chain shared by every path that can reach a
+                        tool — which runs six stages before the tool executes:
                     </p>
                     <ol>
-                        <li><code>IToolInvocationGovernor</code> — authorization. Internally chains
+                        <li><code>IAgentToolAuthorizationGate</code> — is this agent's workload identity permitted the tool
+                            at all (first, so nobody is asked to approve a call RBAC refuses anyway).</li>
+                        <li><code>IToolInvocationGovernor</code> — internally chains
                             <code>IToolPermissionService</code> (<code>ThreePhasePermissionResolver</code>) → graded-autonomy
-                            risk gate → capability enforcement → the YAML policy engine. Opt-in via
-                            <code>GovernanceConfig.EnforceToolInvocation</code>.</li>
+                            risk gate → capability enforcement → the YAML policy engine. It runs only when governance
+                            enforcement is active: always on Execution API bundle runs (a per-caller capability envelope
+                            is in scope, and the run fails closed), and on ordinary agent turns only if
+                            <code>AppConfig:AI:Governance:EnforceToolInvocation</code> is <code>true</code>. It defaults to
+                            <code>false</code> and no shipped host sets it, so on ordinary turns the governor passes calls
+                            through.</li>
                         <li><code>IToolClassificationGate</code> — Purview data-classification DLP; opt-in via
                             <code>AppConfig:AI:Governance:DataClassification:Mode</code> (<code>Off</code>/<code>Audit</code>/<code>Enforce</code>).</li>
-                        <li><code>IProgressEvaluator</code> — spin / no-progress guard.</li>
+                        <li><code>IToolCallObserverChain</code> — the host's own rules, last of the access gates, so they can
+                            only make the outcome stricter.</li>
+                        <li><code>IProgressEvaluator</code> — spin / no-progress guard; asking it records the call, so it only
+                            sees calls that cleared everything else.</li>
+                        <li><code>ICallOnceGate</code> — durable call-once enforcement, last for the same reason.</li>
                     </ol>
                     <div class="callout callout-warn">
                         <span class="callout-icon">!</span>
@@ -458,9 +470,12 @@
                     <p>
                         The first stage of the governor is <code>IToolPermissionService</code>
                         (<code>ThreePhasePermissionResolver</code>), which evaluates each tool call against the agent's
-                        autonomy tier (<code>Restricted</code>, <code>Supervised</code>, <code>Autonomous</code>).
-                        Rules are resolved across <strong>9 sources</strong> including <code>PluginDeclaration</code>,
-                        through a 3-phase resolver (Deny gates → Ask rules → Allow rules). When the decision is
+                        autonomy tier (<code>Restricted</code>, <code>Supervised</code>, <code>Autonomous</code>). Like the
+                        rest of the governor, it runs only when governance enforcement is active (Execution API bundle
+                        runs, or <code>EnforceToolInvocation</code> set to <code>true</code>; see above).
+                        Rules are resolved across <strong>11 sources</strong> (<code>PermissionRuleSource</code>) including
+                        <code>PluginDeclaration</code> and <code>CapabilityEnvelope</code>,
+                        through the permission resolver, in order: a denial rate limit, then Deny rules and safety gates (a safety gate always asks for approval, it never denies), then authoritative baselines, then Ask rules, then Allow rules; anything unmatched asks. When the decision is
                         "requires approval" the governor records a <code>PendingApproval</code> and <strong>blocks
                         fail-closed</strong> — live mid-call human escalation is deliberately deferred, so it does
                         <em>not</em> route to <code>IEscalationService</code> in the middle of a tool call. The
@@ -476,8 +491,13 @@
                     <ul>
                         <li><strong><code>AllowedTools</code></strong> — whitelist of tools the plugin's skills can access. Tools not on the list are filtered out during context assembly.</li>
                         <li><strong><code>DeniedTools</code></strong> — blacklist that is <strong>bypass-immune</strong>. Even when the agent runs in Autonomous mode, DeniedTools are always blocked. Use this for hard security boundaries.</li>
-                        <li><strong><code>AutonomyLevel</code></strong> — overrides the agent's default autonomy tier for this plugin's tool calls.</li>
+                        <li><strong><code>AutonomyLevel</code></strong> — overrides the agent's default autonomy tier for this plugin's tool calls. This is a permission rule, so it takes effect only when governance enforcement is active (see above).</li>
                     </ul>
+                    <p>
+                        <code>AllowedTools</code>/<code>DeniedTools</code> filtering is applied when the tool set is built,
+                        so it holds on every turn regardless of governance enforcement. <code>DeniedTools</code> are also
+                        emitted as bypass-immune Deny rules for the permission resolver.
+                    </p>
                     <p>
                         This lets harness operators grant plugins access to capabilities while constraining their
                         blast radius — a third-party plugin can read files but never write them, regardless of the
@@ -492,7 +512,10 @@
                         denied. This denial isn't limited to the plugin in question, and it starts as soon as any
                         plugin's boundary is unresolved — not only once it's confirmed faulted: every first-party
                         tool is denied agent-wide for as long as any plugin's boundary hasn't verified, since
-                        there's no way to know which global tool an unresolved entry was meant to protect.
+                        there's no way to know which global tool an unresolved entry was meant to protect. The two denials work differently.
+                        The plugin's own skills lose their tools when the tool set is built (<code>ToolChainBuilder</code>), on every
+                        turn. The agent-wide denial of first-party tools is a Deny rule emitted by <code>PluginPermissionRuleProvider</code>
+                        for the permission resolver, so it takes effect only when governance enforcement is active (see above).
                     </p>
 
                     <h3>5 · The sandbox</h3>
@@ -504,15 +527,21 @@
 
                     <h3>6 · MCP security scanning</h3>
                     <p>
-                        Tools from external MCP servers are scanned at registration time. Suspicious schemas are
-                        logged and skipped. See <a href="08-mcp.html">MCP Server &amp; Client</a>.
+                        Tools from external MCP servers are scanned every time the harness discovers them, and a tool whose
+                        definition scores at or above <code>McpToolBlockThreshold</code> (default High) is withheld from the agent. See <a href="08-mcp.html">MCP Server &amp; Client</a>.
                     </p>
 
                     <h3>7 · Response sanitization</h3>
                     <p>
-                        <code>ResponseSanitizationBehavior</code> redacts known PII / secret patterns from
-                        tool responses before they reach the LLM. Findings above
-                        <code>ResponseBlockThreshold</code> block the response entirely.
+                        <code>IToolCallAdmissionPipeline</code> runs every tool result through the composite response
+                        sanitizer (<code>ICompositeResponseSanitizer</code>: credential redaction, prompt-injection
+                        scrubbing and exfiltration-URL detection) before it reaches the LLM. This is on by default: the real sanitizer is registered whenever any governance kernel flag is on (<code>EnableResponseSanitization</code> defaults to <code>true</code>, and the shipped hosts also set <code>EnableMcpSecurity</code>), so setting <code>EnableResponseSanitization</code> to <code>false</code> alone does not turn it off. The sanitizer rewrites
+                        text; it never blocks a result. If the sanitizer itself throws, the result passes through
+                        unsanitized. When the data-classification gate requires redaction for the call, its redaction
+                        runs instead, and a redaction failure withholds the result rather than returning it unredacted.
+                        (<code>ResponseSanitizationBehavior</code> and <code>ResponseBlockThreshold</code> still exist, but
+                        the behavior acts only on an <code>IToolRequest</code> marker nothing implements, so nothing
+                        blocks a response by threshold.)
                     </p>
 
                     <h3>7b · Tool-call replay treatment</h3>
@@ -571,15 +600,17 @@
                         When the governance engine decides a decision exceeds the agent's authority, it raises an
                         <strong>escalation</strong>. Escalations have a priority level
                         (<code>Informational</code>, <code>Blocking</code>, <code>Critical</code>) and configurable
-                        timeouts and approval strategies (<code>AnyOf</code>, <code>AllOf</code>). Records persist
+                        timeouts and approval strategies (<code>AnyOf</code>, <code>AllOf</code>, <code>Quorum</code>). Records persist
                         under <code>.agent-sessions/escalations/</code> for audit. See
                         <code>AppConfig.AI.Governance.Escalation</code>.
                     </p>
 
                     <h2>The audit trail</h2>
                     <p>
-                        <code>AuditTrailBehavior</code> writes a tamper-evident record of every governance decision —
-                        what was requested, what the rule said, who approved or denied, when. Combined with the
+                        Governance decisions on the tool path — what was requested, what the rule said, the outcome,
+                        when — are written by <code>JsonlGovernanceAuditWriter</code> to a hash-chained JSONL log.
+                        Separately, <code>AuditTrailBehavior</code> records MediatR requests that implement
+                        <code>IAuditable</code> (who, what, when, outcome). Combined with the
                         PostgreSQL observability store, you have a full reconstruction path for any conversation: who
                         said what, what the agent decided, what it called, what came back.
                     </p>
@@ -672,9 +703,11 @@
                                 that is what the spin guard in
                                 <a href="04-message-journey.html">Chapter&nbsp;04</a> exists to stop. One enormous
                                 <code>chat</code> span means a context or model problem, not a tool
-                                problem. A turn with no tool spans at all, when you expected some, usually means a
-                                permission denial upstream — check the governance path in the safety layers above,
-                                not the tool.
+                                problem. A turn with no tool spans at all, when you expected some, usually means the
+                                tool was filtered out when the tool set was built (an allow-list or plugin boundary) so
+                                the model never saw it — or, when governance enforcement is active, a governor denial.
+                                Check the tool-set filtering and the governance path in the safety layers above, not
+                                the tool.
                             </p>
                         </div>
                     </div>

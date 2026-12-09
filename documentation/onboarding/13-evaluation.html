@@ -55,7 +55,8 @@ dotnet run --project src/Content/Presentation/Presentation.EvalRunner -- \
                     <p>
                         You get a Spectre.Console table summarizing pass / fail / warn / error counts, per-case
                         verdicts, and a cumulative cost line. Exit code is <code>0</code> on overall pass,
-                        <code>1</code> on fail or warn, <code>2</code> on argument or load errors.
+                        <code>1</code> on fail or warn, <code>2</code> on argument or load errors, <code>130</code> when cancelled
+                        with Ctrl+C.
                     </p>
 
                     <h2>How it's wired</h2>
@@ -70,7 +71,7 @@ dotnet run --project src/Content/Presentation/Presentation.EvalRunner -- \
                             <tr><td>5 RAG judge metrics</td><td>Infrastructure.AI.Evaluation/Metrics/Rag</td><td><code>faithfulness</code>, <code>context_precision</code>, <code>context_recall</code>, <code>answer_relevance</code>, <code>answer_correctness</code> — LLM-judged RAG quality scored against the retrieved context.</td></tr>
                             <tr><td>Obligation-verification metric</td><td>Infrastructure.AI.Evaluation/Metrics</td><td><code>obligations_hold</code> — extracts checkable obligations from the case's output and verifies each one against it; off by default via <code>AI:Obligations:Enabled</code>.</td></tr>
                             <tr><td>3 reporters</td><td>Infrastructure.AI.Evaluation/Reporters</td><td>Console (Spectre), JSON (snake_case), JUnit XML (XSD-legal for CI parsers).</td></tr>
-                            <tr><td><code>LlmJsonResponseParser</code></td><td>Application.AI.Common/Json</td><td>Shared LLM-response JSON extractor — depth-aware balanced scan that tolerates prose with stray braces. Used by the judge metric and three other LLM call sites.</td></tr>
+                            <tr><td><code>LlmJsonResponseParser</code></td><td>Application.AI.Common/Json</td><td>Shared LLM-response JSON extractor — depth-aware balanced scan that tolerates prose with stray braces. Used by the judge metric and several other LLM call sites.</td></tr>
                         </tbody>
                     </table>
 
@@ -141,13 +142,13 @@ cases:
                         <thead><tr><th>Flag</th><th>Default</th><th>Meaning</th></tr></thead>
                         <tbody>
                             <tr><td><em>positional</em></td><td>—</td><td>One or more dataset YAML paths. Required.</td></tr>
-                            <tr><td><code>--out</code></td><td><code>console</code></td><td><code>console</code> · <code>json</code> · <code>junit</code></td></tr>
-                            <tr><td><code>--out-file PATH</code></td><td>stdout</td><td>Write report to file instead of stdout.</td></tr>
+                            <tr><td><code>--out FORMAT[:PATH]</code></td><td><code>console</code></td><td>Repeatable. <code>console</code> · <code>json</code> · <code>junit</code> (any registered reporter). Add <code>:PATH</code> to write to a file; without it the report goes to stdout (at most one such sink). Example: <code>--out junit:eval.xml --out json:eval.json</code>.</td></tr>
                             <tr><td><code>--repeats N</code></td><td><code>1</code> (CLI), <code>3</code> (CI)</td><td>1–50. Median across repeats smooths LLM-judge noise.</td></tr>
                             <tr><td><code>--parallel N</code></td><td><code>1</code></td><td>Concurrent cases. Tune to your provider's rate limits.</td></tr>
                             <tr><td><code>--tags a,b</code></td><td>—</td><td>Only run cases matching at least one tag (case-insensitive).</td></tr>
                             <tr><td><code>--fail-rate F</code></td><td><code>0.0</code></td><td>Max failed-case fraction for overall Pass.</td></tr>
                             <tr><td><code>--deterministic</code></td><td>off</td><td>Force <code>temperature=0</code> on every invocation (trace replay). No effect on Claude, whose API rejects the setting, so Claude runs are not deterministic.</td></tr>
+                            <tr><td><code>--ingest-url URL</code></td><td>—</td><td>POST the run report to a dashboard ingest endpoint after the reporters emit. Bearer token from the <code>EVAL_INGEST_TOKEN</code> environment variable; <code>EVAL_INGEST_URL</code> can be set instead of the flag. A failed upload never changes the exit code.</td></tr>
                         </tbody>
                     </table>
 
@@ -169,9 +170,10 @@ cases:
                     <h2>CI integration</h2>
                     <p>
                         <code>.github/workflows/eval-suite.yml</code> runs the seed datasets with JUnit + JSON output.
-                        <strong>Off by default</strong> — enable per-repo via the
-                        <code>EVAL_ENABLED=true</code> repository variable. The <code>workflow_dispatch</code>
-                        manual trigger is always available regardless.
+                        <strong>Manual only</strong> — start it from the Actions tab (<code>workflow_dispatch</code>).
+                        The daily schedule was removed; to run it automatically again, add a <code>schedule:</code>
+                        trigger back to the workflow and set the <code>EVAL_ENABLED=true</code> repository variable.
+                        Judge calls use the <code>EVAL_LLM_API_KEY</code> secret.
                     </p>
                     <p>The workflow uploads two artifacts from a single CLI invocation:</p>
                     <ul>

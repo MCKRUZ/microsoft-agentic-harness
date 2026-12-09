@@ -36,7 +36,7 @@ full enumeration.
 
 `MapAGUIServer` maps an endpoint that runs one registered agent and streams
 its output as AG-UI events. The harness's run endpoint
-(`AgUiRunHandler`, about 520 lines inside a 2,357-line AG-UI layer) does the
+(`AgUiRunHandler`, about 540 lines inside a roughly 2,400-line AG-UI layer) does the
 work *around* that run, and none of it is in the package's surface:
 
 - conversation ownership: every store read passes the authenticated caller
@@ -71,7 +71,7 @@ dependency evidence only.
 
 - **Wire compatibility:** does the harness's current JSON, field for field,
   match what `AGUI.Abstractions` writes for the standard events? The two
-  browser clients (React and Angular) parse the current shape.
+  browser clients (both React: the WebUI and the Dashboard) parse the current shape.
 - **Polymorphism:** the harness registers its event types with
   `[JsonDerivedType]`; the package uses its own converter
   (`BaseEventJsonConverter`). Mixing the two on one stream needs proving.

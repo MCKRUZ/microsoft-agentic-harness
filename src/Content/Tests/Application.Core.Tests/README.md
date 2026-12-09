@@ -6,54 +6,55 @@ Unit and integration tests for the **Application.Core** project — the CQRS com
 
 ## Test Organization
 
-Files are organized by domain area: `CQRS/` (handlers, validators, commands), `CQRS/MetaHarness/` (optimization handlers), `Agents/` (definitions), `Helpers/` (test doubles), and `Integration/` (cross-component verification). Naming convention: `MethodName_Scenario_ExpectedResult`.
+Files are organized by domain area: `CQRS/` (handlers, validators, commands, with subfolders such as `CQRS/Agents/`, `CQRS/MetaHarness/` for optimization handlers, `CQRS/Planner/` and `CQRS/RAG/`), `Audit/`, `Compliance/`, `Escalation/`, `Learnings/`, `Orchestration/`, `Permissions/`, `Validation/`, `Validators/`, `Workflows/`, `Helpers/` and `Fakes/` (test doubles), and `Integration/` (cross-component verification). Naming convention: `MethodName_Scenario_ExpectedResult`.
 
-## All Test Classes
+## Key Test Classes
 
-| Test Class | What It Tests | Approx Test Count | Unit/Integration |
-|------------|---------------|-------------------|------------------|
-| `ExecuteAgentTurnCommandHandlerTests` | Single agent turn execution (success, failure, history) | 10 | Unit |
-| `ExecuteAgentTurnCommandHandler_ExtractContentTests` | Content extraction from agent responses | 4 | Unit |
-| `ExecuteAgentTurnCommandHandler_RegistryTests` | Handler interaction with agent registry | 4 | Unit |
-| `ExecuteAgentTurnCommandTests` | Command record construction and properties | 3 | Unit |
-| `ExecuteAgentTurnCommandValidatorTests` | FluentValidation rules for turn command | 5 | Unit |
-| `ExecuteAgentTurnCommandValidatorTests_Extended` | Edge-case validator scenarios | 4 | Unit |
-| `RunConversationCommandHandlerTests` | Multi-turn conversation orchestration | 6 | Unit |
-| `RunConversationCommandTests` | Conversation command record shape | 3 | Unit |
-| `RunConversationCommandValidatorTests` | Validator for conversation commands | 4 | Unit |
-| `RunConversationCommandValidatorTests_Extended` | Edge-case conversation validation | 3 | Unit |
-| `RunOrchestratedTaskCommandHandlerTests` | Task orchestration handler logic | 5 | Unit |
-| `RunOrchestratedTaskCommandHandler_ExtractContentTests` | Content extraction from orchestrated tasks | 3 | Unit |
-| `RunOrchestratedTaskCommandTests` | Orchestrated task command shape | 3 | Unit |
-| `RunOrchestratedTaskCommandValidatorTests` | Validation rules for task commands | 4 | Unit |
-| `RunOrchestratedTaskCommandValidatorTests_Extended` | Edge-case task validation | 3 | Unit |
-| `RunHarnessOptimizationCommandHandlerTests` | Meta-harness optimization main loop | 6 | Unit |
-| `RunHarnessOptimizationCommandHandler_ConstructorTests` | Handler construction validation | 3 | Unit |
-| `RunHarnessOptimizationCommandHandler_EarlyStopTests` | Early termination conditions | 4 | Unit |
-| `RunHarnessOptimizationCommandHandler_LearningsTests` | Learning extraction from iterations | 4 | Unit |
-| `RunHarnessOptimizationCommandHandler_RegressionTests` | Regression detection in optimization | 4 | Unit |
-| `RunHarnessOptimizationCommandHandler_SnapshotTests` | Configuration snapshot management | 3 | Unit |
-| `RunHarnessOptimizationCommandTests` | Optimization command record | 3 | Unit |
-| `RunHarnessOptimizationCommandValidatorTests` | Validator for optimization command | 3 | Unit |
-| `AgentPipelineIntegrationTests` | Full CQRS pipeline end-to-end | 4 | Integration |
-| `CommandRecordIntegrationTests` | Command record serialization round-trip | 3 | Integration |
-| `ValidatorIntegrationTests` | Validator discovery and execution | 3 | Integration |
-| `DependencyInjectionTests` | Service registration completeness | 3 | Unit |
-| `_SmokeTests` | Assembly load verification | 2 | Unit |
+| Test Class | What It Tests | Unit/Integration |
+|------------|---------------|------------------|
+| `ExecuteAgentTurnCommandHandlerTests` | Single agent turn execution (success, failure, history) | Unit |
+| `ExecuteAgentTurnCommandHandler_ExtractContentTests` | Content extraction from agent responses | Unit |
+| `ExecuteAgentTurnCommandHandler_RegistryTests` | Handler interaction with agent registry | Unit |
+| `ExecuteAgentTurnCommandTests` | Command record construction and properties | Unit |
+| `ExecuteAgentTurnCommandValidatorTests` | FluentValidation rules for turn command | Unit |
+| `ExecuteAgentTurnCommandValidatorTests_Extended` | Edge-case validator scenarios | Unit |
+| `RunConversationCommandHandlerTests` | Multi-turn conversation orchestration | Unit |
+| `RunConversationCommandTests` | Conversation command record shape | Unit |
+| `RunConversationCommandValidatorTests` | Validator for conversation commands | Unit |
+| `RunConversationCommandValidatorTests_Extended` | Edge-case conversation validation | Unit |
+| `RunOrchestratedTaskCommandHandlerTests` | Task orchestration handler logic | Unit |
+| `RunOrchestratedTaskCommandHandler_EdgeCaseTests` (`RunOrchestratedTaskCommandHandler_ExtractContentTests.cs`) | Edge cases: plan validation, subtask limits, progress callback behavior | Unit |
+| `RunOrchestratedTaskCommandTests` | Orchestrated task command shape | Unit |
+| `RunOrchestratedTaskCommandValidatorTests` | Validation rules for task commands | Unit |
+| `RunOrchestratedTaskCommandValidatorTests_Extended` | Edge-case task validation | Unit |
+| `RunHarnessOptimizationCommandHandlerTests` | Meta-harness optimization main loop | Unit |
+| `RunHarnessOptimizationCommandHandler_ConstructorTests` | Handler construction validation | Unit |
+| `RunHarnessOptimizationCommandHandler_EarlyStopTests` | Early termination conditions | Unit |
+| `RunHarnessOptimizationCommandHandler_LearningsTests` | Learning extraction from iterations | Unit |
+| `RunHarnessOptimizationCommandHandler_RegressionTests` | Regression detection in optimization | Unit |
+| `RunHarnessOptimizationCommandHandler_SnapshotTests` | Configuration snapshot management | Unit |
+| `RunHarnessOptimizationCommandTests` | Optimization command record | Unit |
+| `RunHarnessOptimizationCommandValidatorTests` | Validator for optimization command | Unit |
+| `AgentPipelineIntegrationTests` | Full CQRS pipeline end-to-end | Integration |
+| `CommandRecordIntegrationTests` | Command record serialization round-trip | Integration |
+| `ValidatorIntegrationTests` | Validator discovery and execution | Integration |
+| `DependencyInjectionTests` | Service registration completeness | Unit |
+| `SmokeTests` (`_SmokeTests.cs`) | Assembly load verification | Unit |
 
 ## Testing Patterns and Example
 
-Tests use `TestableAIAgent` (a concrete `AIAgent` subclass with configurable responses) and Moq for factory/registry dependencies. Handlers are tested in isolation with mocked factories.
+Tests use `TestableAIAgent` (a concrete `AIAgent` subclass with configurable responses) and Moq for the agent cache and registry dependencies. Handlers are tested in isolation with mocked dependencies.
 
 ```csharp
 [Fact]
 public async Task Handle_ValidRequest_ReturnsSuccessResult()
 {
-    // Arrange — create agent that returns fixed text, wire factory
+    // Arrange — create agent that returns fixed text, wire the agent cache
     var agent = new TestableAIAgent("Agent response text");
-    _agentFactory
-        .Setup(f => f.CreateAgentFromSkillAsync(
-            "TestAgent",
+    _agentCache
+        .Setup(c => c.GetOrCreateAsync(
+            It.IsAny<string>(),
+            It.Is<IReadOnlyList<string>>(ids => ids.Count == 1 && ids[0] == "TestAgent"),
             It.IsAny<SkillAgentOptions>(),
             It.IsAny<CancellationToken>()))
         .ReturnsAsync(agent);
@@ -70,7 +71,7 @@ public async Task Handle_ValidRequest_ReturnsSuccessResult()
 }
 ```
 
-**Mocking pattern**: `Mock<IAgentFactory>` for agent construction, `Mock<IAgentMetadataRegistry>` for agent lookup, `TestableAIAgent` as the concrete double for `AIAgent`. `NullLogger<T>.Instance` for logging. Helper method `CreateCommand()` builds valid commands with configurable overrides.
+**Mocking pattern**: `Mock<IAgentConversationCache>` for agent construction (`GetOrCreateAsync` returns the test agent), `Mock<IAgentMetadataRegistry>` for agent lookup, `TestableAIAgent` as the concrete double for `AIAgent`. `NullLogger<T>.Instance` for logging. Helper method `CreateCommand()` builds valid commands with configurable overrides.
 
 ## How to Run
 
@@ -82,10 +83,10 @@ dotnet test src/Content/Tests/Application.Core.Tests/Application.Core.Tests.cspr
 dotnet test src/Content/Tests/Application.Core.Tests/Application.Core.Tests.csproj --collect:"XPlat Code Coverage"
 
 # Single class
-dotnet test --filter "FullyQualifiedName~ExecuteAgentTurnCommandHandlerTests"
+dotnet test src/Content/Tests/Application.Core.Tests/Application.Core.Tests.csproj --filter "FullyQualifiedName~ExecuteAgentTurnCommandHandlerTests"
 
 # Single test
-dotnet test --filter "FullyQualifiedName~ExecuteAgentTurnCommandHandlerTests.Handle_ValidRequest_ReturnsSuccessResult"
+dotnet test src/Content/Tests/Application.Core.Tests/Application.Core.Tests.csproj --filter "FullyQualifiedName~ExecuteAgentTurnCommandHandlerTests.Handle_ValidRequest_ReturnsSuccessResult"
 ```
 
 ## How to Add a New Test
@@ -124,7 +125,7 @@ public class NewHandlerTests
 }
 ```
 
-5. Run: `dotnet test --filter "FullyQualifiedName~NewHandlerTests"`
+5. Run: `dotnet test src/Content/Tests/Application.Core.Tests/Application.Core.Tests.csproj --filter "FullyQualifiedName~NewHandlerTests"`
 
 ## Shared Helpers and Fixtures
 
@@ -132,6 +133,7 @@ public class NewHandlerTests
 |--------|----------|---------|
 | `TestableAIAgent` | `Helpers/TestableAIAgent.cs` | Configurable AIAgent subclass — fixed response, callback, or throws |
 | `TestableAgentSession` | `Helpers/TestableAgentSession.cs` | Minimal AgentSession for handler tests |
+| `PermissiveGovernanceChain` | `Helpers/PermissiveGovernanceChain.cs` | Registers the real tool-call admission chain over permissive gates, so a hand-built test container can resolve `ExecuteAgentTurnCommandHandler` |
 
 ## Dependencies
 
@@ -140,6 +142,8 @@ public class NewHandlerTests
 | xunit | Test framework |
 | Moq | Mocking |
 | FluentAssertions | Fluent assertion syntax |
+| FluentValidation | Validator types under test |
+| Microsoft.Extensions.TimeProvider.Testing | `FakeTimeProvider` for time-dependent tests |
 | coverlet.collector | Code coverage |
 | Microsoft.NET.Test.Sdk | VS Test platform |
 | xunit.runner.visualstudio | IDE test discovery |

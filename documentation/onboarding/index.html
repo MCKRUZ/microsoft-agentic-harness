@@ -452,7 +452,7 @@
                             </div>
                         </div>
                         <div class="annotated-row">
-                            <div class="annotated-code">.AddTransient&lt;IPipelineBehavior, ValidationBehavior&gt;();</div>
+                            <div class="annotated-code">.AddTransient(typeof(IPipelineBehavior&lt;,&gt;), typeof(RequestValidationBehavior&lt;,&gt;))</div>
                             <div class="annotated-note">
                                 Wires <strong>FluentValidation</strong> into the MediatR pipeline. Every command flows
                                 through this behavior before reaching its handler. Order matters: see

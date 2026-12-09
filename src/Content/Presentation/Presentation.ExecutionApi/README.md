@@ -18,7 +18,8 @@ It is a composition root, exactly like `Presentation.AgentHub`: `builder.Service
 │             → UseDefaultServiceProvider(ApplyValidationPolicy)  ← all envs   │
 │                                                                              │
 │  Middleware: SecurityHeaders → GlobalException → [HSTS/HTTPS] → Routing      │
-│              → Authentication → Authorization → RateLimiter → Controllers    │
+│              → Authentication → KnowledgeScope → Authorization               │
+│              → RateLimiter → Controllers                                     │
 │                                                                              │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
 │  │  BundlesController  [Authorize]  /api/bundles                          │ │
@@ -104,7 +105,7 @@ Two design points that must not be quietly broken:
 
 Resolution precedence is exact `sub`/name-identifier match → least-privilege combination of matching roles (intersection of allowlists, minimum ceiling) → `Default`.
 
-> **Two identities, on purpose.** `BundleCallerIdentity.StableId` (ownership, rate-limit partitioning) prefers `oid`, then object-identifier, then name-identifier, then `sub`. `CapabilityEnvelopeResolver` (grant lookup) reads name-identifier or `sub` only. These differ for most Entra tokens. Ownership wants the most stable identifier; the grant table is keyed the way operators write config. Document this whenever you touch either -- it is the single most likely source of "my `BySubject` grant is ignored" reports.
+> **Two identities, on purpose.** `BundleCallerIdentity.StableId` (ownership, rate-limit partitioning) is the shared `GetUserIdOrNull()`: `oid` (raw or as the object-identifier claim), else `sub` (raw or as name-identifier). Two different values for the same claim make the identity ambiguous, so it resolves to null and the request is refused with `401`. `CapabilityEnvelopeResolver` (grant lookup) reads name-identifier or `sub` only. These differ for most Entra tokens. Ownership wants the most stable identifier; the grant table is keyed the way operators write config. Document this whenever you touch either -- it is the single most likely source of "my `BySubject` grant is ignored" reports.
 
 ### Ownership binding, non-disclosing
 
@@ -131,7 +132,7 @@ The disjointness check exists because the global registries scan discovery roots
 
 ### Streaming transport
 
-`BundleRunStreamer` adds only the transport concern: it arms `AgentTurnStreamSink` so token deltas become `TEXT_MESSAGE_CONTENT` frames, and clears it in a `finally` so it can never leak onto a later request on the same thread. `BundleStreamEventWriter` serializes against the `BundleStreamEvent` *base type* so `[JsonPolymorphic]` emits the `type` discriminator -- serializing by runtime type silently drops it. The ten event records deliberately duplicate a small subset of AG-UI rather than referencing the dashboard's 35-event vocabulary; if a third host needs them, extract a shared SSE primitive then.
+`BundleRunStreamer` adds only the transport concern: it arms `AgentTurnStreamSink` so token deltas become `TEXT_MESSAGE_CONTENT` frames, and clears it in a `finally` so it can never leak onto a later request on the same thread. `BundleStreamEventWriter` serializes against the `BundleStreamEvent` *base type* so `[JsonPolymorphic]` emits the `type` discriminator -- serializing by runtime type silently drops it. The ten event records deliberately duplicate a small subset of AG-UI rather than referencing AgentHub's full AG-UI event vocabulary (`AgUiEvents.cs`); if a third host needs them, extract a shared SSE primitive then.
 
 ### Fail-closed authentication, own audience
 
@@ -139,15 +140,16 @@ The disjointness check exists because the global registries scan discovery roots
 
 Anonymous mode registers `AnonymousAuthenticationHandler` (one synthetic principal, so `[Authorize]` is satisfied) plus the shared `UnauthenticatedModeStartupGuard` (#904): a warning in Development, a refusal to start anywhere else unless `Auth:AllowAnonymousOutsideDevelopment` is set, and a Critical log entry when it is. That principal carries no subject, so every anonymous run resolves to the fail-closed `Default` envelope -- the door is open, the room is empty.
 
-### Rate limiting: two rate policies and one concurrency policy
+### Rate limiting: two rate policies and two concurrency policies
 
 Partitioned per caller by stable id, falling back to remote IP (the only distinguishing signal in anonymous mode).
 
 | Policy | Kind | Limit |
 |--------|------|-------|
-| `bundles` | fixed window | 60 / minute — declared at controller scope, so it governs run, poll, and delete |
+| `bundles` | fixed window | 60 / minute — declared at controller scope on all five controllers (bundles, workflows, schedules, tools, evals), so it governs every action that does not name its own policy |
 | `bundles-register` | fixed window | 10 / minute (staging is expensive) |
 | `bundles-stream` | **concurrency** | `MaxConcurrentStreamsPerCaller` (default 4), `QueueLimit = 0` |
+| `tools-invoke` | **concurrency** | 4 invocations at once per caller, `QueueLimit = 0` — on `POST /api/tools/{name}/invoke`, replacing the fixed window there |
 
 The stream policy is concurrency rather than rate on purpose: a streamed run executes inline on its connection for the whole conversation, so a request-rate limiter that counts *starts* cannot bound it.
 
@@ -164,7 +166,7 @@ Presentation.ExecutionApi/
 │   ├── BundlesController.cs         The five endpoints; resolves the envelope; maps Result → ProblemDetails
 │   ├── WorkflowsController.cs       Workflow submission, runs, progress stream, cancel
 │   ├── SchedulesController.cs       Recurring schedules: create, list, pause/resume (version-guarded), delete
-│   ├── ToolsController.cs           Read-only tool discovery, filtered by the caller's envelope
+│   ├── ToolsController.cs           Tool discovery filtered by the caller's envelope, plus opt-in direct invoke
 │   └── EvalsController.cs            Dataset listing + eval runs; names on the wire, never paths
 ├── DTOs/
 │   ├── BundleApiContracts.cs        Register/Start/Run responses; BundleRunResponse projects the record
@@ -177,16 +179,16 @@ Presentation.ExecutionApi/
 │   └── ExecutionApiEvaluationExtensions.cs          Opt-in eval framework + RunKind.Evaluation executor;
 │                                                    throws if enabled without roots
 ├── Services/
-│   ├── BundleCallerIdentity.cs      Stable per-caller id (oid → objectidentifier → nameid → sub)
+│   ├── BundleCallerIdentity.cs      Stable per-caller id (oid or objectidentifier, else sub or nameid)
 │   ├── AnonymousAuthenticationHandler.cs
-│   ├── RequestSizeLimitFilter.cs
-│   └── ExecutionApiAnonymousModeStartupWarning.cs
+│   └── RequestSizeLimitFilter.cs
 ├── Streaming/
 │   ├── BundleRunStreamer.cs         Arms the text sink, calls IBundleRunExecutor, emits lifecycle frames
 │   ├── BundleStreamEventWriter.cs   `data: {json}\n\n`, flushed, write-serialized
 │   ├── BundleStreamEvents.cs        The ten AG-UI-shaped event records
 │   ├── WorkflowProgressStreamer.cs  SSE writer for a workflow run's progress frames
 │   └── WorkflowProgressEvents.cs    The workflow progress frame records
+├── Properties/launchSettings.json   Dev profile: https://localhost:52904, http://localhost:52905
 ├── appsettings.json                 Enables BundleExecution; Auth intentionally empty
 └── appsettings.Development.json     Local opt-in (anonymous auth)
 ```
@@ -214,6 +216,11 @@ Everything lives under `AppConfig:AI:BundleExecution` (`Domain.Common/Config/AI/
 | `MaxActiveBundleRunsPerOwner` | 10 | Runs one caller may hold queued or executing at once, across both dispatch modes -- refused with `400` past this (a conversation conflict is `409` instead; see below) |
 | `CleanupInterval` | 60 s | `BundleWorkspaceCleanupService` period; a lease held by a running job blocks its directory's deletion |
 | `Envelopes` | fail-closed | `Default` / `BySubject` / `ByRole` |
+| `AllowBundleDeclaredMcpServers` | `false` | Whether a bundle's own manifest may declare a **remote** (http/sse) MCP server; off, a bundle registers none. Even on, the URL must match `AI:Egress:DefaultAllowlist` |
+| `StdioMcpServers:Enabled` | `false` | Whether a bundle may declare a **local (stdio)** MCP server, run only inside the Docker sandbox; a separate opt-in from the remote flag |
+| `StdioMcpServers:ContainerImage` | `""` | The image every bundle stdio server runs in; left empty, staging registers no stdio server even when enabled |
+| `StdioMcpServers:MaxServersPerBundle` | 2 | Distinct stdio servers one bundle may declare |
+| `StdioMcpServers:MaxConcurrentSessions` | 8 | Bundle stdio sandbox sessions live across the whole host at once |
 | `Auth:TenantId`, `Auth:ClientId` | unset | This host's **own** audience -- never shared with AgentHub or the MCP server |
 | `Auth:AllowAnonymous` | `false` | Explicit local-dev opt-in; `Environment=Development` alone does not disable auth |
 | `Auth:AllowAnonymousOutsideDevelopment` | `false` | Allows anonymous mode outside Development; without it the host refuses to start there |
@@ -363,7 +370,8 @@ matching, never by concatenating the name onto a root. The distinction is the wh
 - **`Resolve` cannot distinguish "unknown" from "malformed".** Both answer nothing, for the same
   reason the guard's refusals do not distinguish forbidden from absent.
 
-**This surface is role-gated, unlike every other route this host serves.** Bundles, workflows and
+**This surface is role-gated, like direct tool invocation (`POST /api/tools/{name}/invoke`,
+`Harness.Tools.Invoke`) and the operator compliance endpoints, and unlike the rest.** Bundles, workflows and
 tool discovery all run the *caller's own* work under the caller's own grant; this one spends the
 host's model budget on the operator's suites. That is a different kind of authority from holding a
 valid token, so it carries `Harness.Evals.Execute`, following the same `Harness.<area>.<verb>`
@@ -418,7 +426,7 @@ dotnet user-secrets --project src/Content/Presentation/Presentation.ExecutionApi
 dotnet run --project src/Content/Presentation/Presentation.ExecutionApi
 ```
 
-There is no `Properties/launchSettings.json`, so set `ASPNETCORE_URLS` explicitly rather than assuming a port. Outside Development the pipeline adds HSTS and HTTPS redirection. `UseDefaultServiceProvider(ApplyValidationPolicy)` enforces `ValidateScopes` + `ValidateOnBuild` in **all** environments, so a mis-wired handler fails at startup rather than on first dispatch.
+`Properties/launchSettings.json` defines one profile, `Presentation.ExecutionApi` (`ASPNETCORE_ENVIRONMENT=Development`), listening on `https://localhost:52904` and `http://localhost:52905`; set `ASPNETCORE_URLS` to run on other ports. Outside Development the pipeline adds HSTS and HTTPS redirection. `UseDefaultServiceProvider(ApplyValidationPolicy)` enforces `ValidateScopes` + `ValidateOnBuild` in **all** environments, so a mis-wired handler fails at startup rather than on first dispatch.
 
 ## Common Tasks
 
@@ -460,7 +468,7 @@ Put the behavior in a MediatR command/query under `Application.AI.Common/CQRS/Bu
 
 ### Make runs durable
 
-Replace `InMemoryBundleHandleStore`, `InMemoryBundleRunJobStore`, and `InMemoryBundleRunDispatchQueue` behind their existing interfaces (`Application.AI.Common/Interfaces/Bundles/`). Preserve two contracts: `TryBeginRun` must stay an atomic compare-and-set (it is what makes claiming exactly-once), and a handle lease must continue to pin the staging directory against the cleanup sweeper for the life of a run.
+Replace `InMemoryBundleHandleStore`, `InMemoryBundleRunJobStore`, and `InMemoryBundleRunDispatchQueue` behind their existing interfaces (`Application.AI.Common/Interfaces/Bundles/`). Preserve two contracts: `TryBeginRun` must stay an atomic compare-and-set (it is what makes claiming exactly-once), and a handle lease must continue to pin the staging directory against the cleanup sweeper for the life of a run. A replacement handle store or run-job store must also implement `IPersonalDataEraser` and `IPersonalDataExporter`, as the in-memory ones do: the compliance registrations (`AddPersonalDataEraser<IBundleRunJobStore>()` and its siblings) forward to whatever store is registered, so one without them is left out of erasure and export (a `[PersonalDataStore]`-marked one makes erasure receipts `Partial`).
 
 ### Change the wire contract
 

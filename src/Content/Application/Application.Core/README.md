@@ -4,17 +4,17 @@
 
 Application.Core is where agents actually *run*. It contains the CQRS command handlers that orchestrate agent execution -- from a single turn (one user message in, one agent response out) to multi-turn conversations to multi-agent task delegation. Think of Application.AI.Common as defining what agents *can* do, and Application.Core as the code that *tells them to do it*.
 
-It solves the problem of having orchestration logic tangled with agent construction or presentation concerns. By isolating the "run the agent" commands into their own project, any Presentation host (ConsoleUI, WebUI, AgentHub SignalR) can dispatch the same commands through MediatR without duplicating orchestration code.
+It solves the problem of having orchestration logic tangled with agent construction or presentation concerns. By isolating the "run the agent" commands into their own project, any Presentation host (ConsoleUI, AgentHub SignalR, ExecutionApi) can dispatch the same commands through MediatR without duplicating orchestration code. AgentHub and ConsoleUI dispatch them directly; Execution API bundle runs dispatch `RunConversationCommand` via `Infrastructure.AI/Bundles`.
 
-This project depends on Application.AI.Common (factories, interfaces), Application.Common (pipeline behaviors), Domain.AI, and Domain.Common. It is depended upon by Presentation layers that dispatch its commands. It also embeds its own SKILL.md files as assembly resources for built-in agent definitions.
+This project depends on Application.AI.Common (factories, interfaces), Application.Common (pipeline behaviors), Domain.AI, and Domain.Common. It is depended upon by Presentation layers that dispatch its commands.
 
 ## Architecture Context
 
 ```
     ┌──────────────────────────────────────────────────┐
     │               Presentation Layer                  │
-    │  (ConsoleUI, AgentHub, WebUI all dispatch these   │
-    │   commands via IMediator.Send(...))               │
+    │  (ConsoleUI, AgentHub, ExecutionApi dispatch      │
+    │   these commands via IMediator.Send(...))         │
     └──────────────────────────┬───────────────────────┘
                                │ IMediator.Send(command)
                                ▼
@@ -39,7 +39,7 @@ Application.Core is the topmost Application layer project. It contains concrete 
 
 ### The Command Hierarchy
 
-The three commands form a composition hierarchy. Each higher-level command dispatches lower-level commands through MediatR, meaning the full pipeline (validation, permissions, hooks, tracing) applies at every nesting level:
+The three commands form a composition hierarchy. Each higher-level command dispatches lower-level commands through MediatR, meaning the full pipeline (validation, content safety, hooks, tracing) applies at every nesting level:
 
 ```
 RunOrchestratedTask (multi-agent delegation)
@@ -72,11 +72,12 @@ if (result.Success)
 ```
 
 The handler:
-1. Resolves the agent via `IAgentFactory.CreateAgentFromSkillAsync(agentName)`
-2. Runs a single turn via the Microsoft Agents AI framework's `RunAsync`
-3. Extracts the text response (handles `string`, `ChatResponse`, and reflection fallback)
-4. Captures token usage and cost from `ILlmUsageCapture`
-5. Returns `AgentTurnResult` with the response, updated history, and metrics
+1. Looks the agent up with `_agentRegistry.TryGet(AgentName)`; a Magentic agent is handed to `HandleMagenticTurnAsync`
+2. Otherwise resolves the agent's skill ids via `AgentDefinition.ResolveSkillIds` and gets the agent from `IAgentConversationCache.GetOrCreateAsync(conversationId, skillIds, SkillAgentOptions)`
+3. Runs a single turn via the Microsoft Agents AI framework: `RunStreamingAsync` when a turn stream sink is attached, otherwise `RunAsync`
+4. Extracts the text response (handles `string`, `ChatResponse`, and reflection fallback)
+5. Captures token usage and cost from `ILlmUsageCapture`
+6. Returns `AgentTurnResult` with the response, updated history, and metrics
 
 This command implements `IAgentScopedRequest` (sets agent context), `IContentScreenable` (screens user input), and `IHasObservabilitySession` (records metrics to the observability store).
 
@@ -92,7 +93,11 @@ var result = await mediator.Send(new RunConversationCommand
                     "Focus on the NVIDIA vs AMD rivalry",
                     "Summarize your findings in bullet points"],
     MaxTurns = 10,
-    OnProgress = progress => Console.WriteLine($"Turn {progress.TurnNumber}: {progress.Status}")
+    OnProgress = progress =>
+    {
+        Console.WriteLine($"Turn {progress.TurnNumber}: {progress.Status}");
+        return Task.CompletedTask;
+    }
 });
 
 Console.WriteLine($"Completed {result.Turns.Count} turns, {result.TotalToolInvocations} tool calls");
@@ -117,15 +122,19 @@ The most complex command. An orchestrator agent decomposes a task, delegates sub
 ```csharp
 var result = await mediator.Send(new RunOrchestratedTaskCommand
 {
-    OrchestratorName = "orchestrator",
+    OrchestratorName = "orchestrator-agent",
     TaskDescription = "Produce a market analysis report for the EV battery sector",
     AvailableAgents = ["research-agent", "analysis-agent", "writing-agent"],
     MaxTotalTurns = 20,
-    OnProgress = p => Console.WriteLine($"[{p.AgentName}] {p.Status}")
+    OnProgress = p =>
+    {
+        Console.WriteLine($"[{p.AgentName}] {p.Status}");
+        return Task.CompletedTask;
+    }
 });
 
 foreach (var subResult in result.SubAgentResults)
-    Console.WriteLine($"  {subResult.AgentName}: {subResult.Summary}");
+    Console.WriteLine($"  {subResult.AgentName}: {subResult.Result}");
 Console.WriteLine(result.FinalSynthesis);
 ```
 
@@ -148,7 +157,8 @@ var result = await mediator.Send(new IngestDocumentCommand
     CollectionName = "project-docs",
     OverrideStrategy = ChunkingStrategy.StructureAware
 });
-// result.ChunksCreated, result.DocumentId, result.Duration
+// result.JobId, result.ChunksProduced, result.TokensEmbedded, result.Duration
+// (also Success, Error, GraphIndexed, KnowledgeGraphEnriched)
 ```
 
 **SearchDocumentsQuery** -- Searches the RAG pipeline (classify, transform, retrieve, rerank, evaluate, assemble):
@@ -160,7 +170,8 @@ var result = await mediator.Send(new SearchDocumentsQuery
     TopK = 5,
     CollectionName = "project-docs"
 });
-// result.Context (assembled text), result.Citations, result.Strategy used
+// result.AssembledContext, result.Results, result.Strategy
+// (also Duration, TotalCandidates, Success, Error)
 ```
 
 ### MetaHarness Command
@@ -169,72 +180,73 @@ var result = await mediator.Send(new SearchDocumentsQuery
 
 ### Planner Commands (Phase 4)
 
-Seven CQRS operations for the DAG-based plan execution subsystem, organized in `CQRS/Planner/`:
+Eight CQRS operations for the DAG-based plan execution subsystem, organized in `CQRS/Planner/`. They return `Result<T>` (Cancel and Retry return a plain `Result`), so read the payload from `.Value` after checking success:
 
 **GeneratePlanCommand** -- Generates a structured plan from a natural-language task description via LLM inference, validates it, and persists it:
 
 ```csharp
-var planId = await mediator.Send(new GeneratePlanCommand
+var generated = await mediator.Send(new GeneratePlanCommand
 {
     TaskDescription = "Analyze competitor pricing and produce a summary report",
     Constraints = new PlanGenerationConstraints { MaxSteps = 10 }
 });
+var planId = generated.Value; // Result<PlanId>
 ```
 
 **CreatePlanCommand** -- Validates and persists a pre-built `PlanGraph` (for programmatically constructed plans, bypassing LLM generation):
 
 ```csharp
-var planId = await mediator.Send(new CreatePlanCommand { Plan = myPlanGraph });
+var planId = (await mediator.Send(new CreatePlanCommand { Plan = myPlanGraph })).Value; // Result<PlanId>
 ```
 
 **ExecutePlanCommand** -- Starts or resumes execution of a plan. If a checkpoint exists, resumes from the last saved state:
 
 ```csharp
-var summary = await mediator.Send(new ExecutePlanCommand { PlanId = planId });
-// summary.StepResults, summary.TotalDuration, summary.OverallStatus
+var summary = (await mediator.Send(new ExecutePlanCommand { PlanId = planId })).Value; // Result<PlanExecutionSummary>
+// summary.StepStates, summary.TotalDuration, summary.FinalStatus
 ```
 
 **CancelPlanCommand** -- Cancels a running plan. Steps already in progress complete but no new steps start:
 
 ```csharp
-await mediator.Send(new CancelPlanCommand { PlanId = planId });
+var cancelled = await mediator.Send(new CancelPlanCommand { PlanId = planId }); // Result (no payload)
 ```
 
 **RetryPlanStepCommand** -- Retries a specific failed step within a plan:
 
 ```csharp
-await mediator.Send(new RetryPlanStepCommand { PlanId = planId, StepId = failedStepId });
+var retried = await mediator.Send(new RetryPlanStepCommand { PlanId = planId, StepId = failedStepId }); // Result (no payload)
 ```
 
 **GetPlanQuery** -- Retrieves a plan graph along with its current per-step execution state as a `PlanSnapshot`:
 
 ```csharp
-var snapshot = await mediator.Send(new GetPlanQuery { PlanId = planId });
+var snapshot = (await mediator.Send(new GetPlanQuery { PlanId = planId })).Value; // Result<PlanSnapshot>
 // snapshot.Graph (plan structure), snapshot.StepStates (per-step status)
 ```
 
 **ListPlansQuery** -- Lists plans with optional filtering by status and date range:
 
 ```csharp
-var plans = await mediator.Send(new ListPlansQuery
+var plans = (await mediator.Send(new ListPlansQuery
 {
     StatusFilter = StepExecutionStatus.Completed,
     From = DateTimeOffset.UtcNow.AddDays(-7)
-});
+})).Value; // Result<IReadOnlyList<PlanGraph>>
 ```
 
 **GetPlanHistoryQuery** -- Retrieves the execution audit trail for a plan:
 
 ```csharp
-var history = await mediator.Send(new GetPlanHistoryQuery { PlanId = planId });
-// List<PlanExecutionLogEntry> — state transitions, timestamps, error messages
+var history = (await mediator.Send(new GetPlanHistoryQuery { PlanId = planId })).Value;
+// IReadOnlyList<PlanExecutionLogEntry> — state transitions, timestamps, error messages
 ```
 
 Each command has a FluentValidation validator (e.g., `GeneratePlanCommandValidator`, `ExecutePlanCommandValidator`). `PlanSnapshot` is a read model combining the plan graph with per-step execution states, returned by `GetPlanQuery`.
 
 ### Validation
 
-Every command has a FluentValidation validator discovered via assembly scanning:
+Most commands have a FluentValidation validator, discovered via assembly scanning; a few parameterless or identity-only requests have none (`EraseMyData`, `ExportMyData`, `CancelEvalRun`, `GetEvalRun`, `RecordLearningAccess`):
 
 ```csharp
 public class ExecuteAgentTurnCommandValidator : AbstractValidator<ExecuteAgentTurnCommand>
@@ -263,14 +275,13 @@ in `Application.Core` hardcodes agent instructions.
 
 ```
 Application.Core/
-├── Agents/
-│   └── (agent definitions live in the repo-root agents/ and skills/ directories, not here)
 ├── CQRS/
 │   ├── Agents/
 │   │   ├── ExecuteAgentTurn/
 │   │   │   ├── ExecuteAgentTurnCommand.cs          # Single-turn command + result types
-│   │   │   ├── ExecuteAgentTurnCommandHandler.cs   # Creates agent, runs turn, captures metrics
+│   │   │   ├── ExecuteAgentTurnCommandHandler.cs   # Resolves agent (registry → conversation cache), runs turn, captures metrics
 │   │   │   └── ExecuteAgentTurnCommandValidator.cs # AgentName + UserMessage validation
+│   │   ├── RefreshAgentRegistry/
 │   │   ├── RunConversation/
 │   │   │   ├── RunConversationCommand.cs           # Multi-turn loop command + result types
 │   │   │   ├── RunConversationCommandHandler.cs    # Sequential turn execution with metrics
@@ -279,9 +290,18 @@ Application.Core/
 │   │       ├── RunOrchestratedTaskCommand.cs       # Multi-agent delegation command
 │   │       ├── RunOrchestratedTaskCommandHandler.cs # Plan → delegate → synthesize
 │   │       └── RunOrchestratedTaskCommandValidator.cs # Task + agents + budget validation
+│   ├── Autonomy/
+│   ├── Compliance/
+│   ├── DriftDetection/
+│   ├── Egress/
+│   ├── Escalation/
+│   ├── Evaluation/
+│   ├── Governance/
+│   ├── Learnings/
+│   ├── Memory/
 │   ├── MetaHarness/
 │   │   ├── RunHarnessOptimizationCommand.cs        # Optimization loop trigger
-│   │   ├── RunHarnessOptimizationCommandHandler.cs # Evaluate → propose → validate
+│   │   ├── RunHarnessOptimizationCommandHandler.cs # Evaluate → propose → validate (partial: also .Baseline, .Evaluation, .Proposals)
 │   │   └── RunHarnessOptimizationCommandValidator.cs
 │   ├── Planner/
 │   │   ├── GeneratePlanCommand.cs                  # LLM-based plan generation
@@ -309,17 +329,28 @@ Application.Core/
 │   │   ├── GetPlanHistoryQueryHandler.cs
 │   │   ├── GetPlanHistoryQueryValidator.cs
 │   │   └── PlanSnapshot.cs                         # Read model: graph + step states
-│   └── RAG/
-│       ├── IngestDocument/
-│       │   ├── IngestDocumentCommand.cs            # Document ingestion command
-│       │   ├── IngestDocumentCommandHandler.cs     # Parse → chunk → enrich → embed → index
-│       │   ├── IngestDocumentCommandValidator.cs   # URI required
-│       │   └── IngestDocumentResult.cs             # ChunksCreated, DocumentId, Duration
-│       └── SearchDocuments/
-│           ├── SearchDocumentsQuery.cs             # RAG search query
-│           ├── SearchDocumentsQueryHandler.cs      # Classify → retrieve → rerank → assemble
-│           ├── SearchDocumentsQueryValidator.cs    # Query required
-│           └── SearchDocumentsResult.cs            # Context, Citations, Strategy
+│   ├── RAG/
+│   │   ├── IngestDocument/
+│   │   │   ├── IngestDocumentCommand.cs            # Document ingestion command
+│   │   │   ├── IngestDocumentCommandHandler.cs     # Parse → chunk → enrich → embed → index
+│   │   │   ├── IngestDocumentCommandValidator.cs   # URI required
+│   │   │   └── IngestDocumentResult.cs             # JobId, ChunksProduced, TokensEmbedded, Duration
+│   │   └── SearchDocuments/
+│   │       ├── SearchDocumentsQuery.cs             # RAG search query
+│   │       ├── SearchDocumentsQueryHandler.cs      # Classify → retrieve → rerank → assemble
+│   │       ├── SearchDocumentsQueryValidator.cs    # Query required
+│   │       └── SearchDocumentsResult.cs            # AssembledContext, Results, Strategy
+│   └── Skills/
+│       └── RefreshSkillRegistry/
+├── Compliance/
+├── Escalation/
+│   └── Strategies/
+├── Learnings/
+├── Orchestration/
+│   └── Magentic/
+├── Permissions/                                    # AutonomyTier, Envelope and Plugin rule providers
+├── Validation/                                     # Config validators
+├── Workflows/                                      # Governance, KnowledgeGraph, MetaHarness, Orchestration, Rag
 └── DependencyInjection.cs                          # MediatR + FluentValidation registration
 ```
 
@@ -328,11 +359,11 @@ Application.Core/
 | Type | Purpose | Used By |
 |------|---------|---------|
 | **Agent Commands** | | |
-| `ExecuteAgentTurnCommand` | Single-turn agent execution | RunConversationHandler, Presentation hosts |
-| `RunConversationCommand` | Multi-turn conversation loop | RunOrchestratedTaskHandler, ConsoleUI |
+| `ExecuteAgentTurnCommand` | Single-turn agent execution | RunConversationCommandHandler, Presentation hosts |
+| `RunConversationCommand` | Multi-turn conversation loop | RunOrchestratedTaskCommandHandler, ConsoleUI |
 | `RunOrchestratedTaskCommand` | Multi-agent task delegation | Presentation hosts |
 | **Results** | | |
-| `AgentTurnResult` | Turn output (response, history, tokens, cost) | RunConversationHandler |
+| `AgentTurnResult` | Turn output (response, history, tokens, cost) | RunConversationCommandHandler |
 | `ConversationResult` | Full conversation output (turns, final response) | Presentation hosts |
 | `TurnProgress` | Real-time progress callback payload | SignalR hub, ConsoleUI |
 | **Planner Commands** | | |
@@ -416,7 +447,7 @@ All three files are auto-discovered by assembly scanning -- no manual registrati
 | Reference | Why |
 |-----------|-----|
 | `Application.AI.Common` | `IAgentFactory`, `ILlmUsageCapture`, `IObservabilityStore`, pipeline behaviors |
-| `Application.Common` | `IHasTimeout`, `EmbeddedResourceHelper`, pipeline infrastructure |
+| `Application.Common` | `IHasTimeout`, pipeline infrastructure |
 | `Domain.AI` | `AgentExecutionContext`, `SkillDefinition`, telemetry conventions |
 | `Domain.Common` | `Result<T>`, `AppConfig` |
 | `FluentValidation` | Command validators |
@@ -427,7 +458,7 @@ All three files are auto-discovered by assembly scanning -- no manual registrati
 
 Tests live in `Application.Core.Tests`. Key test strategies:
 
-- **Handler tests**: Mock `IAgentFactory` (return a fake agent), mock `IObservabilityStore`, verify correct turn sequencing, verify error propagation stops the conversation.
+- **Handler tests**: Mock `IAgentConversationCache` (return a fake agent), mock `IObservabilityStore`, verify correct turn sequencing, verify error propagation stops the conversation.
 - **Validator tests**: Verify required fields, length limits, range constraints.
 - **Integration tests**: Use `WebApplicationFactory<Program>` with real pipeline behaviors and a mocked chat client to test full command flow end-to-end.
 
@@ -435,4 +466,4 @@ Tests live in `Application.Core.Tests`. Key test strategies:
 dotnet test src/AgenticHarness.slnx --filter "FullyQualifiedName~Application.Core"
 ```
 
-For handler tests, mock `IMediator` when testing RunConversation/RunOrchestratedTask (they dispatch sub-commands). For ExecuteAgentTurn, mock `IAgentFactory` and verify the agent receives correct parameters.
+For handler tests, mock `IMediator` when testing RunConversation/RunOrchestratedTask (they dispatch sub-commands). For ExecuteAgentTurn, mock `IAgentConversationCache` and verify the agent receives correct parameters.

@@ -2,11 +2,11 @@
 
 ## What This Project Is
 
-Infrastructure.AI.MCPServer is a standalone ASP.NET Core web application that exposes the harness's capabilities to the outside world via the MCP (Model Context Protocol). While Infrastructure.AI.MCP is the client (consuming external tools), this project is the server (providing tools to external consumers). External agents, IDEs like Claude Desktop, automation pipelines, and other MCP-compliant clients can connect and use the harness's skill catalog, tools, prompts, and resources through the standardized MCP protocol.
+Infrastructure.AI.MCPServer is a standalone ASP.NET Core web application that exposes the harness's capabilities to the outside world via the MCP (Model Context Protocol). While Infrastructure.AI.MCP is the client (consuming external tools), this project is the server (providing tools to external consumers). External agents, desktop assistants, IDEs, automation pipelines, and other MCP-compliant clients can connect and use the harness's skill catalog, tools, prompts, and resources through the standardized MCP protocol.
 
 The problem it solves: the harness contains valuable capabilities (skills, tools, knowledge) that should be accessible to any MCP-compatible system. Without a server, these capabilities are locked inside the harness process. The MCP server makes the harness a first-class participant in the broader MCP ecosystem.
 
-This is a web application project (Microsoft.NET.Sdk.Web) that runs as its own process. It depends on Application.AI.Common and Application.Common (for interfaces), Domain.Common (for configuration), and Infrastructure.AI (for skill registry and tool implementations). Presentation hosts can also embed this server as a sub-application.
+This is a web application project (Microsoft.NET.Sdk.Web) that runs as its own process; no Presentation host embeds it. It depends on Application.AI.Common and Application.Common (for interfaces), Domain.Common (for configuration), Infrastructure.AI (for skill registry and tool implementations), Infrastructure.AI.Governance (`AddGovernance`, which supplies the `IMcpSecurityScanner` the skill parser needs) and Infrastructure.Common (`SecurityHeadersMiddleware`).
 
 **Analogy:** If Infrastructure.AI.MCP is a web browser (consuming content from servers), this project is the web server (serving content to browsers). Together they make the harness both a consumer and provider of MCP capabilities.
 
@@ -22,10 +22,11 @@ External MCP Clients
 |       Infrastructure.AI.MCPServer              |
 |                                                |
 |  ASP.NET Core Pipeline:                        |
+|    Security headers, HSTS, HTTPS redirect      |
 |    Authentication (ApiKey / Bearer / Entra)    |
 |    Authorization                               |
 |    Rate Limiting (fixed window)                |
-|    MCP Endpoint (/mcp)                         |
+|    MCP Endpoint (root "/")                     |
 |                                                |
 |  Tools:                                        |
 |    SkillTools (list_skills, get_skill,          |
@@ -48,15 +49,15 @@ External MCP Clients
 
 **What it is:** A minimal ASP.NET Core WebAPI that hosts the MCP protocol endpoint.
 
-**Why it exists:** MCP requires an HTTP server that speaks the MCP JSON-RPC protocol. This project provides that server with enterprise features: JWT authentication, rate limiting, and extensible tool/prompt/resource loading.
+**Why it exists:** MCP requires an HTTP server that speaks the MCP JSON-RPC protocol. This project provides that server with enterprise features: fail-closed authentication (API key, static Bearer token, or Entra ID JWT), rate limiting, and extensible tool/prompt/resource loading.
 
 **How the startup works (Program.cs):**
-1. Bind `AppConfig` from configuration.
-2. Register MCP server services with HTTP transport.
+1. Turn on DI scope validation (`ValidateScopes` and `ValidateOnBuild`, in every environment) and bind `AppConfig` from configuration.
+2. Register MCP server services with HTTP transport (stateless).
 3. Configure authentication **fail-closed**: ApiKey, static Bearer token, or Entra ID (JWT). If no scheme is properly configured and `Auth.AllowAnonymous` is not explicitly `true`, the host throws at startup — in every environment, including Development.
-4. Register the skill catalog (`SkillMetadataRegistry`) for tool queries.
-5. Add rate limiting (100 requests/minute, shared **globally** across all clients — a single fixed-window partition, not per-client).
-6. Build the pipeline: Authentication -> Authorization -> Rate Limiter -> MCP endpoint.
+4. Register the skill catalog (`AddSkillDiscovery`, which provides `SkillMetadataRegistry`) for tool queries, the Azure SDK log bridge (`AddAzureIdentityDiagnostics`), and governance (`AddGovernance`, which registers the `IMcpSecurityScanner` that `SkillMetadataParser` uses to screen skill manifests).
+5. Add rate limiting (policy `mcp`: 100 requests/minute, shared **globally** across all clients — a single fixed-window partition, not per-client).
+6. Build the pipeline: Security headers (`SecurityHeadersMiddleware`) -> HSTS (outside Development only) -> HTTPS redirection -> Authentication -> Authorization -> Rate Limiter -> MCP endpoint.
 7. Map the MCP endpoint at the root with auth + rate limiting required (or a deliberate `.AllowAnonymous()` when the opt-in is set).
 
 ```csharp
@@ -88,14 +89,14 @@ else
 
 // Response:
 [
-  {"id": "research-agent", "name": "Research Agent", "description": "...", "category": "research", "tags": ["web", "analysis"]}
+  {"id": "research-agent", "name": "research-agent", "description": "...", "category": "research", "tags": ["research", "file-analysis", "standalone"], "version": "1.2.0"}
 ]
 
 // Request: get_skill
 {"skillId": "research-agent"}
 
 // Response:
-{"id": "research-agent", ..., "instructions": "You are a research specialist...", "allowedTools": ["web_search", "document_search"]}
+{"id": "research-agent", ..., "version": "1.2.0", "allowedTools": ["file_system", "tool_result_fetch"], "instructions": "You are a research agent specialized in..."}
 ```
 
 ### Assembly-Based Tool Loading
@@ -150,11 +151,12 @@ else
 ```
 External MCP Client (e.g., Claude Desktop)
        |
-       | POST /mcp (JSON-RPC request)
+       | POST / (JSON-RPC request)
        v
 [ASP.NET Core Pipeline]
-  1. JWT Bearer Authentication (validate token)
-  2. Authorization (check claims)
+  1. Authentication (ApiKey / Bearer / Entra, per Auth.Type)
+  2. Authorization (authenticated user required; re-checked
+     per tool call by McpToolAuthorizationFilter)
   3. Rate Limiter (100 req/min check)
        |
        v
@@ -214,8 +216,8 @@ Infrastructure.AI.MCPServer/
       "MCP": {
         "ServerName": "agentic-harness",           // Reported in MCP handshake
         "ServerVersion": "1.0.0",                  // Server version
-        "ServerInstructions": "Agent harness MCP server providing skills and tools.",
-        "InitializationTimeout": "00:00:30",       // Handshake timeout
+        "ServerInstructions": "Agentic harness MCP server — provides tools, prompts, and resources for AI agents.",
+        "InitializationTimeout": "00:01:00",       // Handshake timeout
         "ScanAssemblies": [                        // Additional assemblies to load tools from
           "MyCustomTools.Assembly"
         ],
@@ -277,27 +279,13 @@ public sealed class MyTools(IMyService service)
 dotnet run --project src/Content/Infrastructure/Infrastructure.AI.MCPServer
 ```
 
-The server starts on the configured URLs (default: `http://localhost:5000`). Connect any MCP client to `http://localhost:5000/mcp`.
+Once `Auth` is configured (the host refuses to start otherwise; see Authentication above), `dotnet run` uses the launch profile in `Properties/launchSettings.json`: `https://localhost:63671` and `http://localhost:63672` (HTTP requests are redirected to HTTPS). The MCP endpoint is at the root, so connect any MCP client to `https://localhost:63671/`.
 
 > **Health probes (fail-closed auth):** because a fallback `RequireAuthenticatedUser` policy protects every endpoint without explicit authorization metadata, an unauthenticated liveness/readiness probe gets a **401** — which an orchestrator (Kubernetes, Container Apps) treats as unhealthy and restarts in a crash loop. Use a **TCP probe** against the listening port, or map a dedicated **anonymous** `/health` endpoint with `.AllowAnonymous()` and probe that. Do not weaken the fallback policy to make an authed route probe-friendly.
 
 ### How to Test MCP Tools Locally
 
-Use the MCP Inspector or Claude Desktop:
-```bash
-npx @anthropic/mcp-inspector http://localhost:5000/mcp
-```
-
-Or configure Claude Desktop's `claude_desktop_config.json`:
-```json
-{
-  "mcpServers": {
-    "harness": {
-      "url": "http://localhost:5000/mcp"
-    }
-  }
-}
-```
+Use any MCP client that supports the Streamable HTTP transport. Point it at `https://localhost:63671/` (the endpoint is at the root path) and give it the credential your `Auth.Type` requires: the API key in the configured header, `Authorization: Bearer {token}` for the shared Bearer token, or an Entra access token.
 
 ### How to Debug Authentication Issues
 
@@ -313,6 +301,8 @@ Or configure Claude Desktop's `claude_desktop_config.json`:
 - `Application.Common` -- Pipeline behaviors, logging
 - `Domain.Common` -- `AppConfig`, `McpConfig` configuration models
 - `Infrastructure.AI` -- `SkillMetadataParser`, `SkillMetadataRegistry` implementations
+- `Infrastructure.AI.Governance` -- `AddGovernance`, which registers the `IMcpSecurityScanner` the skill parser depends on
+- `Infrastructure.Common` -- `SecurityHeadersMiddleware`
 
 **NuGet Packages:**
 - `ModelContextProtocol.AspNetCore` -- ASP.NET Core hosting for MCP servers (HTTP transport, endpoint mapping)

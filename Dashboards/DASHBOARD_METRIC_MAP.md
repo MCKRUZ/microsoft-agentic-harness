@@ -1,7 +1,14 @@
 # Dashboard-to-Metric Mapping
 
-> Generated 2026-04-22. Cross-references all 14 Grafana dashboards against
-> the 12 metric classes and 7 span processors in the codebase.
+> Generated 2026-04-22. Cross-references the 14 Grafana dashboards that shipped then against
+> the metric classes and span processors in the codebase (there are now 23 `*Metrics.cs` classes).
+>
+> **Partly superseded.** Only 7 dashboards ship now, in `Grafana Dashboards/`: `costAnalytics`, `llmTraces`, `overview`, `sessionDetail`, `sessions`, `toolsAndSafety` and `users`.
+> Of the 14 below, only Cost Analytics still exists, and it was rebuilt on PostgreSQL (section 7).
+> Five of the seven (`costAnalytics`, `overview`, `sessionDetail`, `sessions`, `toolsAndSafety`) read
+> the PostgreSQL observability store; only `llmTraces` and `users` query Prometheus. The
+> metric-to-recorder facts in each table still describe the code and are worth keeping when you build
+> a Prometheus panel; the per-dashboard verdicts describe dashboards that are gone.
 
 ## Naming Convention
 
@@ -32,7 +39,7 @@
 
 | Panel | Prometheus Metric | Code Metric | Recorded By | Status |
 |-------|-------------------|-------------|-------------|--------|
-| Agent Configurations | `agentic_harness_agent_config_info` | `agent.config_info` | `AgentConfigInfoService` (observable gauge) | **LIVE** |
+| Agent Configurations | `agentic_harness_agent_config_info` | `agent.config.info` | `AgentConfigInfoService` (observable gauge) | **LIVE** |
 | Models in Use | same | same | same | **LIVE** |
 | Unique Models | same | same | same | **LIVE** |
 | Tools per Agent | same (label: `agent_config_tools_count`) | same | same | **LIVE** |
@@ -71,7 +78,7 @@
 | LLM Request Rate | `agentic_harness_agent_tool_invocations_total` | `agent.tool.invocations` | `ToolEffectivenessProcessor` | **NEEDS-TOOLS** |
 | Tool Call Volume | same | same | same | **NEEDS-TOOLS** |
 
-**Verdict: EMPTY.** All panels depend on `execute_tool` spans. The LLM must actually call tools (file_system, calculation_engine, etc.) for `ToolEffectivenessProcessor` and `ToolUsefulnessProcessor` to fire. If the LLM answers from knowledge without tool calls, these metrics never record.
+**Verdict: EMPTY.** All panels depend on `execute_tool` spans. The LLM must actually call tools (e.g. `file_system`) for `ToolEffectivenessProcessor` and `ToolUsefulnessProcessor` to fire. If the LLM answers from knowledge without tool calls, these metrics never record.
 
 **Root cause:** The agent needs to be asked questions that require tool use (e.g., "read the file at X", "list files in Y"). The LLM must decide to call a tool, which generates an `execute_tool` span that the processors pick up.
 
@@ -111,9 +118,9 @@
 | Budget Utilization | `agentic_harness_agent_context_budget_utilization_*` | `agent.context.budget_utilization` | *(nothing — instrument declared, never recorded)* | **DEAD** |
 | Compaction Events | `agentic_harness_agent_context_compactions_total` | `agent.context.compactions` | `ContextBudgetMetrics` | **NEEDS-CONTEXT** |
 | Skills Loaded Tokens | `agentic_harness_agent_context_skills_loaded_tokens_*` | `agent.context.skills_loaded_tokens` | *(nothing — instrument declared, never recorded)* | **DEAD** |
-| System Prompt Tokens | `agentic_harness_agent_context_system_prompt_tokens_*` | `agent.context.system_prompt_tokens` | `ContextBudgetMetrics` via `AgentExecutionContextFactory:137` | **LIVE** |
-| Tools Schema Tokens | `agentic_harness_agent_context_tools_schema_tokens_*` | `agent.context.tools_schema_tokens` | `ContextBudgetMetrics` via `AgentExecutionContextFactory:148` | **LIVE** (estimated) |
-| Source Tokens | `agentic_harness_agent_context_source_tokens_*` | `agent.context.source_tokens` | `ContextSourceMetrics` via `AgentExecutionContextFactory:139,150` | **LIVE** |
+| System Prompt Tokens | `agentic_harness_agent_context_system_prompt_tokens_*` | `agent.context.system_prompt_tokens` | `ContextBudgetMetrics` via `AgentExecutionContextFactory.RecordStaticContextBudget` | **LIVE** |
+| Tools Schema Tokens | `agentic_harness_agent_context_tools_schema_tokens_*` | `agent.context.tools_schema_tokens` | `ContextBudgetMetrics` via `AgentExecutionContextFactory.RecordStaticContextBudget` | **LIVE** (estimated) |
+| Source Tokens | `agentic_harness_agent_context_source_tokens_*` | `agent.context.source_tokens` | `ContextSourceMetrics` via `AgentExecutionContextFactory.RecordStaticContextBudget` | **LIVE** |
 
 **Verdict: PARTIALLY WORKING — but not for the reason previously recorded here.**
 
@@ -121,11 +128,28 @@ System prompt tokens, tools schema tokens, and source tokens fire from `AgentExe
 
 **Budget Utilization and Skills Loaded Tokens have zero production emit sites.** They are declared on `ContextBudgetMetrics` and never recorded — no amount of conversation length or skill configuration will make them appear. They were previously marked NEEDS-CONTEXT, which implies waiting would help. It will not; these need an emitter.
 
-Caveat on Tools Schema Tokens: the value is an estimate, not a measurement — `AgentExecutionContextFactory:145` uses `tools.Count * 50`.
+Caveat on Tools Schema Tokens: the value is an estimate, not a measurement — `AgentExecutionContextFactory` uses `TokenEstimationHelper.EstimateToolSchemaTokens(toolCount)`, a flat per-schema figure.
 
 ---
 
 ## Dashboard 7: Cost Analytics (`costAnalytics.json`)
+
+The shipped Cost Analytics dashboard reads PostgreSQL, not Prometheus. Its panels:
+
+| Panel | PostgreSQL source |
+|-------|-------------------|
+| Total Spend (Period), Daily Average, Projected Monthly | `sessions` |
+| Active Budgets, Budget Status | `budget_configs` |
+| Daily Cost Trend, Daily Token Trend | `daily_cost_summary` (materialized view) |
+| Cost by Model, Token Type Distribution, Top 10 Most Expensive Sessions | `sessions` |
+
+The tables come from `Infrastructure.Observability/Migrations/001_baseline_schema.sql`, and
+`PostgresObservabilityStore` writes session rows. That store is used only when
+`AppConfig:Observability:PostgresConnectionString` is set; otherwise a no-op store is registered
+(with a startup warning) and every panel stays empty.
+
+The Prometheus cost metrics the earlier version of this dashboard used still exist; no shipped panel
+here queries them now:
 
 | Panel | Prometheus Metric | Code Metric | Recorded By | Status |
 |-------|-------------------|-------------|-------------|--------|
@@ -137,7 +161,7 @@ Caveat on Tools Schema Tokens: the value is an estimate, not a measurement — `
 | Cost/Turn P50 | `agentic_harness_agent_tokens_cost_per_turn_bucket` | `agent.tokens.cost_per_turn` | `LlmTokenTrackingProcessor` | **LIVE** |
 | Daily/Weekly/Monthly Spend | `agentic_harness_agent_budget_current_spend` | `agent.budget.current_spend` | `BudgetTrackingService` | **NEEDS-BUDGET** |
 
-**Verdict: PARTIALLY WORKING.** Top-line cost metrics (total, cache savings, cost/turn) work from any LLM call. Avg Cost/Conversation denominator and budget spend panels need batch path or budget service.
+These metrics record as described (top-line cost, cache savings and cost per turn from any LLM call; the conversation denominator only on the batch path; budget spend only with the budget service).
 
 ---
 
@@ -172,9 +196,9 @@ Caveat on Tools Schema Tokens: the value is an estimate, not a measurement — `
 |-------|-------------------|-------------|-------------|--------|
 | Active Runs | `agentic_harness_agent_orchestration_runs_active` | `agent.orchestration.runs_active` | `RunConversationCommandHandler` + `AgUiRunHandler` | **LIVE** |
 | Live Connections | `agentic_harness_agent_orchestration_connections_active` | `agent.orchestration.connections_active` | `ConversationOrchestrator` + `SessionIdleCleanupService` | **LIVE** |
-| Session Health | `agentic_harness_agent_session_health_score` | `agent.session.health_score` | Observable gauge (registered externally) | **DEAD** |
+| Session Health | `agentic_harness_agent_session_health_score` | `agent.session.health_score` | `SessionHealthService` (observable gauge), fed by AgentHub's `ConversationOrchestrator` | **LIVE** (AgentHub) |
 
-**Verdict: PARTIALLY WORKING.** Both activity gauges fire. Health score gauge name is defined in `SessionConventions` but no observable gauge registration was found in the codebase — the callback that would yield measurements doesn't exist.
+**Verdict: WORKING.** Both activity gauges fire. The health score gauge is registered by `SessionHealthService` (`ISessionHealthTracker`) and reports a score for each agent a host has recorded through the tracker; AgentHub's `ConversationOrchestrator` records a success or error on each dispatch.
 
 > `agent.session.active` was removed in issue #289. Three transports incremented it while meaning three
 > different things — runs in flight, live connections, and (from AG-UI, which had no decrement it could
@@ -245,16 +269,16 @@ Caveat on Tools Schema Tokens: the value is an estimate, not a measurement — `
 | 4 | Budget Alerts | 5 | 0 | 0 | 5 | Needs BudgetTrackingService + config |
 | 5 | Content Safety | 4 | 0 | 0 | 4 | Needs content safety enabled |
 | 6 | Context Explorer | 6 | 3 | 0 | 3 | Compactions + skills need extended use |
-| 7 | Cost Analytics | 6 | 3 | 1 | 2 | Budget panels + conversation denominator |
+| 7 | Cost Analytics | 10 | — | — | — | Rebuilt on PostgreSQL; not scored here (see section 7) |
 | 8 | Mission Control | 5 | 2 | 0 | 3 | Tool errors + active conversations |
 | 9 | Observability | 2 | 0 | 0 | 2 | Needs MCP servers configured |
-| 10 | Session Audit | 2 | 1 | 0 | 1 | Health score gauge not implemented |
+| 10 | Session Audit | 2 | 2 | 0 | 0 | None (health score from AgentHub only) |
 | 11 | Session Insights | 3 | 0 | 1 | 2 | Conversation metrics = batch-only |
 | 12 | Token Audit | 4 | 4 | 0 | 0 | None |
 | 13 | Token & Cost | 3+ | 3+ | 0 | 0 | None |
 | 14 | Tool Execution | 6 | 0 | 0 | 6 | Needs tool execution spans |
 
-**Totals: ~65 panels. ~29 LIVE, ~2 PARTIAL, ~34 EMPTY.**
+**Totals (excluding Cost Analytics): ~59 panels. ~27 LIVE, ~1 PARTIAL, ~31 EMPTY.**
 
 ---
 
@@ -264,7 +288,7 @@ Caveat on Tools Schema Tokens: the value is an estimate, not a measurement — `
 These fire from `LlmTokenTrackingProcessor` (every LLM call) or observable gauges (every scrape). No action needed.
 
 ### Category B: Needs Tool Execution (Dashboards 3, 14)
-`ToolEffectivenessProcessor` and `ToolUsefulnessProcessor` only fire on `execute_tool` spans. The LLM must decide to call a registered tool. Ask questions that require file system access, calculation, or other tool capabilities.
+`ToolEffectivenessProcessor` and `ToolUsefulnessProcessor` only fire on `execute_tool` spans. The LLM must decide to call a registered tool. Ask questions that require file system access or other tool capabilities.
 
 ### Category C: Batch-Only Path (Dashboards 8 partial, 11)
 `RunConversationCommandHandler` records conversation-level aggregates (duration, turn count) but WebUI uses per-turn `ExecuteAgentTurnCommand`. Fix: add equivalent recording in `AgentTelemetryHub.DispatchTurnAsync()` or track conversation lifecycle in the hub.
@@ -272,8 +296,8 @@ These fire from `LlmTokenTrackingProcessor` (every LLM call) or observable gauge
 ### Category D: Service Not Configured (Dashboards 4, 5, 9)
 Budget, content safety, and MCP metrics need their respective services configured in `appsettings.json`. The metrics instrument code exists but the services either aren't registered or have no config to operate on.
 
-### Category E: Not Implemented (Dashboard 10 partial)
-`agent.session.health_score` — the metric name constant exists in `SessionConventions` but no `CreateObservableGauge` call registers it. Dead code.
+### Category E: Formerly Not Implemented (Dashboard 10 partial)
+`agent.session.health_score` is now live: `SessionHealthService` registers it with `CreateObservableGauge`, and it reports only for agents a host has recorded through `ISessionHealthTracker` (AgentHub's `ConversationOrchestrator` does this on every dispatch).
 
 ### Category F: Needs Extended Usage (Dashboard 6 partial)
 Context compactions and budget utilization only fire during extended conversations that exceed context limits. Normal short conversations won't trigger these.

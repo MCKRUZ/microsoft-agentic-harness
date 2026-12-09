@@ -30,25 +30,32 @@ infrastructure-as-code — without ever deploying.
 
 ## Configuration
 
-Bind under `AppConfig:AI:Iac`:
+Declare the plugin under `AppConfig:AI:Plugins:Packages` (no shipped host declares it) and bind its settings under `AppConfig:AI:Iac`:
 
 ```json
 {
-  "AI": {
-    "Iac": {
-      "Enabled": true,
-      "EnabledBackends": ["terraform", "bicep"],
-      "TerraformVersion": "1.9.5",
-      "BicepVersion": "0.30.23",
-      "CheckovVersion": "3.2.0",
-      "TfsecVersion": "1.28.11",
-      "ArmTtkVersion": "0.24",
-      "BlockingSeverity": "High",
-      "RegistryAllowlist": [
-        "registry.terraform.io",
-        "releases.hashicorp.com",
-        "mcr.microsoft.com"
-      ]
+  "AppConfig": {
+    "AI": {
+      "Plugins": {
+        "Packages": [
+          { "Name": "iac-skill", "Path": "plugins/iac-skill", "Enabled": true }
+        ]
+      },
+      "Iac": {
+        "Enabled": true,
+        "EnabledBackends": ["terraform", "bicep"],
+        "TerraformVersion": "1.9.5",
+        "BicepVersion": "0.30.23",
+        "CheckovVersion": "3.2.0",
+        "TfsecVersion": "1.28.11",
+        "ArmTtkVersion": "0.24",
+        "BlockingSeverity": "High",
+        "RegistryAllowlist": [
+          "registry.terraform.io",
+          "releases.hashicorp.com",
+          "mcr.microsoft.com"
+        ]
+      }
     }
   }
 }

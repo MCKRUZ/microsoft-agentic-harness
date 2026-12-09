@@ -4,13 +4,13 @@
 Production-grade template for a Microsoft Agent Framework agent with a full agentic harness — multi-skill agents, local plugins, MCP, tools, RAG, and knowledge graph systems — modeled after Claude Code's architecture. Built on the ApplicationTemplate Clean Architecture pattern. Designed for enterprise consumers to clone and extend.
 
 ## Stack
-- C# .NET 10, Clean Architecture, CQRS/MediatR, FluentValidation, AutoMapper
+- C# .NET 10, Clean Architecture, CQRS/MediatR, FluentValidation
 - Microsoft.Agents.AI, Microsoft.Extensions.AI, OpenAI SDK (Azure OpenAI runs on its `/openai/v1/` route)
 - MCP (Model Context Protocol) server/client — HTTP transport with JWT auth
 - EF Core with SQLite (plan state persistence), IDbContextFactory for short-lived contexts
 - Docker.DotNet (container sandbox)
-- RAG: Azure AI Search, FAISS, SQLite FTS5, ManagedCode.GraphRag
-- Knowledge Graph: Neo4j, Kuzu, PostgreSQL, Leiden community detection
+- RAG: Azure AI Search, FAISS, SQLite FTS5
+- Knowledge Graph: Neo4j, PostgreSQL, SQLite (GraphRAG), Leiden community detection
 - Governance: Polly (resilience), EWMA drift detection, JSONL audit stores
 - OpenTelemetry (Grafana + Tempo + Prometheus + Azure Monitor)
 - xUnit, Moq, coverlet
@@ -22,15 +22,15 @@ Reference implementation: `C:\CodeRepos\ApplicationTemplate` (same layer structu
 Key architectural concepts from the reference:
 - **Skills System**: Multi-skill agents with prerequisite ordering, dual mode (Managed/Injected), plugin-sourced skills
 - **Plugin System**: Local plugin declarations with manifest reading, skill + MCP server wiring, boundary governance (AllowedTools/DeniedTools/AutonomyLevel)
-- **Tool Output Compression**: MediatR pipeline behavior with content-type detection and strategy-specific compression
-- **Keyed DI Tools**: Tools registered with string keys (`"file_system"`, `"calculation_engine"`) for lazy resolution from skill declarations
-- **Agent Manifest (AGENT.md)**: Declarative agent config with tool declarations, state config, decision frameworks
+- **Tool Output Truncation**: the tool admission pipeline caps output at 50,000 chars; the rest via `tool_result_fetch`
+- **Keyed DI Tools**: Tools registered with string keys (`"file_system"`, `"document_search"`) for lazy resolution from skill declarations
+- **Agent Definition (AGENT.md)**: Declarative agent config (`AgentDefinition`): allowed tools, skills, orchestration mode
 - **MCP Server**: ASP.NET Core WebAPI exposing tools/prompts/resources via MCP protocol
 - **Factory Pattern**: AgentFactory, ChatClientFactory, AgentExecutionContextFactory for consistent agent construction
 - **MediatR Pipeline**: validation, authorization, idempotency, caching, tracing and timeout from `Application.Common`, then the AI behaviors (unhandled-exception safety net, content safety, token budget, tool output compression and others) from `Application.AI.Common`, in registration order
 - **DAG Plan Execution**: PlanExecutor orchestrates PlanGraph with bounded concurrency, checkpoint/resume via EfCorePlanStateStore, error recovery (retry/escalate/skip)
-- **Sandbox Isolation**: ProcessSandboxExecutor (Job Objects) and DockerSandboxExecutor with HMAC attestation. Closed-by-default capability model
-- **Step Executors**: Keyed DI by StepType enum — LlmCall, ToolUse, HumanGate, ConditionalBranch, SubPlanInvocation
+- **Sandbox Isolation**: ProcessSandboxExecutor (Job Objects, Windows only), DockerSandboxExecutor; HMAC attestation needs host-bound keys. Grant: all but EnvRead, enforced on bundle runs or EnforceToolInvocation
+- **Step Executors**: Keyed DI by StepType enum — LlmCall, ToolUse, HumanGate, ConditionalBranch, SubPlanInvocation, Retrieval
 - **Partial Class Pattern**: Large files split into partials by responsibility (PlanExecutor.Scheduling.cs, PlanExecutor.Recovery.cs, etc.)
 - **Skill Training Loop**: `TrainSkillCommandHandler` chains the 6 stages on the same call stack (no MediatR re-entrance inner-loop); epoch-boundary mechanisms (SlowUpdate, MetaSkillUpdate) are separate CQRS commands dispatched via `IMediator` so they get the standard pipeline (validation, audit, telemetry)
 
@@ -47,7 +47,7 @@ Key architectural concepts from the reference:
 ## Commands
 - `dotnet build src/AgenticHarness.slnx` — Build
 - `dotnet test src/AgenticHarness.slnx` — Run all tests
-- `dotnet test --collect:"XPlat Code Coverage"` — Tests with coverage
+- `dotnet test src/AgenticHarness.slnx --collect:"XPlat Code Coverage"` — Tests with coverage
 - `dotnet run --project src/Content/Presentation/Presentation.ConsoleUI` — Run console
 
 ## Verification

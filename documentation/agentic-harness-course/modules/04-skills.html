@@ -9,7 +9,7 @@
 
     <p>An <span class="term" data-definition="A large language model (LLM) is the AI engine behind agents — it reads text, reasons about it, and generates a response. Think of it as a very well-read assistant that communicates by reading and writing.">LLM</span> has a finite memory called a <span class="term" data-definition="The context window is the total amount of text an AI can 'see' at once during a conversation — like a desk that can only hold so many papers before things fall off the edges.">context window</span>. Dump everything into it and the agent drowns. Load too little and it doesn't know how to help.</p>
 
-    <p>Think of the context window as a <strong>glass jar</strong>. Every piece of information the agent needs is a colored section that takes up space. When the jar overflows, older information gets pushed out and the agent forgets.</p>
+    <p>Think of the context window as a <strong>glass jar</strong>. Every piece of information the agent needs is a colored section that takes up space. By default the harness keeps only a fixed window of recent messages, so as the conversation grows, older messages drop out and the agent forgets them.</p>
 
     <!-- Glass Jar Visual — CSS bar chart representing token allocation -->
     <div class="context-jar" style="max-width: 400px; margin: var(--space-8) auto; position: relative;">
@@ -39,7 +39,7 @@
       <div style="width: 70%; margin: 0 auto; height: 8px; background: var(--color-border); border-radius: 0 0 8px 8px;"></div>
     </div>
 
-    <p>The <span class="term" data-definition="The ContextBudgetTracker is a component that watches how many tokens have been used across all categories (skills, tools, conversation) and raises warnings when space is running low — like a fuel gauge for the agent's memory.">ContextBudgetTracker</span> is the person watching the jar. It tracks how many <span class="term" data-definition="A token is a small chunk of text (roughly 3/4 of a word) that the AI processes. Every word you send and every word the AI reads costs tokens — and tokens cost money.">tokens</span> each section uses and raises a warning when the jar is almost full.</p>
+    <p>The <span class="term" data-definition="The ContextBudgetTracker is a component that watches how many tokens have been used across all categories (skills, tools, conversation) and raises warnings when space is running low — like a fuel gauge for the agent's memory.">ContextBudgetTracker</span> is the person watching the jar. It tracks how many <span class="term" data-definition="A token is a small chunk of text (roughly 3/4 of a word) that the AI processes. Every word you send and every word the AI reads costs tokens — and tokens cost money.">tokens</span> each section uses and raises a warning when the jar is almost full. It only warns &mdash; it never removes anything itself.</p>
 
     <div class="callout callout-accent">
       <div class="callout-icon">💡</div>
@@ -73,7 +73,7 @@
       <div class="pattern-card" style="border-top: 3px solid #E74C3C;">
         <div class="pattern-icon" style="background: #E74C3C;">3</div>
         <h4 class="pattern-title">Filing Cabinet</h4>
-        <p class="pattern-desc">Reference materials, templates, and scripts. Never loaded into the context window — the agent reads these from disk only when actively working. Unbounded size.</p>
+        <p class="pattern-desc">Reference materials, templates, and scripts. Never loaded into the context window up front. The agent has a tool to read one (<code>read_skill_resource</code>), but today the skill loader does not fill these lists in, so this compartment ships empty.</p>
       </div>
     </div>
 
@@ -141,9 +141,9 @@
           <p class="tl"><strong>Runtime config &mdash; separate region.</strong></p>
           <p class="tl">Allow-list of tool names the skill may invoke.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl"><strong style="color: #E74C3C;">Compartment 3 — the filing cabinet in the back room.</strong></p>
+          <p class="tl"><strong style="color: #E74C3C;">Compartment 3 — the filing cabinet in the back room</strong> (today the skill loader leaves these lists empty).</p>
           <p class="tl">Reusable document templates the agent can fill in.</p>
-          <p class="tl">Background reading material loaded from files on disk.</p>
+          <p class="tl">Background reading material.</p>
           <p class="tl">Automation scripts the agent can run when needed.</p>
           <p class="tl">Arbitrary assets &mdash; images, configs, sample data.</p>
           <p class="tl">Plus four more regions for tool declarations, hierarchy, loading state, and computed properties.</p>
@@ -173,7 +173,7 @@
 <span class="code-line"><span class="code-property">skill_type</span>: <span class="code-string">"orchestration"</span></span>
 <span class="code-line"><span class="code-property">version</span>: <span class="code-string">"1.0.0"</span></span>
 <span class="code-line"><span class="code-property">tags</span>: [<span class="code-string">"orchestrator"</span>, <span class="code-string">"multi-agent"</span>, <span class="code-string">"coordination"</span>]</span>
-<span class="code-line"><span class="code-property">allowed-tools</span>: [<span class="code-string">"file_system"</span>, <span class="code-string">"web_search"</span>]</span>
+<span class="code-line"><span class="code-property">allowed-tools</span>: [<span class="code-string">"delegate_task"</span>]</span>
 <span class="code-line"><span class="code-comment">---</span></span>
 <span class="code-line"></span>
 <span class="code-line"><span class="code-comment"># Your Role</span></span>
@@ -196,8 +196,8 @@
         <span class="translation-label">PLAIN ENGLISH</span>
         <div class="translation-lines">
           <p class="tl">Start of the structured header (frontmatter).</p>
-          <p class="tl"><strong>Tier 1 data:</strong> The skill's name &mdash; matches the kebab-case folder it lives in.</p>
-          <p class="tl"><strong>Tier 1 data:</strong> The one-line summary that shows up in <code>list_skills</code>.</p>
+          <p class="tl"><strong>Tier 1 data:</strong> The skill's name &mdash; this is also its ID, so it must be kebab-case.</p>
+          <p class="tl"><strong>Tier 1 data:</strong> The one-line summary the agent sees on the skill&apos;s index card.</p>
           <p class="tl"><strong>Tier 1 data:</strong> Which category this skill belongs to.</p>
           <p class="tl"><strong>Tier 1 data:</strong> Type discriminator for routing.</p>
           <p class="tl"><strong>Metadata:</strong> Version pin so callers can track changes.</p>
@@ -225,78 +225,48 @@
   </div>
 
   <!-- ═══════════════════════════════════════════════════════════════
-       SCREEN 4 — The Budget Tracker + TieredContextAssembler
+       SCREEN 4 — The Budget Tracker + load_skill
        ═══════════════════════════════════════════════════════════════ -->
   <div class="screen">
     <h2>The Budget Tracker — Loading the Right Compartment</h2>
 
-    <p>Something has to decide which compartment of the briefcase to open, based on what the <span class="term" data-definition="A budget in this context is a limit on how many tokens can be used for a particular purpose. Just like a financial budget, once you spend your allocation, you have to stop or make room by removing something else.">budget</span> allows. We'll call that logic the <code>TieredContextAssembler</code> — a teaching name for the tier-loading decision. <em>(In today's code the tiering is enforced by per-tier allocations recorded in the real <code>ContextBudgetTracker</code> and composed by the agent factory; there's no single class by this name. The Tier 1 / 2 / 3 idea below is exactly what happens.)</em></p>
+    <p>Something has to decide which compartment of the briefcase to open, based on what the <span class="term" data-definition="A budget in this context is a limit on how many tokens can be used for a particular purpose. Just like a financial budget, once you spend your allocation, you have to stop or make room by removing something else.">budget</span> allows. In the harness, the agent decides for itself: it sees the index card of every skill it was given, and pulls in a skill&apos;s full folder only when it needs it, by calling the <code>load_skill</code> tool. The <code>ContextBudgetTracker</code> just keeps count.</p>
 
-    <!-- Code↔English: TieredContextAssembler -->
+    <!-- Code↔English: load_skill (on-demand skill loading) -->
     <div class="translation-block animate-in">
       <div class="translation-code">
         <span class="translation-label">CODE</span>
         <pre><code>
-<span class="code-line"><span class="code-keyword">public sealed class</span> <span class="code-function">TieredContextAssembler</span></span>
-<span class="code-line">{</span>
-<span class="code-line">    <span class="code-keyword">private const int</span> DefaultTier1MaxTokens = <span class="code-string">3000</span>;</span>
-<span class="code-line">    <span class="code-keyword">private const int</span> DefaultTier2MaxTokens = <span class="code-string">8000</span>;</span>
+<span class="code-line"><span class="code-comment">// Building the agent (AgentExecutionContextFactory + DisclosableSkillFactory):</span></span>
+<span class="code-line"><span class="code-comment">// Tier 1: each assigned skill&apos;s name and description is listed for the agent</span></span>
+<span class="code-line"><span class="code-comment">// Tier 2: each skill&apos;s full instructions are left out of the prompt</span></span>
 <span class="code-line"></span>
-<span class="code-line">    <span class="code-keyword">public</span> Task&lt;AssembledContext&gt; <span class="code-function">AssembleContextAsync</span>(</span>
-<span class="code-line">        SkillDefinition skill,</span>
-<span class="code-line">        <span class="code-keyword">string</span>? basePath = <span class="code-keyword">null</span>,</span>
-<span class="code-line">        CancellationToken cancellationToken = <span class="code-keyword">default</span>)</span>
-<span class="code-line">    {</span>
-<span class="code-line">        <span class="code-keyword">var</span> agentName = skill.Id;</span>
+<span class="code-line"><span class="code-comment">// Later, during a turn, the agent decides it needs a skill:</span></span>
+<span class="code-line"><span class="code-function">load_skill</span>(<span class="code-string">"research-agent"</span>)   <span class="code-comment">// full instructions arrive now</span></span>
+<span class="code-line"><span class="code-comment">// BudgetChargingSkill records those tokens with the budget tracker</span></span>
 <span class="code-line"></span>
-<span class="code-line">        <span class="code-comment">// Tier 1: org-level files declared in context_loading frontmatter</span></span>
-<span class="code-line">        <span class="code-keyword">var</span> tier1 = <span class="code-function">LoadTier1</span>(skill, agentName);   <span class="code-comment">// truncates oversized files at budget boundary</span></span>
-<span class="code-line">        _budgetTracker.<span class="code-function">RecordAllocation</span>(agentName, <span class="code-string">"tier1_context"</span>, tier1.TotalTokens);</span>
-<span class="code-line"></span>
-<span class="code-line">        <span class="code-comment">// Tier 2: domain/activity files — always loaded, also bounded by budget</span></span>
-<span class="code-line">        <span class="code-keyword">var</span> tier2 = <span class="code-function">LoadTier2</span>(skill, agentName);</span>
-<span class="code-line">        _budgetTracker.<span class="code-function">RecordAllocation</span>(agentName, <span class="code-string">"tier2_context"</span>, tier2.TotalTokens);</span>
-<span class="code-line"></span>
-<span class="code-line">        <span class="code-comment">// Tier 3: NEVER preloaded — just return the lookup config</span></span>
-<span class="code-line">        <span class="code-keyword">var</span> tier3 = <span class="code-function">BuildTier3Config</span>(skill);  <span class="code-comment">// returns Tier3AccessConfig with paths + fallback prompt</span></span>
-<span class="code-line"></span>
-<span class="code-line">        <span class="code-keyword">return</span> Task.<span class="code-function">FromResult</span>(<span class="code-keyword">new</span> AssembledContext(tier1, tier2, tier3, <span class="code-function">FormatPromptSection</span>(tier1, tier2, tier3)));</span>
-<span class="code-line">    }</span>
+<span class="code-line"><span class="code-comment">// Tier 3: read_skill_resource exists, but no resources are attached today</span></span>
         </code></pre>
       </div>
       <div class="translation-english">
         <span class="translation-label">PLAIN ENGLISH</span>
         <div class="translation-lines">
-          <p class="tl">Define the Assembler &mdash; it builds context from skill tiers.</p>
+          <p class="tl">This happens once, when the agent for a conversation is built.</p>
+          <p class="tl"><strong>Always open Compartment 1.</strong> The agent can see the index card of every skill it was given &mdash; and only those.</p>
+          <p class="tl"><strong>Compartment 2 stays shut for now</strong>, so the jar stays roomy.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Tier 1 has a budget cap of 3,000 tokens.</p>
-          <p class="tl">Tier 2 has a budget cap of 8,000 tokens.</p>
+          <p class="tl">Later, the agent itself decides which skill it needs.</p>
+          <p class="tl">It calls the <code>load_skill</code> tool, and that skill&apos;s full instructions are added to the conversation.</p>
+          <p class="tl">The tokens that just came in are counted against the context budget.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">The main method &mdash; "assemble context for this skill."</p>
-          <p class="tl">Takes the skill, an optional base path for resolving relative files, &hellip;</p>
-          <p class="tl">&hellip; and a cancellation token.</p>
-          <p class="tl">&nbsp;</p>
-          <p class="tl">Use the skill ID as the agent name for budget bookkeeping.</p>
-          <p class="tl">&nbsp;</p>
-          <p class="tl"><strong style="color: #3498DB;">Always open Compartment 1.</strong></p>
-          <p class="tl">Load Tier 1 files declared in the skill&apos;s context_loading config. Files that would blow the budget are truncated, not skipped.</p>
-          <p class="tl">Record the actual allocation under "tier1_context".</p>
-          <p class="tl">&nbsp;</p>
-          <p class="tl"><strong style="color: #F39C12;">Always open Compartment 2 too.</strong></p>
-          <p class="tl">Load Tier 2 files the same way. There is no &ldquo;skip Tier 2&rdquo; flag &mdash; if a skill declares Tier 2 files, they load.</p>
-          <p class="tl">Record the allocation under "tier2_context".</p>
-          <p class="tl">&nbsp;</p>
-          <p class="tl"><strong style="color: #E74C3C;">Compartment 3 never enters the jar.</strong></p>
-          <p class="tl">Return a Tier3AccessConfig with the lookup paths and an optional fallback prompt &mdash; no file content.</p>
-          <p class="tl">&nbsp;</p>
-          <p class="tl">Return the final AssembledContext bundling all three tiers plus the formatted prompt section ready to inject into the LLM&apos;s instructions.</p>
+          <p class="tl"><strong>Compartment 3:</strong> a tool to read it exists, but today the skill loader attaches nothing to it, so it ships empty.</p>
         </div>
       </div>
     </div>
 
     <!-- Group Chat: Budget negotiation -->
     <h3 style="margin-top: var(--space-10);">Behind the Scenes: The Budget Negotiation</h3>
-    <p>Here's what happens inside the system when the agent activates a skill. Three components "talk" to each other to decide what fits in the jar.</p>
+    <p>Here's what happens inside the system when the agent activates a skill. A few components "talk" to each other about what fits in the jar.</p>
 
     <div class="chat-window" id="chat-module4">
       <div class="chat-messages">
@@ -304,23 +274,23 @@
           <div class="chat-avatar" style="background: #E74C3C;">B</div>
           <div class="chat-bubble">
             <span class="chat-sender" style="color: #E74C3C;">ContextBudgetTracker</span>
-            <p>Current status: 12,000 tokens remaining out of 128,000. System prompt and Tier 1 index cards for all 3 skills (orchestrator-agent, research-agent, harness-proposer) are already loaded.</p>
+            <p>Current status: 12,000 tokens remaining out of 128,000. The system prompt, tool schemas and the index cards (name and description) for all 3 skills (orchestrator-agent, research-agent, harness-proposer) are already in.</p>
           </div>
         </div>
 
         <div class="chat-message" data-msg="1" data-sender="loader" style="display:none">
-          <div class="chat-avatar" style="background: #2ECC71;">L</div>
+          <div class="chat-avatar" style="background: #2ECC71;">A</div>
           <div class="chat-bubble">
-            <span class="chat-sender" style="color: #2ECC71;">SkillLoader</span>
-            <p>The agent just matched the user request to the "research-agent" skill. Requesting Tier 2 load.</p>
+            <span class="chat-sender" style="color: #2ECC71;">Agent</span>
+            <p>This request needs the research-agent skill. Calling <code>load_skill</code> for it.</p>
           </div>
         </div>
 
         <div class="chat-message" data-msg="2" data-sender="assembler" style="display:none">
-          <div class="chat-avatar" style="background: #3498DB;">A</div>
+          <div class="chat-avatar" style="background: #3498DB;">S</div>
           <div class="chat-bubble">
-            <span class="chat-sender" style="color: #3498DB;">TieredContextAssembler</span>
-            <p>Estimating Tier 2 for research-agent... 4,800 tokens. That includes full instructions and 3 tool declarations.</p>
+            <span class="chat-sender" style="color: #3498DB;">Skills Provider</span>
+            <p>research-agent is one of your assigned skills, so here are its full instructions: about 4,800 tokens.</p>
           </div>
         </div>
 
@@ -328,15 +298,15 @@
           <div class="chat-avatar" style="background: #E74C3C;">B</div>
           <div class="chat-bubble">
             <span class="chat-sender" style="color: #E74C3C;">ContextBudgetTracker</span>
-            <p>4,800 fits within the 12,000 remaining. Approved. Recording allocation under "skill-tier2 / research-agent".</p>
+            <p>Recording 4,800 tokens for research-agent. I only keep count &mdash; I never block a load or remove anything.</p>
           </div>
         </div>
 
         <div class="chat-message" data-msg="4" data-sender="assembler" style="display:none">
-          <div class="chat-avatar" style="background: #3498DB;">A</div>
+          <div class="chat-avatar" style="background: #3498DB;">S</div>
           <div class="chat-bubble">
-            <span class="chat-sender" style="color: #3498DB;">TieredContextAssembler</span>
-            <p>Tier 2 loaded. Tier 3 resources (2 templates, 1 reference doc) are stored as file paths only — not loaded into context.</p>
+            <span class="chat-sender" style="color: #3498DB;">Skills Provider</span>
+            <p>Done. This skill has no Tier 3 resources attached: <code>read_skill_resource</code> exists, but the skill loader does not fill in resource lists today.</p>
           </div>
         </div>
 
@@ -344,14 +314,14 @@
           <div class="chat-avatar" style="background: #E74C3C;">B</div>
           <div class="chat-bubble">
             <span class="chat-sender" style="color: #E74C3C;">ContextBudgetTracker</span>
-            <p>Updated: 7,200 tokens remaining. Warning threshold is 80% utilization (currently at ~94% used). We still have room, but the conversation is growing fast.</p>
+            <p>Updated: 7,200 tokens remaining (~94% used). My warning threshold is 80% utilization, so I log a warning. That is all I do.</p>
           </div>
         </div>
 
         <div class="chat-message" data-msg="6" data-sender="loader" style="display:none">
-          <div class="chat-avatar" style="background: #2ECC71;">L</div>
+          <div class="chat-avatar" style="background: #2ECC71;">A</div>
           <div class="chat-bubble">
-            <span class="chat-sender" style="color: #2ECC71;">SkillLoader</span>
+            <span class="chat-sender" style="color: #2ECC71;">Agent</span>
             <p>Ten turns later... the user is still going. Conversation history now uses 5,000 tokens.</p>
           </div>
         </div>
@@ -360,15 +330,15 @@
           <div class="chat-avatar" style="background: #E74C3C;">B</div>
           <div class="chat-bubble">
             <span class="chat-sender" style="color: #E74C3C;">ContextBudgetTracker</span>
-            <p>WARNING: Utilization at 98.4% &mdash; past the 80% threshold. Logging a warning event and signaling for compaction.</p>
+            <p>WARNING: Utilization at 98.4% &mdash; past the 80% threshold. Logging a warning event. I don&apos;t trim anything myself.</p>
           </div>
         </div>
 
-        <div class="chat-message" data-msg="8" data-sender="assembler" style="display:none">
-          <div class="chat-avatar" style="background: #3498DB;">A</div>
+        <div class="chat-message" data-msg="8" data-sender="harness" style="display:none">
+          <div class="chat-avatar" style="background: #3498DB;">H</div>
           <div class="chat-bubble">
-            <span class="chat-sender" style="color: #3498DB;">TieredContextAssembler</span>
-            <p>Compaction needed. Summarizing older conversation messages to free up space. This is like writing "meeting notes" instead of keeping the full transcript.</p>
+            <span class="chat-sender" style="color: #3498DB;">Harness</span>
+            <p>By default I keep only a fixed window of recent messages (<code>MaxHistoryMessages</code>), so the oldest drop out of the jar. Summarizing them instead &mdash; compaction &mdash; is opt-in. More on the next screen.</p>
           </div>
         </div>
       </div>
@@ -397,13 +367,13 @@
   <div class="screen">
     <h2>Compaction — When Memory Gets Full</h2>
 
-    <p>When the budget tracker fires a warning, the system needs to make room. <span class="term" data-definition="Compaction is the process of summarizing or removing older content from the context window to free up space for new information. Think of it as archiving old emails to make room in your inbox.">Compaction</span> summarizes older messages into shorter versions — like replacing a 30-minute meeting recording with a half-page of notes.</p>
+    <p>Compaction is opt-in: it is off unless you set <code>Compaction:MiddlewareEnabled</code> to true. Without it, the harness just keeps the fixed window of recent messages. With it on, once the conversation history reaches 85% of the context window it is configured for, <span class="term" data-definition="Compaction is the process of summarizing or removing older content from the context window to free up space for new information. Think of it as archiving old emails to make room in your inbox.">compaction</span> summarizes older messages into shorter versions — like replacing a 30-minute meeting recording with a half-page of notes.</p>
 
     <!-- Compaction flow -->
     <div class="flow-steps" style="margin: var(--space-8) 0;">
       <div class="flow-step">
         <div class="flow-step-num">1</div>
-        <p>Budget tracker detects tokens below threshold</p>
+        <p>History reaches 85% of the context window (compaction switched on)</p>
       </div>
       <div class="flow-arrow">&rarr;</div>
       <div class="flow-step">
@@ -471,8 +441,8 @@
       <!-- Q2: Agent forgetting instructions scenario -->
       <div class="quiz-question-block"
            data-correct="option-2b"
-           data-explanation-right="Exactly — when conversation history grows too large, it pushes earlier content (including skill instructions) out of the context window. This is the exact scenario compaction is designed to prevent. The budget tracker should have triggered a summary earlier."
-           data-explanation-wrong="Not quite. This is a classic context overflow symptom. As the conversation grows, older content — including the skill instructions loaded earlier — gets pushed out of the context window. The fix involves compaction: summarizing old messages to free up room for the instructions to stay visible.">
+           data-explanation-right="Exactly — when conversation history grows too large, it pushes earlier content (including skill instructions) out of the context window. That is what happens when the oldest messages fall out of the fixed history window. Switching on compaction (opt-in) would summarize them instead of dropping them."
+           data-explanation-wrong="Not quite. This is a classic context overflow symptom. As the conversation grows, older content — including the skill instructions loaded earlier — gets pushed out of the context window. One fix is to switch on compaction (it is opt-in): it summarizes old messages instead of dropping them, so what they said stays visible.">
         <h3 class="quiz-question">2. Your agent keeps forgetting its instructions mid-conversation. What is most likely happening?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="option-2a" onclick="selectOption(this)">
@@ -494,8 +464,8 @@
       <!-- Q3: What triggers compaction? -->
       <div class="quiz-question-block"
            data-correct="option-3c"
-           data-explanation-right="Exactly — the ContextBudgetTracker continuously monitors token usage. When utilization crosses the 80% warning threshold, it logs a warning and signals for compaction to make room. It is a proactive system, not reactive crash recovery."
-           data-explanation-wrong="Not quite. Compaction is triggered by the ContextBudgetTracker when utilization crosses its 80% warning threshold. It is not a user action or an error recovery — it is a planned, automatic response to the context window filling up.">
+           data-explanation-right="Exactly — compaction is opt-in (Compaction:MiddlewareEnabled defaults to false). When it is on, the compaction middleware summarizes older messages once the history reaches 85% of the configured context window. The ContextBudgetTracker only logs a warning at 80%; it does not trigger compaction."
+           data-explanation-wrong="Not quite. Compaction is opt-in and, when switched on, runs automatically once the conversation history reaches 85% of the configured context window. It is not a user action or an error recovery. With it off (the default), older messages simply drop out of the fixed history window.">
         <h3 class="quiz-question">3. What triggers the compaction process?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="option-3a" onclick="selectOption(this)">
@@ -508,7 +478,7 @@
           </button>
           <button class="quiz-option" data-value="option-3c" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
-            <span>The ContextBudgetTracker detects that utilization has crossed the 80% warning threshold</span>
+            <span>With compaction switched on (it is off by default), the conversation history reaches 85% of the configured context window</span>
           </button>
         </div>
         <div class="quiz-feedback"></div>
@@ -534,7 +504,7 @@
               <div class="dnd-zone-target">Drop here</div>
             </div>
             <div class="dnd-zone" data-correct="tier-3">
-              <p class="dnd-zone-label">Never loaded into context. Templates and references read from disk. Unbounded size.</p>
+              <p class="dnd-zone-label">Never loaded up front. A tool to read it exists, but nothing is attached today.</p>
               <div class="dnd-zone-target">Drop here</div>
             </div>
           </div>

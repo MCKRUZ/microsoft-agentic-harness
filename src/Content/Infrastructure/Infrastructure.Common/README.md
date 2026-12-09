@@ -1,31 +1,40 @@
 # Infrastructure.Common
 
-The shared HTTP infrastructure that every web endpoint in the Agentic Harness depends on. This project provides the security baseline (headers, audit logging, CORS), structured exception handling, API key validation, and the identity service contract. It is small by design -- only truly cross-cutting HTTP concerns belong here. Domain-specific infrastructure (AI, MCP, connectors, observability) lives in its own dedicated project.
+The shared HTTP infrastructure for the Agentic Harness web hosts. This project provides the security baseline (headers, audit logging, CORS), structured exception handling, API key validation, a provider-agnostic SQL connection factory, and the stub identity service. It is small by design -- only truly cross-cutting HTTP concerns belong here. Domain-specific infrastructure (AI, MCP, connectors, observability) lives in its own dedicated project.
 
-This project implements `IIdentityService` from `Application.Common` and provides middleware consumed by all Presentation hosts. `Infrastructure.APIAccess` references it for endpoint filter access, and `Presentation.Common` references it for middleware pipeline assembly.
+This project implements `IIdentityService` from `Application.Common` and provides middleware for the Presentation hosts. Only two pieces run in shipped hosts: AgentHub and ExecutionApi apply `UseSecurityHeadersMiddleware()` then `UseGlobalExceptionMiddleware()`, and the MCP server applies `SecurityHeadersMiddleware` only. `UseAllMiddleware` (DynamicCors → SecurityAudit → SecurityHeaders → GlobalException) and the endpoint filters are opt-in; no shipped host calls them. `Infrastructure.APIAccess` references this project for endpoint filter access, and `Presentation.Common` references it for middleware pipeline assembly.
 
 ## Architecture Context
+
+Shipped pipeline (AgentHub and ExecutionApi `Program.cs`; the MCP server applies only the first step):
 
 ```
 Incoming HTTP Request
         |
         v
-[SecurityAuditMiddleware]       ← Logs every request (method, path, status, IP, timing)
-        |
-        v
 [SecurityHeadersMiddleware]     ← Adds X-Frame-Options, CSP, HSTS, etc.
-        |
-        v
-[DynamicCorsMiddleware]         ← Evaluates Origin against runtime-configurable allowlist
         |
         v
 [GlobalExceptionMiddleware]     ← Maps exceptions to structured HTTP responses
         |
         v
-[Endpoint Filters]              ← HttpAuthEndpointFilter (API key) + HttpErrorEndpointFilter (413)
+Host's own pipeline (AgentHub: its own CORS policy `AgentHubCors`, its own rate limiter, auth)
         |
         v
 Application Logic (MediatR handlers)
+```
+
+Opt-in, no shipped host caller:
+
+```
+UseAllMiddleware():
+[DynamicCorsMiddleware]         ← Evaluates Origin against runtime-configurable allowlist
+[SecurityAuditMiddleware]       ← Logs every request (method, path, status, IP, timing)
+[SecurityHeadersMiddleware]
+[GlobalExceptionMiddleware]
+
+Per endpoint, via AddFilters():
+[Endpoint Filters]              ← HttpAuthEndpointFilter (API key) + HttpErrorEndpointFilter (413)
 ```
 
 **Dependency Direction:**
@@ -41,8 +50,8 @@ Presentation.Common → Infrastructure.Common → Application.Common → Domain.
 Applied to every response before the body is written. Prevents common web attacks without requiring per-endpoint configuration.
 
 ```csharp
-// Registration in Presentation middleware pipeline:
-app.UseMiddleware<SecurityHeadersMiddleware>();
+// Registration in AgentHub and ExecutionApi Program.cs:
+app.UseSecurityHeadersMiddleware();
 ```
 
 **Headers applied:**
@@ -59,7 +68,7 @@ app.UseMiddleware<SecurityHeadersMiddleware>();
 
 ### Dynamic CORS Middleware
 
-Unlike ASP.NET Core's built-in CORS (configured at startup), this middleware reads allowed origins from `IOptionsMonitor<AppConfig>` on **every request**. Configuration changes take effect immediately without restart.
+Unlike ASP.NET Core's built-in CORS (configured at startup), this middleware reads allowed origins from `IOptionsMonitor<AppConfig>` on **every request**. Configuration changes take effect immediately without restart. It is opt-in: it runs only through `UseAllMiddleware` or `UseDynamicCorsMiddleware()`, which no shipped host calls. AgentHub uses its own CORS policy (`AgentHubCors`, from `AppConfig:AgentHub:Cors:AllowedOrigins`).
 
 ```csharp
 // appsettings.json -- semicolon-separated origins
@@ -78,7 +87,7 @@ Security constraints:
 
 ### Global Exception Middleware
 
-The outermost catch-all that maps domain exceptions to structured JSON responses. Exception type determines HTTP status code:
+The catch-all that maps domain exceptions to structured JSON responses (in AgentHub and ExecutionApi it runs right after `SecurityHeadersMiddleware`). Exception type determines HTTP status code; the lookup walks the exception's base types and stops at the first match, and an exception implementing `IHttpStatusException` supplies its own status and safe message:
 
 | Exception Type | Status Code | When It Fires |
 |---------------|-------------|---------------|
@@ -86,6 +95,7 @@ The outermost catch-all that maps domain exceptions to structured JSON responses
 | `BadRequestException` | 400 | Validation failures, malformed input |
 | `UnauthorizedAccessException` | 401 | Missing/expired authentication |
 | `ForbiddenAccessException` | 403 | Authenticated but insufficient permissions |
+| `ConversationAccessDeniedException` | 403 | Caller asked for a conversation it does not own; safe message `"Forbidden."`. Has its own entry so it is not treated as its base type `UnauthorizedAccessException` (401) |
 | `EntityNotFoundException` | 404 | Resource not found |
 | `DatabaseInteractionException` | 422 | Data layer constraint violation |
 | Any other exception (Dev) | 500 | Full stack trace in response |
@@ -101,11 +111,11 @@ var filters = EndpointFilterHelper.GetAuthEndpointFilters(appConfig.Http.Authori
 app.MapGet("/api/data", handler).AddFilters(filters);
 ```
 
-When `Authorization.Enabled` is `false`, the filter passes all requests through -- no overhead.
+When `Authorization.Enabled` is `false`, the filter passes all requests through -- no overhead. The filters are opt-in: no shipped endpoint attaches them (search basis).
 
 ### Security Audit Middleware
 
-Logs a structured audit event for every request regardless of outcome. Uses `Stopwatch` for accurate timing and writes to a `finally` block so the audit is recorded even when downstream middleware throws.
+Opt-in (runs only through `UseAllMiddleware` or `UseSecurityAuditMiddleware()`, which no shipped host calls). When wired, it logs a structured audit event for every request regardless of outcome. Uses `Stopwatch` for accurate timing and writes to a `finally` block so the audit is recorded even when downstream middleware throws.
 
 Output format:
 ```
@@ -142,6 +152,8 @@ var terms = principal.HasAgreedToTerms(); // ClaimConstants.AgreedToTerms → bo
 
 ```
 Infrastructure.Common/
+├── Data/
+│   └── SqlConnectionFactory.cs             ISqlConnectionFactory over a registered DbProviderFactory
 ├── Extensions/
 │   └── ClaimExtensions.cs                  Typed claim accessors (GetUserId, IsAdmin, etc.)
 ├── Middleware/
@@ -157,25 +169,26 @@ Infrastructure.Common/
 │       └── SecurityHeadersMiddleware.cs    Defense-in-depth response headers
 ├── Services/
 │   └── IdentityService.cs                  Stub IIdentityService (replace for production)
-└── DependencyInjection.cs                  AddInfrastructureCommonDependencies()
+└── DependencyInjection.cs                  AddInfrastructureCommonDependencies(), AddSqlConnectionFactory()
 ```
 
 ## Key Types Reference
 
 | Type | Purpose | Used By |
 |------|---------|---------|
-| `DynamicCorsMiddleware` | Live-reloadable CORS origin enforcement | Presentation middleware pipeline |
-| `SecurityHeadersMiddleware` | Response security headers | Presentation middleware pipeline |
-| `SecurityAuditMiddleware` | Request audit logging | Presentation middleware pipeline |
-| `GlobalExceptionMiddleware` | Exception → JSON error response | Presentation middleware pipeline |
+| `DynamicCorsMiddleware` | Live-reloadable CORS origin enforcement | `UseAllMiddleware` (opt-in, no shipped caller) |
+| `SecurityHeadersMiddleware` | Response security headers | AgentHub, ExecutionApi, MCP server |
+| `SecurityAuditMiddleware` | Request audit logging | `UseAllMiddleware` (opt-in, no shipped caller) |
+| `GlobalExceptionMiddleware` | Exception → JSON error response | AgentHub, ExecutionApi |
 | `HttpAuthEndpointFilter` | Constant-time API key validation | Minimal API endpoints (via AddFilters) |
 | `HttpErrorEndpointFilter` | 413 → Problem Details | Minimal API endpoints (via AddFilters) |
 | `IdentityService` | Stub identity provider | Authorization pipeline |
 | `ClaimExtensions` | Typed claim accessors | `PermissionAuthHandler`, controllers |
+| `SqlConnectionFactory` (internal) | Creates connections from a registered `DbProviderFactory` and `AppConfig:AI:Rag:SqlDatabase:ConnectionString` | RAG SQL retrieval (`SafeSqlQueryExecutor`); opt-in via `AddSqlConnectionFactory(providerFactory)`, which no shipped host calls (search basis) |
 
 ## Configuration
 
-This project reads from `AppConfig:Http` for CORS and authorization:
+This project reads from `AppConfig:Http` for CORS and authorization. Both settings are read only by opt-in pieces (`DynamicCorsMiddleware`, the endpoint filters) that no shipped host wires; AgentHub's CORS origins come from `AppConfig:AgentHub:Cors:AllowedOrigins`:
 
 ```json
 {
@@ -198,11 +211,12 @@ This project reads from `AppConfig:Http` for CORS and authorization:
 This is a class library -- it doesn't run independently. Its middleware is registered by Presentation hosts:
 
 ```csharp
-// In Presentation.Common.Extensions.IApplicationBuilderExtensions:
-app.UseMiddleware<SecurityAuditMiddleware>();
-app.UseMiddleware<SecurityHeadersMiddleware>();
-app.UseMiddleware<DynamicCorsMiddleware>();
-app.UseMiddleware<GlobalExceptionMiddleware>();
+// AgentHub and ExecutionApi Program.cs (extensions from Presentation.Common):
+app.UseSecurityHeadersMiddleware();
+app.UseGlobalExceptionMiddleware();
+
+// Opt-in, no shipped host calls it:
+// app.UseAllMiddleware(); // DynamicCors → SecurityAudit → SecurityHeaders → GlobalException
 ```
 
 ```bash
@@ -220,7 +234,7 @@ dotnet run --project src/Content/Presentation/Presentation.AgentHub
 1. Create the class in the appropriate `Middleware/` subfolder
 2. Inject `RequestDelegate _next` and required services via constructor
 3. Implement `Task InvokeAsync(HttpContext context)`
-4. Register in `Presentation.Common.Extensions.IApplicationBuilderExtensions` in correct pipeline order
+4. Add a `Use...Middleware()` extension in `Presentation.Common.Extensions.IApplicationBuilderExtensions` and call it, in the right pipeline order, from each host's `Program.cs` (AgentHub, ExecutionApi). Adding it only to `UseAllMiddleware` has no effect, because no shipped host calls that method
 
 ### Replacing the Identity Service
 
@@ -230,16 +244,18 @@ dotnet run --project src/Content/Presentation/Presentation.AgentHub
 
 ### Adding a New Exception Mapping
 
-Add a new entry to `ExceptionStatusMap` in `GlobalExceptionMiddleware`:
+Add a new entry to `ExceptionStatusMap` in `GlobalExceptionMiddleware`. Each entry is a tuple of the status code and the safe message returned outside Development (`ConflictException` here stands for your own exception type):
 
 ```csharp
-[typeof(ConflictException)] = StatusCodes.Status409Conflict,
+[typeof(ConflictException)] = (StatusCodes.Status409Conflict, "The request conflicts with the current state."),
 ```
+
+Alternatively, have the exception implement `IHttpStatusException`, which supplies its own status code and safe message.
 
 ## Dependencies
 
 **Project References:**
-- `Application.Common` -- `IIdentityService`, `Result<T>`, exception hierarchy (`BadRequestException`, etc.), `HttpAuthorizationConfig`
+- `Application.Common` -- `IIdentityService`, `ISqlConnectionFactory`, `Result<T>`, exception hierarchy (`BadRequestException`, etc.); brings in `Domain.Common`, home of `HttpAuthorizationConfig`
 
 **NuGet Packages:**
 - None (this project has zero external NuGet dependencies -- it uses only ASP.NET Core framework types)

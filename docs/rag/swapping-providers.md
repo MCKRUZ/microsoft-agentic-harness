@@ -11,8 +11,10 @@ Every RAG component is behind an interface and registered via keyed DI. You can 
 
 | Provider | Config value | NuGet | Use case |
 |----------|-------------|-------|----------|
-| Azure AI Search | `AzureAISearch` | `Azure.Search.Documents` | Production — managed, scalable |
-| FAISS | `Faiss` | (in-memory) | Local dev — zero infrastructure |
+| Azure AI Search | `azure_ai_search` | `Azure.Search.Documents` | Production — managed, scalable |
+| FAISS | `faiss` | (in-memory) | Local dev — zero infrastructure |
+
+Config values are the exact lowercase DI keys shown above.
 
 ### Switching
 
@@ -22,7 +24,7 @@ Every RAG component is behind an interface and registered via keyed DI. You can 
     "AI": {
       "Rag": {
         "VectorStore": {
-          "Provider": "AzureAISearch",
+          "Provider": "azure_ai_search",
           "Endpoint": "https://my-search.search.windows.net",
           "ApiKey": "",
           "IndexName": "documents",
@@ -40,7 +42,7 @@ For local development, use FAISS (the default):
 ```json
 {
   "VectorStore": {
-    "Provider": "Faiss",
+    "Provider": "faiss",
     "IndexName": "local-index",
     "EmbeddingModel": "text-embedding-3-large",
     "EmbeddingDimensions": 3072
@@ -57,22 +59,28 @@ For local development, use FAISS (the default):
 ```csharp
 public class PineconeVectorStore : IVectorStore
 {
-    public async Task UpsertAsync(IReadOnlyList<DocumentChunk> chunks, CancellationToken ct) { ... }
-    public async Task<IReadOnlyList<RetrievalResult>> SearchAsync(
-        IReadOnlyList<float> queryEmbedding, int topK, CancellationToken ct) { ... }
-    public async Task DeleteAsync(string documentId, CancellationToken ct) { ... }
+    public Task IndexAsync(
+        IReadOnlyList<DocumentChunk> chunks, string? collectionName = null,
+        CancellationToken cancellationToken = default) { ... }
+    public Task<IReadOnlyList<RetrievalResult>> SearchAsync(
+        ReadOnlyMemory<float> queryEmbedding, int topK, string? collectionName = null,
+        CancellationToken cancellationToken = default) { ... }
+    public Task<int> DeleteAsync(
+        string documentId, string? collectionName = null,
+        CancellationToken cancellationToken = default) { ... }
+    public Task<int> DeleteFromAllCollectionsAsync(
+        string documentId, CancellationToken cancellationToken = default) { ... }
 }
 ```
 
-2. Add a new `VectorStoreProvider` enum value in `Domain.AI/RAG/Enums/VectorStoreProvider.cs`
-3. Register in `DependencyInjection.cs`:
+2. Register it under a keyed name (the default `IVectorStore` resolves the key named by `Provider`):
 
 ```csharp
 services.AddKeyedSingleton<IVectorStore>("pinecone", (sp, _) =>
     new PineconeVectorStore(sp.GetRequiredService<IOptionsMonitor<AppConfig>>()));
 ```
 
-4. Set `"Provider": "Pinecone"` in config.
+3. Set `"Provider": "pinecone"` in config.
 
 ## BM25 Store
 
@@ -83,7 +91,7 @@ services.AddKeyedSingleton<IVectorStore>("pinecone", (sp, _) =>
 | Azure AI Search | `AzureAISearchBm25Store` | Production — uses Search full-text |
 | SQLite FTS5 | `SqliteFts5Store` | Local dev — file-based, zero setup |
 
-The `VectorStoreFactory` resolves both `IVectorStore` and `IBm25Store` based on the same `Provider` config value.
+The BM25 store follows the same `VectorStore.Provider` value: `azure_ai_search` uses the Azure AI Search full-text index; any other value (including `faiss` or a custom provider) uses SQLite FTS5.
 
 ## Reranker
 
@@ -93,14 +101,13 @@ The `VectorStoreFactory` resolves both `IVectorStore` and `IBm25Store` based on 
 | Strategy | Config value | Description |
 |----------|-------------|-------------|
 | Azure Semantic | `azure_semantic` | Uses Azure AI Search semantic ranker |
-| Cross-Encoder | `cross_encoder` | HTTP call to hosted BGE-reranker |
+| Cross-Encoder | `cross_encoder` | LLM relevance scoring through `IModelRouter` (operation `reranking`) |
 | None | `none` | Identity pass-through (skip reranking) |
 
 ```json
 {
   "Reranker": {
-    "Strategy": "cross_encoder",
-    "ModelName": "BAAI/bge-reranker-v2-m3"
+    "Strategy": "cross_encoder"
   }
 }
 ```
@@ -112,28 +119,31 @@ The `VectorStoreFactory` resolves both `IVectorStore` and `IBm25Store` based on 
 
 | Strategy | Config value | Description |
 |----------|-------------|-------------|
-| Structure-Aware | `StructureAware` | Splits by document structure (headings), preserves breadcrumbs |
-| Semantic | `Semantic` | Embedding-similarity based splits |
-| Fixed Size | `FixedSize` | Token-count windows with overlap |
+| Structure-Aware | `structure_aware` (default) | Splits by document structure (headings), preserves breadcrumbs |
+| Semantic | `semantic` | Embedding-similarity based splits |
+| Fixed Size | `fixed_size` | Token-count windows with overlap |
 
-Override per-document via `IngestDocumentCommand.OverrideStrategy`.
+Override per-document via `IngestDocumentCommand.OverrideStrategy` (a `ChunkingStrategy` enum value).
 
 ## Embedding Model
 
 **Interface:** `IEmbeddingGenerator<string, Embedding<float>>` (from `Microsoft.Extensions.AI`)
 
-The embedding model is configured via `VectorStore.EmbeddingModel` and `VectorStore.EmbeddingDimensions`. The `EmbeddingService` wraps any `IEmbeddingGenerator` with batching, retry, and OTel spans.
+The embedding deployment is `AI:Embedding:Deployment`, falling back to `VectorStore.EmbeddingModel`; `VectorStore.EmbeddingDimensions` must match the index. The `EmbeddingService` wraps any `IEmbeddingGenerator` with batching, retry, and OTel spans.
 
-To use a different embedder (e.g., a local ONNX model), register your own `IEmbeddingGenerator` implementation before `AddRagDependencies()` — the RAG DI will detect the existing registration and skip the default.
+The default `IEmbeddingGenerator` is registered by `Infrastructure.AI`, not by the RAG DI. To use a different embedder (e.g., a local ONNX model), register your own `IEmbeddingGenerator<string, Embedding<float>>` after `Infrastructure.AI`'s dependencies are added — the last registration wins.
 
-## GraphRAG Provider
+## Knowledge-Graph Store
 
-**Interface:** `IGraphRagService`
+**Interface:** `IKnowledgeGraphStore`
 **Config key:** `AppConfig.AI.Rag.GraphRag.GraphProvider`
 
 | Provider | Config value | Description |
 |----------|-------------|-------------|
-| ManagedCode.GraphRag | `managed_code` | C# port of Microsoft GraphRAG |
-| Custom | `custom` | Your own implementation |
+| In-memory | `in_memory` | Development (default; `managed_code` is a legacy alias) |
+| PostgreSQL | `postgresql` | Persistent store; needs `GraphRag.ConnectionString` |
+| Neo4j | `neo4j` | Persistent store; needs `GraphRag.ConnectionString` |
+
+This is not the GraphRAG backend. `IGraphRagService` is the in-house `ManagedCodeGraphRagService`, which keeps its graph in an embedded SQLite file (`graph.db`) through `KuzuGraphBackend`, named for a planned Kuzu integration (`Rag.GraphDatabase`). To replace it, register your own `IGraphRagService` (see [graphrag-setup.md](graphrag-setup.md)).
 
 See [graphrag-setup.md](graphrag-setup.md) for detailed setup instructions.
