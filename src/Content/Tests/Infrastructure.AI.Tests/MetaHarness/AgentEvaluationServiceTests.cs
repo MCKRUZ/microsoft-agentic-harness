@@ -269,11 +269,13 @@ public partial class AgentEvaluationServiceTests : IAsyncDisposable
     }
 
     /// <summary>
-    /// With MaxEvalParallelism=2 and 4 tasks, exactly two tasks must be in flight at the
-    /// peak. Asserted via an observed-concurrency counter rather than wall-clock elapsed
-    /// time: a timing ceiling flakes on loaded CI runners (it was seen failing at ~505ms
-    /// against a 500ms bound). The counter tests the real property — concurrency level —
-    /// deterministically: peak == 2 proves it is neither sequential (>=2) nor uncapped (&lt;=2).
+    /// With MaxEvalParallelism=2 and 4 tasks, exactly two tasks must be in flight at the peak. Each agent
+    /// call holds its slot until the test releases it, and the test releases nothing until two calls are
+    /// in flight, so how fast the machine is cannot change the answer. Holding each call for a fixed
+    /// 50 ms instead (#970, #1055) failed on busy CI runners: the second task started after the first had
+    /// finished. The second agent here is deliberately slow to create, which is that runner, every run.
+    /// Peak == 2 proves the service is neither sequential (a sequential one never reaches two, and the
+    /// wait for it gives up) nor uncapped (an uncapped one puts all four in flight while they are held).
     /// </summary>
     [Fact]
     public async Task EvaluateAsync_WithParallelism2_RunsTasksConcurrently()
@@ -281,39 +283,51 @@ public partial class AgentEvaluationServiceTests : IAsyncDisposable
         var current = 0;
         var peak = 0;
         var peakLock = new object();
+        var created = 0;
+        var twoInFlight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         _agentFactoryMock
             .Setup(f => f.CreateAgentAsync(It.IsAny<AgentExecutionContext>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(() => new TestableAIAgent(async (_, ct) =>
+            .Returns(async () =>
             {
-                var inFlight = Interlocked.Increment(ref current);
-                lock (peakLock) { peak = Math.Max(peak, inFlight); }
-                try
+                if (Interlocked.Increment(ref created) == 2)
+                    await Task.Delay(TimeSpan.FromMilliseconds(300));
+                return (AIAgent)new TestableAIAgent(async (_, ct) =>
                 {
-                    // The delay widens the overlap window so two tasks are genuinely
-                    // concurrent; the assertion is on the counter, not on the clock.
-                    await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
-                    return new AgentResponse(new ChatMessage(ChatRole.Assistant, "ok"));
-                }
-                finally
-                {
-                    Interlocked.Decrement(ref current);
-                }
-            }));
+                    var inFlight = Interlocked.Increment(ref current);
+                    lock (peakLock) { peak = Math.Max(peak, inFlight); }
+                    try
+                    {
+                        if (inFlight >= 2)
+                            twoInFlight.TrySetResult();
+                        await release.Task.WaitAsync(ct);
+                        return new AgentResponse(new ChatMessage(ChatRole.Assistant, "ok"));
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref current);
+                    }
+                });
+            });
 
-        var cfg = new MetaHarnessConfig
-        {
-            MaxEvalParallelism = 2,
-            TraceDirectoryRoot = _traceRoot
-        };
-        var sut = BuildSut(cfg);
-        var candidate = BuildCandidate();
+        var sut = BuildSut(new MetaHarnessConfig { MaxEvalParallelism = 2, TraceDirectoryRoot = _traceRoot });
         var tasks = Enumerable.Range(1, 4)
             .Select(i => BuildTask($"t{i}", $"prompt {i}", pattern: null))
             .ToArray();
 
-        var result = await sut.EvaluateAsync(candidate, tasks);
+        var run = sut.EvaluateAsync(BuildCandidate(), tasks);
+        var reachedTwo = await Task.WhenAny(twoInFlight.Task, Task.Delay(TimeSpan.FromSeconds(10))) == twoInFlight.Task;
+        if (reachedTwo)
+        {
+            // Time for an uncapped service to start a third task while the first two are held. A correct
+            // service never does, however long this is, so a slow machine cannot fail the test here.
+            await Task.Delay(TimeSpan.FromMilliseconds(200));
+        }
+        release.SetResult();
+        var result = await run;
 
+        Assert.True(reachedTwo, "Two tasks were never in flight together: the service ran them one at a time.");
         Assert.Equal(1.0, result.PassRate);
         Assert.Equal(2, peak);
     }

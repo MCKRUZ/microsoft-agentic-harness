@@ -272,22 +272,35 @@ public sealed class PlanExecutorTests : IDisposable
 
     // === Scheduling: parallel ===
 
+    /// <summary>
+    /// B and C depend only on A, so they must be in flight together. Each waits until the other has
+    /// started, so their overlap does not depend on how fast the machine is: holding each for a fixed
+    /// 50 ms instead failed on busy runners whenever one finished before the other began (#970). C is
+    /// deliberately slow to start, which is that runner, every run. A sequential executor never has both
+    /// in flight; the wait then gives up, and the assertion reports a peak of 1.
+    /// </summary>
     [Fact]
     public async Task Execute_ParallelPlan_RunsIndependentStepsInParallel()
     {
         var concurrentCount = 0;
         var maxConcurrent = 0;
         var lockObj = new object();
+        var bothInFlight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         RegisterStepExecutor(StepType.LlmCall, async (step, _, ct) =>
         {
+            if (step.Name == "C")
+                await Task.Delay(TimeSpan.FromMilliseconds(300), ct);
             lock (lockObj)
             {
                 _executionOrder.Add(step.Id);
                 concurrentCount++;
                 if (concurrentCount > maxConcurrent) maxConcurrent = concurrentCount;
+                if (concurrentCount >= 2) bothInFlight.TrySetResult();
             }
-            await Task.Delay(50, ct);
+            // Well inside the plan's 10 s timeout even when B and C both wait it out one after the other.
+            if (step.Name is "B" or "C")
+                await Task.WhenAny(bothInFlight.Task, Task.Delay(TimeSpan.FromSeconds(3), ct));
             lock (lockObj) { concurrentCount--; }
             return new StepExecutionResult
             {
