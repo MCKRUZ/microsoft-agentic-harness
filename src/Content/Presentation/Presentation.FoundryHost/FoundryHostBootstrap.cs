@@ -1,5 +1,6 @@
 using Domain.AI.Agents;
 using Domain.Common.Config.Observability;
+using Microsoft.Agents.AI.Foundry.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -381,6 +382,21 @@ internal static class FoundryHostBootstrap
             AddIfPresent(overrides, readEnv, "REDIS_SECRET", "AppConfig__Cache__RedisClient__Secret");
         }
     }
+
+    /// <summary>
+    /// Creates the Responses hosting options this host passes to <c>AddFoundryResponses</c>, with the two options that
+    /// would run a turn outside its request switched off.
+    /// </summary>
+    /// <remarks>
+    /// <c>ResilientBackground</c> re-runs a recovered turn from a loop with no request, so with no owner, and
+    /// <c>SteerableConversations</c> runs a second caller's input inside the first caller's task, so as the first caller.
+    /// Called without options, the host-builder <c>AddFoundryResponses</c> reads both from the <c>ResponsesServer</c>
+    /// configuration section, where a single setting would switch them on. Passing options makes hosting apply these
+    /// values after that section, which still supplies the storage endpoint and identity Foundry binds.
+    /// </remarks>
+    /// <returns>A new options object; hosting copies it, so later changes to it have no effect.</returns>
+    internal static FoundryResponsesServerOptions CreateResponsesServerOptions() =>
+        new() { ResilientBackground = false, SteerableConversations = false };
 
     /// <summary>
     /// Resolves which agent id this deployment exposes: <c>FOUNDRY_AGENT_ID</c> when set,

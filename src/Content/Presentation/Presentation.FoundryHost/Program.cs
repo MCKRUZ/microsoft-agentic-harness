@@ -146,12 +146,12 @@ public static class Program
             var builder = AgentHost.CreateBuilder(args);
             // No session store is passed, so the framework's FoundryAgentSessionStore is used: inside Foundry it keeps
             // sessions in the platform's durable store, which survives container replacement and is shared by every
-            // instance; outside Foundry it falls back to local files under ~/.agentserver/state_stores. This is a
-            // deliberate choice, made when Agent Framework 1.29 removed the file-system store this host used to pin:
-            // a container-local store loses every session whenever Foundry replaces the container. Sessions saved by
-            // that earlier store are not read. Foundry-hosted apps must use the host-builder overload (here on AgentHost's
-            // WebApplicationBuilder) so the platform can bind response and task storage from the host's configuration.
-            builder.WebApplicationBuilder.AddFoundryResponses(agent);
+            // instance; outside Foundry it falls back to local files under ~/.agentserver/state_stores. Foundry-hosted
+            // apps must use the host-builder overload (here on AgentHost's WebApplicationBuilder) so the platform can
+            // bind response and task storage from the host's configuration; the options keep that configuration from
+            // switching on the two hosting options that would run a turn outside its request.
+            builder.WebApplicationBuilder.AddFoundryResponses(
+                agent, options: FoundryHostBootstrap.CreateResponsesServerOptions());
             builder.RegisterProtocol("responses", endpoints => endpoints.MapFoundryResponses());
 
             // AgentHost.CreateBuilder builds its OWN, separate DI container — the comment above

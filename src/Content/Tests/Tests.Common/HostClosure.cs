@@ -123,8 +123,10 @@ public static class HostClosure
     }
 
     // The shared frameworks' assemblies, by simple name: the base class library (Microsoft.NETCore.App), and
-    // ASP.NET Core plus the Microsoft.Extensions.* libraries it bundles (Microsoft.AspNetCore.App). A host
-    // ships none of them and needs no deps.json entry for them; everything else must come from its own graph.
+    // ASP.NET Core plus the Microsoft.Extensions.* libraries it bundles (Microsoft.AspNetCore.App). The two hold
+    // different names; were one in both, the base class library's copy would be the one listed. A host needs no
+    // deps.json entry for these, but may ship a newer copy of one (11.x packages bring System.Text.Json 11), which
+    // Load compares by version; everything else must come from the host's own graph.
     private static readonly Lazy<IReadOnlyDictionary<string, string>> SharedFramework = new(() =>
         new[] { "Microsoft.NETCore.App", "Microsoft.AspNetCore.App" }
             .Select(folder => PlatformAssembliesUnder(folder).Select(Path.GetDirectoryName).FirstOrDefault())

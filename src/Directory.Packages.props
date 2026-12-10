@@ -11,12 +11,20 @@
     <!-- Microsoft.Agents.AI 1.29 depends on the 11.x Microsoft.Extensions libraries (11.0.0 for this one,
          Microsoft.Extensions.AI 11.0.1) even in its net10.0 build; NU1605 if a pin is below that floor. The hosts
          still run on the .NET 10 runtime: the 11.x packages ship net10.0 builds and take precedence over the
-         10.0.x copies in the ASP.NET Core shared framework. Every Microsoft.Extensions.* package therefore sits on
-         one 11.0.x patch level (11.0.1, which carries the CVE-2026-128145 fix for the 11 line), so the hosts never
-         mix 10.x and 11.x Extensions builds of their own. Packages on their own cadence (Caching.Hybrid,
-         Http.Resilience, TimeProvider.Testing and Extensions.AI) sit at the 11.0.x release that matches; ASP.NET
-         Core and EF Core packages stay on the 10.0.x line of the runtime they ship with. PackageSkewTests check
-         every cross-assembly call against what each host actually loads. -->
+         10.0.x copies in the ASP.NET Core shared framework. The Microsoft.Extensions.* packages from the .NET
+         release train therefore sit on one 11.0.x patch level (11.0.1), so the hosts never mix 10.x and 11.x builds
+         of them; Caching.Hybrid, Http.Resilience, TimeProvider.Testing and Extensions.AI sit at the 11.0.x release
+         that matches. Three packages named Microsoft.Extensions.* are not on that train and keep their own versions:
+         Extensions.Azure and Configuration.AzureAppConfiguration (Azure SDK), and Extensions.AI.AzureAIInference,
+         whose newest release is still a 10.0.0 preview built against Extensions.AI.Abstractions 10. ASP.NET Core and
+         EF Core packages stay on the 10.0.x line of the runtime they ship with. PackageSkewTests check every
+         cross-assembly call against what each host actually loads.
+         The 11.x packages also bring System.Text.Json, System.Diagnostics.DiagnosticSource, System.Text.Encodings.Web
+         and System.IO.Pipelines 11.0.x, which the hosts ship and load in place of the runtime's 10.0.x copies, so a
+         security fix to one of those arrives by raising a package here, not by updating the runtime. They resolve to
+         11.0.1 today (System.Text.Json 11.0.0 is inside CVE-2026-128145, GHSA-jhxf-6qff-p2jg, fixed in 11.0.1); the
+         Dependency Audit workflow scans indirect packages on every dependency change and weekly, and fails if any
+         project resolves a vulnerable one. -->
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
 
     <!-- Domain.AI -->

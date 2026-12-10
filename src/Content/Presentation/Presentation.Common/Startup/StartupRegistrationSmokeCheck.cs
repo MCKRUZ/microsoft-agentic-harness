@@ -68,18 +68,7 @@ public sealed class StartupRegistrationSmokeCheck : IHostedService
     /// </exception>
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        // Startup options validation (every ValidateOnStart() binding). IHost-based hosts run
-        // IAsyncStartupValidator natively inside Host.StartAsync, but console-style hosts (ConsoleUI,
-        // EvalRunner, FoundryHost) compose a bare ServiceCollection and start hosted services
-        // manually — without this call they would never trigger it and invalid config would
-        // boot silently. This calls the same interface the host does (Microsoft.Extensions.Options
-        // 11 keeps the synchronous IStartupValidator only for compatibility). Runs first and
-        // rethrows as-is: OptionsValidationException already carries the per-property messages
-        // the operator needs.
-        if (_serviceProvider.GetService<IAsyncStartupValidator>() is { } startupValidator)
-        {
-            await startupValidator.ValidateAsync(cancellationToken).ConfigureAwait(false);
-        }
+        await ValidateStartupOptionsAsync(cancellationToken).ConfigureAwait(false);
 
         var failures = new List<string>();
 
@@ -127,6 +116,22 @@ public sealed class StartupRegistrationSmokeCheck : IHostedService
 
     /// <inheritdoc />
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    private async Task ValidateStartupOptionsAsync(CancellationToken cancellationToken)
+    {
+        // Startup options validation (every ValidateOnStart() binding). IHost-based hosts run
+        // IAsyncStartupValidator natively inside Host.StartAsync, but console-style hosts (ConsoleUI,
+        // EvalRunner, FoundryHost) compose a bare ServiceCollection and start hosted services
+        // manually — without this call they would never trigger it and invalid config would
+        // boot silently. This calls the same interface the host does (Microsoft.Extensions.Options
+        // 11 keeps the synchronous IStartupValidator only for compatibility). Runs first and
+        // rethrows as-is: OptionsValidationException already carries the per-property messages
+        // the operator needs.
+        if (_serviceProvider.GetService<IAsyncStartupValidator>() is { } startupValidator)
+        {
+            await startupValidator.ValidateAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
 
     private void CheckOptions<TOptions>(List<string> failures, string label)
         where TOptions : class
