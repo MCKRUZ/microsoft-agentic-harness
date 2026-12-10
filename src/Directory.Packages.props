@@ -7,10 +7,13 @@
   <ItemGroup>
 
     <!-- Domain layer -->
-    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.9" />
-    <!-- 10.0.12 is the floor Microsoft.Agents.AI 1.24 and Microsoft.Extensions.AI 10.10 require
-         (NU1605 otherwise); the other Microsoft.Extensions.* pins are not forced up and stay put. -->
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.12" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.16" />
+    <!-- Microsoft.Agents.AI and Microsoft.Extensions.AI set a floor on this package (10.0.12 for
+         Agents.AI 1.24; NU1605 if a pin is below it). Every Microsoft.Extensions.* and ASP.NET Core
+         package that ships with the .NET 10 runtime (the 10.0.x line) sits on one patch level so the
+         hosts do not mix 10.0.x builds. Packages released on their own cadence (Caching.Hybrid and
+         Extensions.AI on 10.x minors, Microsoft.Extensions.Azure on 1.x) are versioned separately. -->
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
 
     <!-- Domain.AI -->
     <PackageVersion Include="Microsoft.Agents.AI.Abstractions" Version="1.24.0" />
@@ -18,27 +21,27 @@
 
     <!-- Application layer -->
     <PackageVersion Include="Azure.Identity" Version="1.21.0" />
-    <PackageVersion Include="Microsoft.Extensions.Azure" Version="1.14.0" />
-    <PackageVersion Include="FluentValidation" Version="12.1.1" />
-    <PackageVersion Include="FluentValidation.DependencyInjectionExtensions" Version="12.1.1" />
+    <PackageVersion Include="Microsoft.Extensions.Azure" Version="1.14.1" />
+    <PackageVersion Include="FluentValidation" Version="12.2.0" />
+    <PackageVersion Include="FluentValidation.DependencyInjectionExtensions" Version="12.2.0" />
     <PackageVersion Include="MediatR" Version="12.4.1" />
-    <PackageVersion Include="Microsoft.Extensions.Caching.Hybrid" Version="10.1.0" />
-    <PackageVersion Include="Microsoft.Extensions.Caching.Memory" Version="10.0.9" />
-    <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.9" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.9" />
-    <PackageVersion Include="Microsoft.Extensions.Options" Version="10.0.10" />
-    <PackageVersion Include="OpenTelemetry" Version="1.18.0" />
+    <PackageVersion Include="Microsoft.Extensions.Caching.Hybrid" Version="10.11.1" />
+    <PackageVersion Include="Microsoft.Extensions.Caching.Memory" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Options" Version="10.0.16" />
+    <PackageVersion Include="OpenTelemetry" Version="1.21.0" />
 
     <!-- Application.AI.Common -->
     <PackageVersion Include="Azure.AI.Agents.Persistent" Version="1.0.0" />
     <PackageVersion Include="Microsoft.Agents.AI" Version="1.24.0" />
     <PackageVersion Include="Microsoft.Agents.AI.Workflows" Version="1.24.0" />
     <PackageVersion Include="Microsoft.Extensions.AI" Version="10.10.0" />
-    <PackageVersion Include="Microsoft.Extensions.Caching.Abstractions" Version="10.0.12" />
+    <PackageVersion Include="Microsoft.Extensions.Caching.Abstractions" Version="10.0.16" />
 
     <!-- Infrastructure layer -->
     <PackageVersion Include="Ardalis.GuardClauses" Version="5.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.Http" Version="10.0.9" />
+    <PackageVersion Include="Microsoft.Extensions.Http" Version="10.0.16" />
 
     <!-- Infrastructure.AI.Governance -->
     <!-- Held at 3.0.2: AgentGovernance 4.0.0 makes PolicyEngine.Evaluate reject non-DID
@@ -49,23 +52,26 @@
     <PackageVersion Include="Microsoft.AgentGovernance" Version="3.0.2" />
 
     <!-- Infrastructure.AI.KnowledgeGraph -->
-    <PackageVersion Include="Neo4j.Driver" Version="6.2.1" />
+    <PackageVersion Include="Neo4j.Driver" Version="6.5.1" />
 
     <!-- Infrastructure.AI.RAG -->
+    <!-- Held at 12.0.0: 12.1.0 raises System.ClientModel to 1.17 (via Azure.Core 1.65), which breaks
+         OpenAI 2.14. Reason and the other held packages at Microsoft.OpenTelemetry below. -->
     <PackageVersion Include="Azure.Search.Documents" Version="12.0.0" />
-    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.5" />
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <!-- Transitive security pin: Microsoft.Data.Sqlite / EF Core Sqlite pull the native
-         SQLitePCLRaw.lib.e_sqlite3 2.1.11, whose embedded SQLite (< 3.50.2) is vulnerable
-         to CVE-2025-6965 (GHSA-2m69-gcr7-jv3q, High). The lib package re-versions to match
-         SQLite, so 3.50.3 is the patched native build (consumed alongside the existing
+         SQLitePCLRaw.lib.e_sqlite3 through the 2.1.x bundle (2.1.11 when this pin was added),
+         whose embedded SQLite below 3.50.2 is vulnerable to CVE-2025-6965 (GHSA-2m69-gcr7-jv3q,
+         High). The lib package now versions by SQLite release, so this pin keeps the native build
+         at or above 3.50.2 whichever 2.1.x bundle EF Core names (consumed alongside the existing
          2.1.x core/provider/bundle — the C API surface is unchanged). -->
-    <PackageVersion Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.50.3" />
+    <PackageVersion Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.53.3" />
 
     <!-- Infrastructure.AI -->
     <PackageVersion Include="Docker.DotNet" Version="3.125.15" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.5" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.5" />
-    <PackageVersion Include="Polly.Core" Version="8.5.2" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.16" />
+    <PackageVersion Include="Polly.Core" Version="8.9.1" />
     <!-- Cron parsing + timezone-aware next-occurrence for the recurring-schedule seam (#593).
          The library Hangfire itself uses internally; project-avatar already depends on Hangfire,
          so this is a proven quantity for that consumer. Pulls in nothing else. -->
@@ -84,50 +90,62 @@
     <PackageVersion Include="Microsoft.Agents.AI.Foundry.Hosting" Version="1.24.0-preview.261006.1" />
     <PackageVersion Include="Azure.AI.Projects" Version="3.0.0-beta.3" />
     <PackageVersion Include="Microsoft.Extensions.AI.AzureAIInference" Version="10.0.0-preview.1.25559.3" />
-    <PackageVersion Include="Microsoft.Security.AntiSSRF" Version="1.0.0" />
+    <PackageVersion Include="Microsoft.Security.AntiSSRF" Version="1.0.1" />
 
     <!-- Infrastructure.AI.Evaluation -->
-    <PackageVersion Include="YamlDotNet" Version="18.0.0" />
+    <PackageVersion Include="YamlDotNet" Version="18.1.1" />
 
     <!-- Infrastructure.AI Prompt Registry (Sub-phase 5.3) -->
     <!-- 7.0+ patches multiple critical/high CVEs (GHSA-5wr9-m6jw-xx44 etc). -->
-    <PackageVersion Include="Scriban" Version="7.2.3" />
+    <PackageVersion Include="Scriban" Version="7.6.1" />
 
     <!-- Infrastructure.AI.MCP -->
     <!-- 2.x: Microsoft.Agents.AI.Foundry.Hosting 1.24 requires ModelContextProtocol 2.2.0, and NuGet would
          otherwise run FoundryHost on 2.x under code compiled against 1.4.1 (a binary swap the compiler cannot
          see). The whole solution is on 2.2.0 so the MCP client and server test suites run against what ships. -->
     <PackageVersion Include="ModelContextProtocol" Version="2.2.0" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.9" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
 
     <!-- Infrastructure.AI.MCPServer -->
     <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.2.0" />
-    <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.5" />
+    <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
+    <!-- Transitive security pin: Microsoft.IdentityModel.Tokens 8.x (brought by JwtBearer here and by
+         Microsoft.Identity.Web in Presentation.Common) pulls Microsoft.Bcl.Cryptography 10.0.2, inside
+         CVE-2026-128145 (GHSA-jhxf-6qff-p2jg, High, denial of service; affects 10.0.0-10.0.15, fixed in
+         10.0.16). Transitive pinning is off, so every project where IdentityModel enters (Infrastructure.AI.MCPServer,
+         Presentation.Common, Infrastructure.APIAccess.Tests) references it directly. Remove those references
+         once IdentityModel.Tokens depends on 10.0.16 or later. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
 
     <!-- Infrastructure.APIAccess -->
-    <PackageVersion Include="Asp.Versioning.Http" Version="10.0.0" />
-    <PackageVersion Include="Asp.Versioning.Mvc.ApiExplorer" Version="10.0.0" />
+    <PackageVersion Include="Asp.Versioning.Http" Version="10.2.3" />
+    <PackageVersion Include="Asp.Versioning.Mvc.ApiExplorer" Version="10.2.1" />
     <PackageVersion Include="CorrelationId" Version="3.0.1" />
-    <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="10.2.0" />
-    <PackageVersion Include="Swashbuckle.AspNetCore.SwaggerGen" Version="10.1.0" />
-    <!-- Transitive security pin: Swashbuckle.AspNetCore.SwaggerGen 10.1.0 pulls
-         Microsoft.OpenApi 2.3.0, which is vulnerable to a high-severity parsing DoS
-         via circular schema references (GHSA-v5pm-xwqc-g5wc, affects <= 2.7.4).
-         2.9.0 is the latest patched 2.x, staying within Swashbuckle's 2.x major.
+    <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="10.11.1" />
+    <PackageVersion Include="Swashbuckle.AspNetCore.SwaggerGen" Version="10.3.1" />
+    <!-- Transitive floor: Swashbuckle.AspNetCore.SwaggerGen 10.1.0 pulled Microsoft.OpenApi 2.3.0, inside a
+         high-severity parsing DoS via circular schema references (GHSA-v5pm-xwqc-g5wc, affects <= 2.7.4).
+         Swashbuckle 10.3.1 declares 2.7.5, just past it; the pin keeps the resolved version on a newer 2.x
+         patch rather than on the edge of the advisory, and stays within Swashbuckle's 2.x major.
          Pinned via an explicit PackageReference in Infrastructure.APIAccess (the sole
          direct Swashbuckle consumer); downstream projects inherit it transitively. -->
-    <PackageVersion Include="Microsoft.OpenApi" Version="2.9.0" />
+    <PackageVersion Include="Microsoft.OpenApi" Version="2.13.1" />
 
     <!-- Infrastructure.Observability -->
-    <PackageVersion Include="Npgsql" Version="10.0.3" />
-    <PackageVersion Include="Npgsql.OpenTelemetry" Version="10.0.3" />
+    <PackageVersion Include="Npgsql" Version="10.0.4" />
+    <PackageVersion Include="Npgsql.OpenTelemetry" Version="10.0.4" />
+    <!-- Held at 1.9.0: 1.10.0 raises System.ClientModel to 1.16 (via Azure.Core 1.63), which breaks
+         OpenAI 2.14. Reason at Microsoft.OpenTelemetry below. -->
     <PackageVersion Include="Azure.Monitor.OpenTelemetry.Exporter" Version="1.9.0" />
-    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.18.0" />
-    <!-- The Prometheus exporter has no stable release at any version; 1.18.0-beta.1 is the
-         build that pairs with OpenTelemetry 1.18.0 (it constrains OpenTelemetry to
-         [1.18.0, 2.0.0)). Keep this in lockstep with the OpenTelemetry version above. -->
-    <PackageVersion Include="OpenTelemetry.Exporter.Prometheus.AspNetCore" Version="1.18.0-beta.1" />
-    <!-- Microsoft Agent 365 trace export, and what sets the OpenTelemetry 1.18.0 floor above.
+    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
+    <!-- The Prometheus exporter has no stable release at any version; 1.21.0-beta.1 is the
+         build that pairs with OpenTelemetry 1.21.0 (it constrains OpenTelemetry to
+         [1.21.0, 2.0.0)). Keep this in lockstep with the OpenTelemetry version above. -->
+    <PackageVersion Include="OpenTelemetry.Exporter.Prometheus.AspNetCore" Version="1.21.0-beta.1" />
+    <!-- Microsoft Agent 365 trace export. Held at 1.1.0 with Azure.Monitor.OpenTelemetry.Exporter 1.9.0 and
+         Azure.Search.Documents 12.0.0: their next versions raise System.ClientModel to 1.16+, which renamed
+         AsyncStreamingClientResult, a type OpenAI 2.14 still calls (PackageSkewTests caught it). They move
+         with the OpenAI 2.15 upgrade that Agent Framework 1.29 brings.
          Entered through UseMicrosoftOpenTelemetry, narrowed to the Agent 365 target alone with every
          bundled instrumentation explicitly disabled — this repo composes exporters and
          instrumentation itself through ITelemetryConfigurator, so the distro must contribute only
@@ -140,7 +158,7 @@
     <PackageVersion Include="AspNetCore.HealthChecks.Azure.Storage.Blobs" Version="9.0.0" />
     <!-- Only Presentation.AuditArchiver references this directly (#416); transitive pinning is off, so the
          health-check package elsewhere keeps the version it brings. -->
-    <PackageVersion Include="Azure.Storage.Blobs" Version="12.29.2" />
+    <PackageVersion Include="Azure.Storage.Blobs" Version="12.30.2" />
     <PackageVersion Include="AspNetCore.HealthChecks.AzureKeyVault" Version="9.0.0" />
     <PackageVersion Include="AspNetCore.HealthChecks.Publisher.ApplicationInsights" Version="9.0.0" />
     <PackageVersion Include="AspNetCore.HealthChecks.Redis" Version="9.0.0" />
@@ -150,53 +168,46 @@
     <!-- Transitive pin: AspNetCore.HealthChecks.UI pulls KubernetesClient 15.0.1.
          17.0.14+ patches GHSA-w7r3-mgwf-4mqq. -->
     <PackageVersion Include="KubernetesClient" Version="19.0.2" />
-    <PackageVersion Include="Azure.Extensions.AspNetCore.Configuration.Secrets" Version="1.4.0" />
-    <PackageVersion Include="Microsoft.Extensions.Caching.StackExchangeRedis" Version="10.0.9" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration.AzureAppConfiguration" Version="8.1.0" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration.UserSecrets" Version="10.0.9" />
-    <PackageVersion Include="Microsoft.AspNetCore.SpaProxy" Version="10.0.0" />
+    <PackageVersion Include="Azure.Extensions.AspNetCore.Configuration.Secrets" Version="1.5.2" />
+    <PackageVersion Include="Microsoft.Extensions.Caching.StackExchangeRedis" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.AzureAppConfiguration" Version="8.6.1" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.UserSecrets" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.AspNetCore.SpaProxy" Version="10.0.16" />
     <!--
-      4.14.2 (not 4.11.0) because its Microsoft.Identity.Web.TokenCache dependency moved
-      System.Security.Cryptography.Xml from 10.0.7 to the patched 10.0.10. 10.0.0-10.0.9 carry five
-      HIGH advisories (CVE-2026-47302, -47304, -50525, -50527, -50648). Fixing it here rather than
-      pinning the transitive package keeps the graph honest: there is no direct dependency on
-      System.Security.Cryptography.Xml to explain. Do not lower this below 4.14.2.
+      4.19.0 because its Microsoft.Identity.Web.TokenCache dependency brings System.Security.Cryptography.Xml
+      and .Pkcs 10.0.13 on net10.0. 10.0.0-10.0.9 carry five HIGH advisories (CVE-2026-47302, -47304, -50525,
+      -50527, -50648) and 10.0.10-10.0.12 carry four more fixed in 10.0.13 (CVE-2026-84008 for Pkcs;
+      CVE-2026-96958, -96959 and -96960 for Xml). Fixing it here rather than pinning the transitive packages
+      keeps the graph honest: there is no direct dependency on either to explain. Do not lower this below 4.19.0
+      without restoring direct pins of both packages at 10.0.13 or later in Presentation.Common.
     -->
-    <PackageVersion Include="Microsoft.Identity.Web" Version="4.14.2" />
-    <!--
-      Pinned directly because 4.14.2 (latest Microsoft.Identity.Web) still resolves these two to 10.0.10,
-      which carries the advisories fixed in 10.0.13 (CVE-2026-84008 for Pkcs; CVE-2026-96958, -96959 and
-      -96960 for Xml). Presentation.Common references them so every host that uses it gets 10.0.13. Remove
-      the pins, and the matching PackageReference lines, once Microsoft.Identity.Web depends on 10.0.13 or later.
-    -->
-    <PackageVersion Include="System.Security.Cryptography.Xml" Version="10.0.13" />
-    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />
-    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.18.0" />
-    <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.18.0" />
-    <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.18.0" />
-    <PackageVersion Include="OpenTelemetry.Instrumentation.Runtime" Version="1.18.0" />
+    <PackageVersion Include="Microsoft.Identity.Web" Version="4.19.0" />
+    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.Runtime" Version="1.21.0" />
 
     <!-- Presentation.ConsoleUI / Presentation.LoggerUI / Presentation.EvalRunner -->
-    <PackageVersion Include="Spectre.Console" Version="0.55.2" />
+    <PackageVersion Include="Spectre.Console" Version="0.57.2" />
 
     <!-- Structured file logging (Presentation.AgentHub) -->
     <PackageVersion Include="Serilog.AspNetCore" Version="9.0.0" />
     <PackageVersion Include="Serilog.Sinks.File" Version="6.0.0" />
-    <PackageVersion Include="Serilog.Formatting.Compact" Version="3.0.0" />
+    <PackageVersion Include="Serilog.Formatting.Compact" Version="3.1.0" />
 
     <!-- Testing -->
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.5" />
-    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.1.0" />
-    <PackageVersion Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Playwright" Version="1.51.0" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.11.1" />
+    <PackageVersion Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Playwright" Version="1.65.2" />
     <PackageVersion Include="coverlet.collector" Version="6.0.4" />
-    <PackageVersion Include="FluentAssertions" Version="8.3.0" />
-    <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.5" />
-    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
-    <PackageVersion Include="Moq" Version="4.20.72" />
+    <PackageVersion Include="FluentAssertions" Version="8.11.0" />
+    <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.2" />
+    <PackageVersion Include="Moq" Version="4.21.0" />
     <PackageVersion Include="Testcontainers" Version="4.17.0" />
     <PackageVersion Include="xunit" Version="2.9.3" />
-    <PackageVersion Include="Xunit.SkippableFact" Version="1.5.23" />
+    <PackageVersion Include="Xunit.SkippableFact" Version="1.5.85" />
     <!--
       3.1.5, not 3.1.0, because of a double-dispose bug in this package — NOT in the test platform,
       despite the stack (issue #263). CI failed once with a NullReferenceException thrown from the
@@ -208,7 +219,7 @@
       verdict is that the regression came from this package and was fixed in 3.1.3. One honest
       caveat: they attribute it to 3.1.1 and this repo was on 3.1.0, so our occurrence may not be the
       same instance. 3.1.5 clears the known one either way.
-      Deliberately NOT paired with a Microsoft.NET.Test.Sdk bump. The fix is here, and 17.13 -> 18.x
+      Deliberately NOT paired with a Microsoft.NET.Test.Sdk bump. The fix is here, and 17.x -> 18.x
       is a major platform change whose blast radius includes coverlet.collector 6.0.4 (unchanged) —
       whose failure mode is silently empty coverage, which nothing in CI would notice. That upgrade
       deserves its own change, judged on its own evidence.

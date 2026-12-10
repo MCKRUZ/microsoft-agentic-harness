@@ -68,8 +68,8 @@
 
     <!-- Auth -->
     <PackageReference Include="Microsoft.Identity.Web" />
-    <PackageReference Include="System.Security.Cryptography.Xml" />
-    <PackageReference Include="System.Security.Cryptography.Pkcs" />
+    <!-- Security pin for a transitive dependency; reason in Directory.Packages.props. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
 
     <!-- Azure config sources -->
     <PackageReference Include="Azure.Identity" />
