@@ -143,6 +143,27 @@ public sealed class FileAgentSessionStoreTests : IDisposable
     }
 
     [Fact]
+    public void DeleteSessionsNotSavedSince_OneFileCannotBeDeleted_TheOthersStillGo()
+    {
+        // A reader holding one expired file open (on Windows, without FileShare.Delete) must not stop the sweep: the
+        // file it could not delete waits for the next one, the rest go now.
+        Directory.CreateDirectory(_root);
+        var held = Path.Combine(_root, new string('d', 64) + ".json");
+        var free = Path.Combine(_root, new string('e', 64) + ".json");
+        foreach (var file in new[] { held, free })
+        {
+            File.WriteAllText(file, "{}");
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-100));
+        }
+
+        using var reader = new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var sweep = () => new FileAgentSessionStore(_root).DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow.AddDays(-90), CancellationToken.None);
+
+        sweep.Should().NotThrow();
+        File.Exists(free).Should().BeFalse();
+    }
+
+    [Fact]
     public void DeleteSessionsNotSavedSince_RootNotCreatedYet_DeletesNothing()
     {
         new FileAgentSessionStore(_root).DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow, CancellationToken.None).Should().Be(0);

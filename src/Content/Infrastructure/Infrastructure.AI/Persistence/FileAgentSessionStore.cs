@@ -170,14 +170,26 @@ public sealed class FileAgentSessionStore : AgentSessionStore
                 continue;
 
             // Re-read: a save renames a fresh file over this name, and that file must survive.
-            if (File.Exists(file) && File.GetLastWriteTimeUtc(file) < cutoff.UtcDateTime)
-            {
-                File.Delete(file);
+            if (File.Exists(file) && File.GetLastWriteTimeUtc(file) < cutoff.UtcDateTime && TryDelete(file))
                 deleted++;
-            }
         }
 
         return deleted;
+    }
+
+    // A file another process holds open, or one the process may not delete, waits for the next sweep instead of ending
+    // this one.
+    private static bool TryDelete(string file)
+    {
+        try
+        {
+            File.Delete(file);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private string GetSessionPath(AgentSessionStoreKey key) => Path.Combine(RootDirectory, HashKey(key) + ".json");
