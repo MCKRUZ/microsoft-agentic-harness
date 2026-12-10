@@ -20,6 +20,7 @@ internal sealed class AgentSessionRetentionService : PeriodicSweepService
     private readonly FileAgentSessionStore _store;
     private readonly IOptionsMonitor<AppConfig> _config;
     private readonly TimeProvider _timeProvider;
+    private readonly ILogger<AgentSessionRetentionService> _logger;
 
     /// <summary>Initializes a new <see cref="AgentSessionRetentionService"/>.</summary>
     /// <param name="store">The session store whose files are swept.</param>
@@ -38,6 +39,7 @@ internal sealed class AgentSessionRetentionService : PeriodicSweepService
         _store = store;
         _config = config;
         _timeProvider = timeProvider;
+        _logger = logger;
     }
 
     /// <inheritdoc />
@@ -52,7 +54,13 @@ internal sealed class AgentSessionRetentionService : PeriodicSweepService
     protected override Task<int> SweepAsync(TimeSpan gracePeriod, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(gracePeriod, RetentionPeriodConfig.MinimumRetainFor);
-        return Task.FromResult(_store.DeleteSessionsNotSavedSince(_timeProvider.GetUtcNow() - gracePeriod, cancellationToken));
+        var result = _store.DeleteSessionsNotSavedSince(_timeProvider.GetUtcNow() - gracePeriod, cancellationToken);
+        if (result.Skipped > 0)
+            _logger.LogWarning(
+                "Agent session retention could not delete {Count} expired session file(s); the next sweep retries them.",
+                result.Skipped);
+
+        return Task.FromResult(result.Deleted);
     }
 
     /// <inheritdoc />

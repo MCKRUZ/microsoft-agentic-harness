@@ -156,13 +156,14 @@ public sealed class FileAgentSessionStore : AgentSessionStore
     /// </remarks>
     /// <param name="cutoff">Files last written before this instant are deleted.</param>
     /// <param name="cancellationToken">Stops between files.</param>
-    /// <returns>How many files were deleted.</returns>
-    public int DeleteSessionsNotSavedSince(DateTimeOffset cutoff, CancellationToken cancellationToken)
+    /// <returns>How many expired files were deleted, and how many could not be and wait for the next sweep.</returns>
+    public SweepResult DeleteSessionsNotSavedSince(DateTimeOffset cutoff, CancellationToken cancellationToken)
     {
         if (!Directory.Exists(RootDirectory))
-            return 0;
+            return default;
 
         var deleted = 0;
+        var skipped = 0;
         foreach (var file in Directory.EnumerateFiles(RootDirectory, "*", TopLevelNoLinks))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -170,12 +171,25 @@ public sealed class FileAgentSessionStore : AgentSessionStore
                 continue;
 
             // Re-read: a save renames a fresh file over this name, and that file must survive.
-            if (File.Exists(file) && File.GetLastWriteTimeUtc(file) < cutoff.UtcDateTime && TryDelete(file))
+            if (!File.Exists(file) || File.GetLastWriteTimeUtc(file) >= cutoff.UtcDateTime)
+                continue;
+
+            if (TryDelete(file))
                 deleted++;
+            else
+                skipped++;
         }
 
-        return deleted;
+        return new SweepResult(deleted, skipped);
     }
+
+    /// <summary>What one <see cref="DeleteSessionsNotSavedSince"/> call did.</summary>
+    /// <param name="Deleted">Expired files deleted.</param>
+    /// <param name="Skipped">
+    /// Expired files that could not be deleted (held open by another process, or not deletable by this one); the next
+    /// sweep tries them again.
+    /// </param>
+    public readonly record struct SweepResult(int Deleted, int Skipped);
 
     // A file another process holds open, or one the process may not delete, waits for the next sweep instead of ending
     // this one.

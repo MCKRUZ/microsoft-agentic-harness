@@ -114,9 +114,9 @@ public sealed class FileAgentSessionStoreTests : IDisposable
         File.SetLastWriteTimeUtc(Directory.GetFiles(_root).Single(), DateTime.UtcNow.AddDays(-100));
         await store.SaveSessionAsync(_agent, Key("recent"), await SessionWithConversation("recent"));
 
-        var deleted = store.DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow.AddDays(-90), CancellationToken.None);
+        var result = store.DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow.AddDays(-90), CancellationToken.None);
 
-        deleted.Should().Be(1);
+        result.Should().Be(new FileAgentSessionStore.SweepResult(Deleted: 1, Skipped: 0));
         (await store.GetSessionAsync(_agent, Key("old"))).Should().BeNull();
         Marker(await store.GetSessionAsync(_agent, Key("recent"))).Should().Be("recent");
     }
@@ -135,9 +135,9 @@ public sealed class FileAgentSessionStoreTests : IDisposable
             File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-100));
         }
 
-        var deleted = new FileAgentSessionStore(_root).DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow.AddDays(-90), CancellationToken.None);
+        var result = new FileAgentSessionStore(_root).DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow.AddDays(-90), CancellationToken.None);
 
-        deleted.Should().Be(1);
+        result.Deleted.Should().Be(1);
         File.Exists(leftover).Should().BeFalse();
         foreign.Should().OnlyContain(f => File.Exists(f));
     }
@@ -157,16 +157,19 @@ public sealed class FileAgentSessionStoreTests : IDisposable
         }
 
         using var reader = new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var sweep = () => new FileAgentSessionStore(_root).DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow.AddDays(-90), CancellationToken.None);
+        var result = new FileAgentSessionStore(_root).DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow.AddDays(-90), CancellationToken.None);
 
-        sweep.Should().NotThrow();
         File.Exists(free).Should().BeFalse();
+        // Elsewhere an open file can be deleted, so only Windows shows the skip; there it must be counted, not lost.
+        result.Should().Be(OperatingSystem.IsWindows()
+            ? new FileAgentSessionStore.SweepResult(Deleted: 1, Skipped: 1)
+            : new FileAgentSessionStore.SweepResult(Deleted: 2, Skipped: 0));
     }
 
     [Fact]
     public void DeleteSessionsNotSavedSince_RootNotCreatedYet_DeletesNothing()
     {
-        new FileAgentSessionStore(_root).DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow, CancellationToken.None).Should().Be(0);
+        new FileAgentSessionStore(_root).DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow, CancellationToken.None).Should().Be(default(FileAgentSessionStore.SweepResult));
     }
 
     [Fact]
