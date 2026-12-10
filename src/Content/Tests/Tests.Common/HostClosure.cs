@@ -15,8 +15,16 @@ namespace Tests.Common;
 /// skew is a property of one host's dependency graph, so the question has to be asked of that graph. This
 /// loads the host's own build output into a private <see cref="AssemblyLoadContext"/> that resolves
 /// through the host's <c>deps.json</c>, so a reference between two of its assemblies binds to the version
-/// the host would pick, and a framework reference falls through to the shared framework as it would at run
-/// time.
+/// the host would pick.
+/// </para>
+/// <para>
+/// The shared frameworks' assemblies are loaded into the same context, and for each name the higher version
+/// of the host's copy and the framework's copy wins, as the runtime host decides it. One context matters
+/// because the runtime keeps one copy of each assembly: when a host ships a newer copy of a framework library
+/// (an 11.x <c>System.Text.Json</c> on the .NET 10 runtime), the framework's own assemblies bind to that copy
+/// too. Leaving the framework to the default context would give it the test process's copies instead, and
+/// every call from a framework assembly into the host's copy would read as missing. Only
+/// <c>System.Private.CoreLib</c> stays in the default context, where it must live.
 /// </para>
 /// <para>
 /// The host project must already be built in the same configuration as the test project; a project
@@ -114,24 +122,16 @@ public static class HostClosure
             .Where(p => p.Contains(marker, StringComparison.OrdinalIgnoreCase));
     }
 
-    // The base class library, by simple name: the one thing a host does not ship and does not need a
-    // deps.json entry for. Everything else must come from the host's own graph or the ASP.NET Core framework.
-    private static readonly Lazy<IReadOnlySet<string>> BaseClassLibrary = new(() =>
-        PlatformAssembliesUnder("Microsoft.NETCore.App")
-            .Select(p => Path.GetFileNameWithoutExtension(p))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase));
-
-    // The ASP.NET Core shared framework's assemblies, by simple name: ASP.NET Core itself plus the
-    // Microsoft.Extensions.* libraries it bundles.
-    private static readonly Lazy<IReadOnlyDictionary<string, string>> AspNetCoreFramework = new(() =>
-    {
-        var directory = PlatformAssembliesUnder("Microsoft.AspNetCore.App").Select(Path.GetDirectoryName).FirstOrDefault();
-
-        return directory is null
-            ? new Dictionary<string, string>()
-            : Directory.EnumerateFiles(directory, "*.dll")
-                .ToDictionary(p => Path.GetFileNameWithoutExtension(p), p => p, StringComparer.OrdinalIgnoreCase);
-    });
+    // The shared frameworks' assemblies, by simple name: the base class library (Microsoft.NETCore.App), and
+    // ASP.NET Core plus the Microsoft.Extensions.* libraries it bundles (Microsoft.AspNetCore.App). The two hold
+    // different names; were one in both, the base class library's copy would be the one listed.
+    private static readonly Lazy<IReadOnlyDictionary<string, string>> SharedFramework = new(() =>
+        new[] { "Microsoft.NETCore.App", "Microsoft.AspNetCore.App" }
+            .Select(folder => PlatformAssembliesUnder(folder).Select(Path.GetDirectoryName).FirstOrDefault())
+            .OfType<string>()
+            .SelectMany(directory => Directory.EnumerateFiles(directory, "*.dll"))
+            .GroupBy(Path.GetFileNameWithoutExtension, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key!, g => g.First(), StringComparer.OrdinalIgnoreCase));
 
     private sealed class HostLoadContext(string hostAssembly) : AssemblyLoadContext(Path.GetFileNameWithoutExtension(hostAssembly))
     {
@@ -139,28 +139,27 @@ public static class HostClosure
 
         protected override Assembly? Load(AssemblyName assemblyName)
         {
+            // CoreLib can only be loaded once per process, in the default context; every framework type
+            // bottoms out there, so binding to it from here is what the runtime does too.
+            if (assemblyName.Name is null || assemblyName.Name.Equals("System.Private.CoreLib", StringComparison.OrdinalIgnoreCase))
+                return null;
+
             var appPath = _resolver.ResolveAssemblyToPath(assemblyName);
 
-            // The runtime host keeps the higher version when the app and a shared framework both supply an
-            // assembly, so a stale app-local copy (an old netstandard shim, a lower Microsoft.Extensions.*)
-            // never wins over the framework's. The framework copy is loaded into this context rather than
-            // left to the default one, so the host's graph does not mix in the test process's own packages.
-            if (assemblyName.Name is not null
-                && AspNetCoreFramework.Value.TryGetValue(assemblyName.Name, out var frameworkPath)
+            // The higher version of the host's and the framework's copy wins, as in the runtime host (see the
+            // class remarks): a stale app-local copy such as an old netstandard shim never beats the framework's.
+            if (SharedFramework.Value.TryGetValue(assemblyName.Name, out var frameworkPath)
                 && (appPath is null
                     || AssemblyName.GetAssemblyName(frameworkPath).Version >= AssemblyName.GetAssemblyName(appPath).Version))
             {
                 return LoadFromAssemblyPath(frameworkPath);
             }
 
-            if (appPath is not null)
-                return LoadFromAssemblyPath(appPath);
-
-            // The base class library is the default context's. Nothing else falls through to it: the default
-            // context holds the test project's own packages, and a host reference to something the host does
-            // not ship must fail here as it would at run time, not bind to a copy only the tests have.
-            return assemblyName.Name is not null && BaseClassLibrary.Value.Contains(assemblyName.Name)
-                ? null
+            // Nothing falls through to the default context: it holds the test project's own packages, and a
+            // host reference to something the host does not ship must fail here as it would at run time, not
+            // bind to a copy only the tests have.
+            return appPath is not null
+                ? LoadFromAssemblyPath(appPath)
                 : throw new FileNotFoundException(
                     $"Could not load file or assembly '{assemblyName.FullName}'. The host does not ship it.");
         }

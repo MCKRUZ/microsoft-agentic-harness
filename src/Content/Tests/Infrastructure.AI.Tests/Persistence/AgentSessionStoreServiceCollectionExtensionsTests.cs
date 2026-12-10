@@ -1,0 +1,29 @@
+using FluentAssertions;
+using Infrastructure.AI.Persistence;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Xunit;
+
+namespace Infrastructure.AI.Tests.Persistence;
+
+/// <summary>
+/// Tests for <see cref="AgentSessionStoreServiceCollectionExtensions.AddFileAgentSessionStore"/>: the store FoundryHost
+/// takes from its container must come with the sweep that expires its files, or the files are kept forever (#901).
+/// </summary>
+public sealed class AgentSessionStoreServiceCollectionExtensionsTests
+{
+    [Fact]
+    public void AddFileAgentSessionStore_RegistersTheStoreAtItsRoot_AndTheRetentionSweep()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "agent-sessions-registration");
+        var services = new ServiceCollection();
+
+        services.AddFileAgentSessionStore(root);
+
+        services.Should().ContainSingle(d => d.ServiceType == typeof(FileAgentSessionStore))
+            .Which.ImplementationInstance.Should().BeOfType<FileAgentSessionStore>()
+            .Which.RootDirectory.Should().Be(Path.GetFullPath(root));
+        services.Should().ContainSingle(d =>
+            d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(AgentSessionRetentionService));
+    }
+}

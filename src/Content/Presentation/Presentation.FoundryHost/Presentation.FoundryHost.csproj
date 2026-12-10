@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Agents.AI.Foundry.Hosting" />
+    <PackageReference Include="Microsoft.Agents.AI.Foundry.Hosting.Responses" />
     <PackageReference Include="Azure.AI.Projects" />
     <!-- Microsoft.Extensions.Hosting / Configuration.UserSecrets are provided by the
          implicit Microsoft.AspNetCore.App shared framework (Web SDK) — no PackageReference needed. -->

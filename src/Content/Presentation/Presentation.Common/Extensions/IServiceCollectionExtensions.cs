@@ -132,6 +132,7 @@ public static class IServiceCollectionExtensions
     internal static readonly IReadOnlyList<string> RetentionPeriodSections =
     [
         "AppConfig:AI:PromptUsage:Retention",
+        "AppConfig:AI:Conversations:AgentSessionRetention",
         "AppConfig:AI:Orchestration:Subagent:DelegationRetention",
         "AppConfig:AI:Planner:Retention",
         "AppConfig:AI:Rag:CrossSessionMemory:Retention",

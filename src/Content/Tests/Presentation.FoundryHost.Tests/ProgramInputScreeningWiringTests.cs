@@ -21,7 +21,7 @@ public sealed class ProgramInputScreeningWiringTests
     private static readonly Regex FirstReturn = new(@"\breturn\b\s*(\S+?\()", RegexOptions.CultureInvariant);
     private static readonly Regex AgentFromBuild = new(@"\bagent\s*=\s*await\s+BuildHostedAgentAsync\(", RegexOptions.CultureInvariant);
     private static readonly Regex AgentAssignment = new(@"\bagent\s*=(?!=)", RegexOptions.CultureInvariant);
-    private static readonly Regex ServesAgent = new(@"\.AddFoundryResponses\(\s*agent\s*,", RegexOptions.CultureInvariant);
+    private static readonly Regex ServesAgent = new(@"\.AddFoundryResponses\(\s*agent\s*[,)]", RegexOptions.CultureInvariant);
     private static readonly Regex AnyServe = new(@"\.AddFoundryResponses\(", RegexOptions.CultureInvariant);
 
     [Fact]
@@ -37,6 +37,9 @@ public sealed class ProgramInputScreeningWiringTests
     [InlineData("static async Task<AIAgent> BuildHostedAgentAsync(IServiceProvider p, CancellationToken c) { return FoundryInputScreening.Wrap(x, p); }\nagent = Build(p);\nb.Services.AddFoundryResponses(agent, s);", "BuildHostedAgentAsync")]
     [InlineData("static async Task<AIAgent> BuildHostedAgentAsync(IServiceProvider p, CancellationToken c) { return FoundryInputScreening.Wrap(x, p); }\nagent = await BuildHostedAgentAsync(p, t);\nagent = other;\nb.Services.AddFoundryResponses(agent, s);", "reassigned")]
     [InlineData("static async Task<AIAgent> BuildHostedAgentAsync(IServiceProvider p, CancellationToken c) { return FoundryInputScreening.Wrap(x, p); }\nagent = await BuildHostedAgentAsync(p, t);\nb.Services.AddFoundryResponses(raw, s);", "registers")]
+    [InlineData("static async Task<AIAgent> BuildHostedAgentAsync(IServiceProvider p, CancellationToken c) { return FoundryInputScreening.Wrap(x, p); }\nagent = await BuildHostedAgentAsync(p, t);\nb.WebApplicationBuilder.AddFoundryResponses(agent);", null)]
+    [InlineData("static async Task<AIAgent> BuildHostedAgentAsync(IServiceProvider p, CancellationToken c) { return FoundryInputScreening.Wrap(x, p); }\nagent = await BuildHostedAgentAsync(p, t);\nb.WebApplicationBuilder.AddFoundryResponses(raw);", "registers")]
+    [InlineData("static async Task<AIAgent> BuildHostedAgentAsync(IServiceProvider p, CancellationToken c) { return FoundryInputScreening.Wrap(x, p); }\nagent = await BuildHostedAgentAsync(p, t);\nb.WebApplicationBuilder.AddFoundryResponses(agentOther);", "registers")]
     [InlineData("static async Task<AIAgent> BuildHostedAgentAsync(IServiceProvider p, CancellationToken c) { return FoundryInputScreening.Wrap(x, p); }\nagent = await BuildHostedAgentAsync(p, t);\nb.Services.AddFoundryResponses(agent, s);\nb.Services.AddFoundryResponses(raw, s);", "registers")]
     public void WiringProblem_SampleSources_FlagsEachWayTheScreeningCanBeBypassed(string source, string? expected)
     {

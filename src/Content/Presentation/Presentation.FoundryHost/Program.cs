@@ -4,6 +4,7 @@ using Application.AI.Common.Interfaces;
 using Azure.AI.AgentServer.Core;
 using Domain.AI.Skills;
 using Domain.Common.Config;
+using Infrastructure.AI.Persistence;
 using Infrastructure.Observability;
 using Microsoft.Agents.AI;
 using Microsoft.Agents.AI.Foundry.Hosting;
@@ -73,6 +74,9 @@ public static class Program
         // references into it; it is disposed only after the host stops (see finally).
         var services = new ServiceCollection();
         services.GetServices(includeHealthChecksUI: false);
+        // Conversation state stays in the session's own $HOME; the store comes with the sweep that expires its files.
+        services.AddFileAgentSessionStore(FoundryHostBootstrap.ResolveSessionStoreRoot(
+            Environment.GetEnvironmentVariable, Directory.GetCurrentDirectory()));
 
         // ASP0000: the harness composition root is intentionally its own provider, separate from the
         // AgentHost web host built below. This is deliberate, not accidental: it lets us seed skills
@@ -144,12 +148,10 @@ public static class Program
             // identity rests on the same boundary: the platform's x-agent-user-id header is trusted because Foundry's
             // gateway drops any copy a caller sends (see FoundryCallerIdentity), which it cannot do for a published port.
             var builder = AgentHost.CreateBuilder(args);
-            // Pinned to the file-system session store: Agent Framework 1.24 defaults to the platform's
-            // shared FoundryAgentSessionStore, and moving where that state lives should be a deliberate
-            // choice, not a side effect of a dependency bump.
-            var sessionStoreRoot = FoundryHostBootstrap.ResolveSessionStoreRoot(
-                Environment.GetEnvironmentVariable, Directory.GetCurrentDirectory());
-            builder.Services.AddFoundryResponses(agent, new FileSystemAgentSessionStore(sessionStoreRoot));
+            // Foundry-hosted apps must use the host-builder overload so the platform can bind its storage from configuration.
+            var sessionStore = provider.GetRequiredService<FileAgentSessionStore>();
+            builder.WebApplicationBuilder.AddFoundryResponses(
+                agent, sessionStore, FoundryHostBootstrap.CreateResponsesServerOptions());
             builder.RegisterProtocol("responses", endpoints => endpoints.MapFoundryResponses());
 
             // AgentHost.CreateBuilder builds its OWN, separate DI container — the comment above

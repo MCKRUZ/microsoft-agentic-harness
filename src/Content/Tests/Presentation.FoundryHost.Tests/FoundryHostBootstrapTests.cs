@@ -1,8 +1,14 @@
+using Azure.AI.AgentServer.Responses;
 using Domain.AI.Agents;
 using Domain.Common.Config.Observability;
 using FluentAssertions;
+using Microsoft.Agents.AI;
+using Microsoft.Agents.AI.Foundry.Hosting;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Presentation.FoundryHost;
 using Xunit;
 
@@ -426,8 +432,48 @@ public sealed class FoundryHostBootstrapTests
     [Fact]
     public void ModelContextProtocol_IsTheMajorVersionTheFoundryHostingPackageRequires()
     {
-        // Microsoft.Agents.AI.Foundry.Hosting 1.24 requires ModelContextProtocol 2.x. Pinned solution-wide
+        // Microsoft.Agents.AI.Foundry.Hosting 1.29 requires ModelContextProtocol 2.4.0 or later. Pinned solution-wide
         // so every project, not just this host, is built and tested against the version that ships.
         typeof(ModelContextProtocol.Client.McpClient).Assembly.GetName().Version!.Major.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task CreateResponsesServerOptions_ConfigurationSwitchesTheTurnOptionsOn_HostingKeepsThemOff()
+    {
+        // The options FoundryHost passes, run through the real hosting library: both the Responses server's settings and
+        // the handler's options must stay off when the ResponsesServer section asks for them.
+        await using var app = BuildResponsesHostThatAsksForTheTurnOptions(FoundryHostBootstrap.CreateResponsesServerOptions());
+
+        var server = app.Services.GetRequiredService<IOptions<ResponsesServerOptions>>().Value;
+        var handler = app.Services.GetRequiredService<IOptions<FoundryResponsesServerOptions>>().Value;
+
+        new[] { server.ResilientBackground, server.SteerableConversations, handler.ResilientBackground, handler.SteerableConversations }
+            .Should().AllBeEquivalentTo(false, "a turn run outside its request has no owner, or the wrong one");
+    }
+
+    [Fact]
+    public async Task AddFoundryResponses_WithoutOptions_LetsConfigurationSwitchTheTurnOptionsOn()
+    {
+        // The control for the test above: the same configuration does switch both on when no options are passed, so the
+        // keys it sets are the ones hosting reads and the test above can fail.
+        await using var app = BuildResponsesHostThatAsksForTheTurnOptions(options: null);
+
+        var server = app.Services.GetRequiredService<IOptions<ResponsesServerOptions>>().Value;
+        var handler = app.Services.GetRequiredService<IOptions<FoundryResponsesServerOptions>>().Value;
+
+        new[] { server.ResilientBackground, server.SteerableConversations, handler.ResilientBackground, handler.SteerableConversations }
+            .Should().AllBeEquivalentTo(true);
+    }
+
+    private static WebApplication BuildResponsesHostThatAsksForTheTurnOptions(FoundryResponsesServerOptions? options)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ResponsesServer:ResilientBackground"] = "true",
+            ["ResponsesServer:SteerableConversations"] = "true",
+        });
+        builder.AddFoundryResponses(new ChatClientAgent(new RecordingChatClient()), new InMemoryAgentSessionStore(), options);
+        return builder.Build();
     }
 }

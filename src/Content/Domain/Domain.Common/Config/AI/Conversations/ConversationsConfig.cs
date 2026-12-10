@@ -53,6 +53,16 @@ public sealed class ConversationsConfig
     public ConversationRetentionConfig Retention { get; set; } = new();
 
     /// <summary>
+    /// How long a host that keeps Agent Framework session state in files (FoundryHost, through
+    /// <c>FileAgentSessionStore</c>) keeps a conversation's file after its last save (#901). Defaults to 90 days.
+    /// </summary>
+    /// <remarks>
+    /// That state is the framework's copy of a conversation in progress, not the transcript above, so it has its own
+    /// period: a conversation idle this long starts again without it.
+    /// </remarks>
+    public RetentionPeriodConfig AgentSessionRetention { get; set; } = new();
+
+    /// <summary>
     /// How many of a conversation's most recent messages are replayed to the model when a durable run
     /// continues it. Bounds prompt growth: a conversation's transcript is unbounded, the window sent to
     /// the model is not.

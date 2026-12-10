@@ -674,6 +674,13 @@
                             neither was, because the store that writes them is built inside another.
                         </li>
                         <li>
+                            <strong>Agent session state.</strong> FoundryHost keeps the Agent Framework's copy of each
+                            conversation in progress as one file under <code>$HOME/.checkpoints</code>. A file nothing has
+                            saved for <code>AppConfig:AI:Conversations:AgentSessionRetention:RetainFor</code> (default 90
+                            days) is deleted, so a conversation idle that long starts again without it. Only files named the
+                            way the store names them, directly in that folder, are matched.
+                        </li>
+                        <li>
                             <strong>Change-gate evidence.</strong> A blob nothing has stored for
                             <code>AppConfig:AI:Changes:EvidenceRetention:RetainFor</code> (default 90 days, the period
                             terminal proposals are kept) is deleted, unless an open proposal's gate decisions point at it,
