@@ -150,8 +150,9 @@ public sealed class FileAgentSessionStore : AgentSessionStore
     /// </summary>
     /// <remarks>
     /// Only files this store names, directly in the root folder, and never through a link, so a root that also holds
-    /// other content loses none of it. Each file's age is read again just before it is deleted, so a save that lands
-    /// while the sweep runs keeps its file.
+    /// other content loses none of it. Each file's age is read again just before it is deleted, which narrows, but does
+    /// not close, the window in which a save landing at that moment loses its file; the conversation then starts again
+    /// without its state, as it would a moment later anyway.
     /// </remarks>
     /// <param name="cutoff">Files last written before this instant are deleted.</param>
     /// <param name="cancellationToken">Stops between files.</param>

@@ -3,8 +3,8 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Infrastructure.AI.Persistence;
 
 /// <summary>
-/// Registers <see cref="FileAgentSessionStore"/> together with the sweep that expires its files, so a host cannot keep
-/// session files without a retention period.
+/// Registers <see cref="FileAgentSessionStore"/> together with the sweep that expires its files, so a host that takes the
+/// store from its container also gets the retention period.
 /// </summary>
 public static class AgentSessionStoreServiceCollectionExtensions
 {
