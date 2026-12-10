@@ -374,7 +374,10 @@ public sealed class GovernedRolloutRunnerTests
         public AgentInvocationFaultException? Fault { get; init; }
         public int MaxConcurrent => _max;
 
-        /// <summary>When set, each call waits (up to 10 s) until this many calls are in flight together.</summary>
+        /// <summary>
+        /// When set, calls wait until this many are in flight together, or until the first wait gives up
+        /// after 10 s. Either opens the hold for every later call.
+        /// </summary>
         public int HoldUntilInFlight { get; init; }
 
         /// <summary>When set, the call with this number (counting from 1) waits 300 ms before it starts.</summary>
@@ -400,7 +403,12 @@ public sealed class GovernedRolloutRunnerTests
             try
             {
                 if (HoldUntilInFlight > 0)
+                {
                     await Task.WhenAny(_inFlightReached.Task, Task.Delay(TimeSpan.FromSeconds(10), cancellationToken));
+                    // One give-up opens the hold for every call, so a runner that never reaches the limit
+                    // fails after 10 s, not 10 s per call.
+                    _inFlightReached.TrySetResult();
+                }
                 if (Delay > TimeSpan.Zero)
                     await Task.Delay(Delay, cancellationToken);
                 if (Cancel)
