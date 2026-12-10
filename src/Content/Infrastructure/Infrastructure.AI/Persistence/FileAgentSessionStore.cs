@@ -1,6 +1,9 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using Domain.Common.Compliance;
 using Domain.Common.Helpers;
+using Infrastructure.AI.Helpers;
 using Microsoft.Agents.AI;
 
 namespace Infrastructure.AI.Persistence;
@@ -24,12 +27,30 @@ namespace Infrastructure.AI.Persistence;
 /// destination, so a reader never sees a partly written session; the last save wins.
 /// </para>
 /// </remarks>
+[PersonalDataStore(
+    "Agent Framework session state, one JSON file per conversation under the root folder (FoundryHost: $HOME/.checkpoints in the Foundry session). It can hold the conversation's messages, including tool calls and results. Unkeyed: a file name is a one-way hash of the conversation id and the calling user, so one person's files can be found only from their conversation ids. A file nothing has saved for AI:Conversations:AgentSessionRetention (90 days by default) is deleted. The store exports nothing; in Foundry, deleting the session removes its $HOME with the files and the session files API copies them.",
+    PersonalDataCategories.ConversationContent | PersonalDataCategories.ToolInputsAndOutputs | PersonalDataCategories.Identifiers,
+    PersonalDataKey.Unkeyed,
+    RetentionBasis.Configured,
+    ErasureSupport.ItemDeleteOnly,
+    ExportSupport.NotSupported)]
 public sealed class FileAgentSessionStore : AgentSessionStore
 {
+    /// <summary>The files this store writes: a session file, or a save's temporary file a crash left behind.</summary>
+    private static readonly Regex OwnFileName = new(
+        @"^[0-9a-f]{64}\.json(\.[0-9a-f]{32}\.tmp)?\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly EnumerationOptions TopLevelNoLinks = new()
+    {
+        RecurseSubdirectories = false,
+        AttributesToSkip = FileAttributes.ReparsePoint,
+        IgnoreInaccessible = true,
+    };
+
     /// <summary>
     /// Initializes a new instance of the <see cref="FileAgentSessionStore"/> class.
     /// </summary>
-    /// <param name="rootDirectory">The directory session files are written to; it is created on the first save.</param>
+    /// <param name="rootDirectory">The directory session files are written to; it is created on the first save, readable only by its owner on Linux and macOS.</param>
     /// <exception cref="ArgumentException"><paramref name="rootDirectory"/> is null, empty or whitespace.</exception>
     public FileAgentSessionStore(string rootDirectory)
     {
@@ -55,7 +76,7 @@ public sealed class FileAgentSessionStore : AgentSessionStore
         var path = GetSessionPath(key);
         var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
 
-        Directory.CreateDirectory(RootDirectory);
+        OwnerOnlyDirectoryHelper.Create(RootDirectory);
         try
         {
             await using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -121,6 +142,41 @@ public sealed class FileAgentSessionStore : AgentSessionStore
         }
 
         return ValueTask.CompletedTask;
+    }
+
+    /// <summary>
+    /// Deletes every session file nothing has saved since <paramref name="cutoff"/>, with any temporary file a crashed
+    /// save left behind that is as old (#901).
+    /// </summary>
+    /// <remarks>
+    /// Only files this store names, directly in the root folder, and never through a link, so a root that also holds
+    /// other content loses none of it. Each file's age is read again just before it is deleted, so a save that lands
+    /// while the sweep runs keeps its file.
+    /// </remarks>
+    /// <param name="cutoff">Files last written before this instant are deleted.</param>
+    /// <param name="cancellationToken">Stops between files.</param>
+    /// <returns>How many files were deleted.</returns>
+    public int DeleteSessionsNotSavedSince(DateTimeOffset cutoff, CancellationToken cancellationToken)
+    {
+        if (!Directory.Exists(RootDirectory))
+            return 0;
+
+        var deleted = 0;
+        foreach (var file in Directory.EnumerateFiles(RootDirectory, "*", TopLevelNoLinks))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!OwnFileName.IsMatch(Path.GetFileName(file)) || File.GetLastWriteTimeUtc(file) >= cutoff.UtcDateTime)
+                continue;
+
+            // Re-read: a save renames a fresh file over this name, and that file must survive.
+            if (File.Exists(file) && File.GetLastWriteTimeUtc(file) < cutoff.UtcDateTime)
+            {
+                File.Delete(file);
+                deleted++;
+            }
+        }
+
+        return deleted;
     }
 
     private string GetSessionPath(AgentSessionStoreKey key) => Path.Combine(RootDirectory, HashKey(key) + ".json");

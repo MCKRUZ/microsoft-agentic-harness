@@ -152,7 +152,8 @@ public sealed class FoundryHostErasureTests
         var code = SourceScan.StripCommentsAndStrings(File.ReadAllText(
             RepoRoot.Combine("src", "Content", "Presentation", "Presentation.FoundryHost", "Program.cs")));
 
-        code.Should().MatchRegex(@"var\s+sessionStore\s*=\s*new\s+FileAgentSessionStore\(FoundryHostBootstrap\.ResolveSessionStoreRoot\(")
+        code.Should().MatchRegex(@"services\.AddFileAgentSessionStore\(FoundryHostBootstrap\.ResolveSessionStoreRoot\(")
+            .And.MatchRegex(@"var\s+sessionStore\s*=\s*provider\.GetRequiredService<FileAgentSessionStore>\(\);")
             .And.MatchRegex(@"\.AddFoundryResponses\(\s*agent,\s*sessionStore,");
         code.Should().NotContain("AddFoundryAgentSessionStore", "a store registered elsewhere would replace this one");
     }

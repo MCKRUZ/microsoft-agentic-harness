@@ -107,6 +107,48 @@ public sealed class FileAgentSessionStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task DeleteSessionsNotSavedSince_OldSession_IsDeletedAndARecentOneKept()
+    {
+        var store = new FileAgentSessionStore(_root);
+        await store.SaveSessionAsync(_agent, Key("old"), await SessionWithConversation("old"));
+        File.SetLastWriteTimeUtc(Directory.GetFiles(_root).Single(), DateTime.UtcNow.AddDays(-100));
+        await store.SaveSessionAsync(_agent, Key("recent"), await SessionWithConversation("recent"));
+
+        var deleted = store.DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow.AddDays(-90), CancellationToken.None);
+
+        deleted.Should().Be(1);
+        (await store.GetSessionAsync(_agent, Key("old"))).Should().BeNull();
+        Marker(await store.GetSessionAsync(_agent, Key("recent"))).Should().Be("recent");
+    }
+
+    [Fact]
+    public void DeleteSessionsNotSavedSince_OldFilesItDidNotWrite_AreKept_AndAnOldLeftoverTempFileGoes()
+    {
+        // The root may hold other content: only names this store gives its files are ever deleted.
+        Directory.CreateDirectory(_root);
+        var hash = new string('b', 64);
+        var leftover = Path.Combine(_root, $"{hash}.json.{new string('c', 32)}.tmp");
+        var foreign = new[] { Path.Combine(_root, "notes.json"), Path.Combine(_root, hash + ".txt") };
+        foreach (var file in foreign.Append(leftover))
+        {
+            File.WriteAllText(file, "{}");
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-100));
+        }
+
+        var deleted = new FileAgentSessionStore(_root).DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow.AddDays(-90), CancellationToken.None);
+
+        deleted.Should().Be(1);
+        File.Exists(leftover).Should().BeFalse();
+        foreign.Should().OnlyContain(f => File.Exists(f));
+    }
+
+    [Fact]
+    public void DeleteSessionsNotSavedSince_RootNotCreatedYet_DeletesNothing()
+    {
+        new FileAgentSessionStore(_root).DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow, CancellationToken.None).Should().Be(0);
+    }
+
+    [Fact]
     public async Task SaveSessionAsync_KeyWithPathCharacters_WritesOneFileDirectlyUnderTheRoot()
     {
         // The file name is a hash, so neither a conversation id with path separators nor a user id ends up in the

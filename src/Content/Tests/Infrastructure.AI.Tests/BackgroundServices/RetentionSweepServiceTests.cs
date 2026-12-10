@@ -38,6 +38,7 @@ public sealed class RetentionSweepServiceTests : IDisposable
         _config.AI.Orchestration.Subagent.DelegationStoragePath = _dir;
         _config.AI.Orchestration.Subagent.DelegationRetention.SweepInterval = TimeSpan.FromHours(1);
         _config.AI.Planner.Retention.SweepInterval = TimeSpan.FromHours(1);
+        _config.AI.Conversations.AgentSessionRetention.SweepInterval = TimeSpan.FromHours(1);
         _planner.Open();
     }
 
@@ -70,6 +71,24 @@ public sealed class RetentionSweepServiceTests : IDisposable
         await StartAndTickAsync(service);
 
         Directory.GetFiles(_dir, "*.jsonl", SearchOption.AllDirectories).Should().HaveCount(filesLeft);
+    }
+
+    [Theory]
+    [InlineData(90, false)]
+    [InlineData(0.5, true)]
+    public async Task AgentSessions_AnIdleSessionFileGoesOnTheTick_UnlessThePeriodIsUnderADay(double days, bool fileLeft)
+    {
+        _config.AI.Conversations.AgentSessionRetention.RetainFor = TimeSpan.FromDays(days);
+        var store = new FileAgentSessionStore(Path.Combine(_dir, "sessions"));
+        Directory.CreateDirectory(store.RootDirectory);
+        var file = Path.Combine(store.RootDirectory, new string('a', 64) + ".json");
+        File.WriteAllText(file, "{}");
+        File.SetLastWriteTimeUtc(file, Origin.UtcDateTime.AddDays(-100));
+        using var service = new AgentSessionRetentionService(store, Monitor(), _clock, NullLogger<AgentSessionRetentionService>.Instance);
+
+        await StartAndTickAsync(service);
+
+        File.Exists(file).Should().Be(fileLeft);
     }
 
     [Theory]
