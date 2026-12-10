@@ -142,4 +142,18 @@ public sealed class FoundryHostErasureTests
         describe.Should().BeGreaterThan(build, "the notice reads the configuration the host bound");
         code[describe..].Should().MatchRegex(@"^FoundryHostErasure\.Describe\([^;]*\)\)\s*startupLog\.Log\(level,");
     }
+
+    [Fact]
+    public void Main_KeepsConversationStateInTheSessionsHome_WhereDeletingTheSessionReachesIt()
+    {
+        // The notice says deleting the session erases the conversation state. That holds only while Program hands the
+        // Responses handler a store rooted in $HOME: with none, the framework's default keeps it in a project-wide
+        // store that session deletion does not reach.
+        var code = SourceScan.StripCommentsAndStrings(File.ReadAllText(
+            RepoRoot.Combine("src", "Content", "Presentation", "Presentation.FoundryHost", "Program.cs")));
+
+        code.Should().MatchRegex(@"var\s+sessionStore\s*=\s*new\s+FileAgentSessionStore\(FoundryHostBootstrap\.ResolveSessionStoreRoot\(")
+            .And.MatchRegex(@"\.AddFoundryResponses\(\s*agent,\s*sessionStore,");
+        code.Should().NotContain("AddFoundryAgentSessionStore", "a store registered elsewhere would replace this one");
+    }
 }

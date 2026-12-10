@@ -384,6 +384,22 @@ internal static class FoundryHostBootstrap
     }
 
     /// <summary>
+    /// Resolves the directory the agent session store keeps conversation state in: <c>{HOME}/.checkpoints</c>, falling
+    /// back to the working directory when <c>HOME</c> is unset. <c>$HOME</c> is the one directory the Foundry platform
+    /// keeps writable and durable for a session's lifetime, and deleting the session deletes it.
+    /// </summary>
+    /// <param name="readEnv">Reads an environment variable by name (returns <c>null</c> when unset).</param>
+    /// <param name="currentDirectory">The working directory to fall back to.</param>
+    internal static string ResolveSessionStoreRoot(Func<string, string?> readEnv, string currentDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(readEnv);
+        ArgumentException.ThrowIfNullOrWhiteSpace(currentDirectory);
+
+        var home = readEnv("HOME");
+        return Path.Combine(string.IsNullOrWhiteSpace(home) ? currentDirectory : home, ".checkpoints");
+    }
+
+    /// <summary>
     /// Creates the Responses hosting options this host passes to <c>AddFoundryResponses</c>, with the two options that
     /// would run a turn outside its request switched off.
     /// </summary>

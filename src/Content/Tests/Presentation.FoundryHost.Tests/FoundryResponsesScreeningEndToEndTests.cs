@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
 using FluentAssertions;
+using Infrastructure.AI.Persistence;
 using Microsoft.Agents.AI;
 using Microsoft.Agents.AI.Foundry.Hosting;
 using Microsoft.AspNetCore.Builder;
@@ -32,6 +33,7 @@ public sealed class FoundryResponsesScreeningEndToEndTests : IAsyncLifetime
 {
     private readonly ScreeningTestHost _host = new();
     private readonly RecordingChatClient _model = new();
+    private readonly string _sessionRoot = Path.Combine(Path.GetTempPath(), "foundry-e2e-sessions-" + Guid.NewGuid().ToString("N"));
     private WebApplication? _app;
     private HttpClient? _client;
 
@@ -42,9 +44,8 @@ public sealed class FoundryResponsesScreeningEndToEndTests : IAsyncLifetime
         // Outside Foundry the hosting library leaves the listen address alone; port 0 lets the OS pick a free one.
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         var served = FoundryInputScreening.Wrap(new ChatClientAgent(_model), _host.Provider);
-        // The host-builder overload FoundryHost calls. The in-memory store keeps sessions inside the test: without one,
-        // the framework's default store writes to ~/.agentserver/state_stores outside Foundry.
-        builder.AddFoundryResponses(served, new InMemoryAgentSessionStore());
+        // The host-builder overload and the session store FoundryHost uses, rooted in a folder this test owns.
+        builder.AddFoundryResponses(served, new FileAgentSessionStore(_sessionRoot));
 
         _app = builder.Build();
         _app.MapFoundryResponses();
@@ -58,6 +59,8 @@ public sealed class FoundryResponsesScreeningEndToEndTests : IAsyncLifetime
         _client?.Dispose();
         if (_app is not null)
             await _app.DisposeAsync();
+        if (Directory.Exists(_sessionRoot))
+            Directory.Delete(_sessionRoot, recursive: true);
         _host.Dispose();
     }
 
@@ -70,6 +73,17 @@ public sealed class FoundryResponsesScreeningEndToEndTests : IAsyncLifetime
         status.Should().Be(HttpStatusCode.OK, body);
         _model.Calls.Should().Be(1);
         body.Should().Contain(RecordingChatClient.Reply);
+    }
+
+    [Fact]
+    public async Task Benign_SavesTheConversationState_UnderTheSessionStoreRoot()
+    {
+        // Hosting saves the conversation state through the store FoundryHost passes, so it lands in the folder that
+        // store is rooted in: in Foundry, the session's $HOME, which deleting the session removes.
+        var (status, body) = await PostAsync(new JsonObject { ["input"] = Benign });
+
+        status.Should().Be(HttpStatusCode.OK, body);
+        Directory.GetFiles(_sessionRoot, "*.json").Should().ContainSingle();
     }
 
     [Fact]

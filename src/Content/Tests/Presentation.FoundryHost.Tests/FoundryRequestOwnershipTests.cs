@@ -269,7 +269,7 @@ public sealed class FoundryRequestOwnershipTests : IDisposable
         // FoundryHostBootstrapTests runs those options through the real hosting library against a configuration that
         // switches both on.
         code.Should().MatchRegex(
-            @"\bbuilder\.WebApplicationBuilder\.AddFoundryResponses\(\s*agent,\s*options:\s*FoundryHostBootstrap\.CreateResponsesServerOptions\(\)\);");
+            @"\bbuilder\.WebApplicationBuilder\.AddFoundryResponses\(\s*agent,\s*sessionStore,\s*FoundryHostBootstrap\.CreateResponsesServerOptions\(\)\);");
         code.Should().NotContain("ResilientBackground").And.NotContain("SteerableConversations");
         // The hosted refusal covers the protocol routes because they are mapped under /responses with no prefix.
         code.Should().MatchRegex(@"RegisterProtocol\("""",\s*endpoints\s*=>\s*endpoints\.MapFoundryResponses\(\)\)");
