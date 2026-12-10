@@ -273,9 +273,9 @@ public partial class AgentEvaluationServiceTests : IAsyncDisposable
     /// call holds its slot until the test releases it, and the test releases nothing until two calls are
     /// in flight, so how fast the machine is cannot change the answer. Holding each call for a fixed
     /// 50 ms instead (#970, #1055) failed on busy CI runners: the second task started after the first had
-    /// finished. The second agent here is deliberately slow to create, which is that runner, every run.
-    /// Peak == 2 proves the service is neither sequential (a sequential one never reaches two, and the
-    /// wait for it gives up) nor uncapped (an uncapped one puts all four in flight while they are held).
+    /// finished. The second agent here is deliberately slow to create, as on a busy runner. Peak == 2
+    /// proves the service is neither sequential (a sequential one never reaches two, and the wait for it
+    /// gives up) nor uncapped (an uncapped one starts the third and fourth tasks while the others are held).
     /// </summary>
     [Fact]
     public async Task EvaluateAsync_WithParallelism2_RunsTasksConcurrently()
