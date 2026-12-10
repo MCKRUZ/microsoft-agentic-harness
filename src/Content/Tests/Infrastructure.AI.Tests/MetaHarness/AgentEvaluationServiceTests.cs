@@ -318,12 +318,9 @@ public partial class AgentEvaluationServiceTests : IAsyncDisposable
 
         var run = sut.EvaluateAsync(BuildCandidate(), tasks);
         var reachedTwo = await Task.WhenAny(twoInFlight.Task, Task.Delay(TimeSpan.FromSeconds(10))) == twoInFlight.Task;
-        if (reachedTwo)
-        {
-            // Time for an uncapped service to start a third task while the first two are held. A correct
-            // service never does, however long this is, so a slow machine cannot fail the test here.
-            await Task.Delay(TimeSpan.FromMilliseconds(200));
-        }
+        // Time for an uncapped service to start a third task while the first two are held. A correct
+        // service never does, however long this is, so a slow machine cannot fail the test here.
+        await Task.Delay(TimeSpan.FromMilliseconds(200));
         release.SetResult();
         var result = await run;
 

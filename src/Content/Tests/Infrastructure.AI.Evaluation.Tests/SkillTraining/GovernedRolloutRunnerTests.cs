@@ -361,7 +361,6 @@ public sealed class GovernedRolloutRunnerTests
     private sealed class FakeInvoker : IAgentInvoker
     {
         private readonly TaskCompletionSource _inFlightReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private int _calls;
         private int _running;
         private int _max;
 
@@ -386,10 +385,14 @@ public sealed class GovernedRolloutRunnerTests
         public async Task<AgentInvocationResult> InvokeAsync(
             EvalCase @case, IReadOnlyDictionary<string, string>? runLevelOverrides, bool forceDeterministic, CancellationToken cancellationToken)
         {
+            int callNumber;
             lock (Calls)
+            {
                 Calls.Add((@case, runLevelOverrides, forceDeterministic));
+                callNumber = Calls.Count;
+            }
 
-            if (Interlocked.Increment(ref _calls) == SlowToStartCall)
+            if (callNumber == SlowToStartCall)
                 await Task.Delay(TimeSpan.FromMilliseconds(300), cancellationToken);
 
             var now = Interlocked.Increment(ref _running);
@@ -402,12 +405,18 @@ public sealed class GovernedRolloutRunnerTests
 
             try
             {
-                if (HoldUntilInFlight > 0)
+                if (HoldUntilInFlight > 0 && !_inFlightReached.Task.IsCompleted)
                 {
-                    await Task.WhenAny(_inFlightReached.Task, Task.Delay(TimeSpan.FromSeconds(10), cancellationToken));
-                    // One give-up opens the hold for every call, so a runner that never reaches the limit
-                    // fails after 10 s, not 10 s per call.
-                    _inFlightReached.TrySetResult();
+                    try
+                    {
+                        await _inFlightReached.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+                    }
+                    catch (TimeoutException)
+                    {
+                        // One give-up opens the hold for every call, so a runner that never reaches the limit
+                        // fails after 10 s, not 10 s per call.
+                        _inFlightReached.TrySetResult();
+                    }
                 }
                 if (Delay > TimeSpan.Zero)
                     await Task.Delay(Delay, cancellationToken);
