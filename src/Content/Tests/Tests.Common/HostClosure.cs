@@ -124,9 +124,7 @@ public static class HostClosure
 
     // The shared frameworks' assemblies, by simple name: the base class library (Microsoft.NETCore.App), and
     // ASP.NET Core plus the Microsoft.Extensions.* libraries it bundles (Microsoft.AspNetCore.App). The two hold
-    // different names; were one in both, the base class library's copy would be the one listed. A host needs no
-    // deps.json entry for these, but may ship a newer copy of one (11.x packages bring System.Text.Json 11), which
-    // Load compares by version; everything else must come from the host's own graph.
+    // different names; were one in both, the base class library's copy would be the one listed.
     private static readonly Lazy<IReadOnlyDictionary<string, string>> SharedFramework = new(() =>
         new[] { "Microsoft.NETCore.App", "Microsoft.AspNetCore.App" }
             .Select(folder => PlatformAssembliesUnder(folder).Select(Path.GetDirectoryName).FirstOrDefault())
@@ -148,11 +146,8 @@ public static class HostClosure
 
             var appPath = _resolver.ResolveAssemblyToPath(assemblyName);
 
-            // The runtime host keeps the higher version when the app and a shared framework both supply an
-            // assembly: a stale app-local copy (an old netstandard shim, a lower Microsoft.Extensions.*) never
-            // wins over the framework's, and a newer one (an 11.x System.Text.Json) replaces it for every
-            // caller, the framework's own assemblies included. Framework copies are loaded into this context
-            // rather than left to the default one, so the host's graph never mixes in the test process's copies.
+            // The higher version of the host's and the framework's copy wins, as in the runtime host (see the
+            // class remarks): a stale app-local copy such as an old netstandard shim never beats the framework's.
             if (SharedFramework.Value.TryGetValue(assemblyName.Name, out var frameworkPath)
                 && (appPath is null
                     || AssemblyName.GetAssemblyName(frameworkPath).Version >= AssemblyName.GetAssemblyName(appPath).Version))

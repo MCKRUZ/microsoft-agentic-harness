@@ -13,14 +13,15 @@ namespace Infrastructure.AI.Tests.Persistence;
 /// </summary>
 public sealed class FileAgentSessionStoreTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "file-session-store-" + Guid.NewGuid().ToString("N"));
+    private readonly TempDirectory _temp = new();
     private readonly AIAgent _agent = new ChatClientAgent(Mock.Of<IChatClient>());
 
-    public void Dispose()
-    {
-        if (Directory.Exists(_root))
-            Directory.Delete(_root, recursive: true);
-    }
+    private readonly string _root;
+
+    // A folder that does not exist yet, as on a session's first turn: the store must create it, not assume it.
+    public FileAgentSessionStoreTests() => _root = Path.Combine(_temp.Path, "sessions");
+
+    public void Dispose() => _temp.Dispose();
 
     private static AgentSessionStoreKey Key(string sessionId, string user = "user-a") =>
         new AgentSessionStoreKey(sessionId).WithPartition(AgentSessionStoreKey.AgentIdPartitionName, "agent").WithPartition("user", user);
@@ -81,7 +82,7 @@ public sealed class FileAgentSessionStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task DeleteSessionAsync_SavedSession_RemovesIt_AndASecondDeleteSucceeds()
+    public async Task DeleteSessionAsync_SavedSessionDeletedTwice_RemovesItWithoutError()
     {
         var store = new FileAgentSessionStore(_root);
         await store.SaveSessionAsync(_agent, Key("conv-1"), await SessionWithConversation("remote-1"));
@@ -91,6 +92,18 @@ public sealed class FileAgentSessionStoreTests : IDisposable
 
         await again.Should().NotThrowAsync();
         (await store.GetSessionAsync(_agent, Key("conv-1"))).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task DeleteSessionAsync_BeforeAnySave_Succeeds()
+    {
+        // A conversation can be deleted before it was ever saved, when the store's folder does not exist yet. The
+        // AgentSessionStore contract treats a missing session as a no-op.
+        var store = new FileAgentSessionStore(_root);
+
+        var delete = async () => await store.DeleteSessionAsync(_agent, Key("never-saved"));
+
+        await delete.Should().NotThrowAsync();
     }
 
     [Fact]

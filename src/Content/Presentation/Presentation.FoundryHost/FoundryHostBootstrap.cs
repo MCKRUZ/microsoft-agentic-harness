@@ -152,6 +152,23 @@ internal static class FoundryHostBootstrap
     }
 
     /// <summary>
+    /// Resolves the directory the agent session store persists the framework's runtime state to:
+    /// <c>{HOME}/.checkpoints</c>, falling back to the working directory when <c>HOME</c> is unset.
+    /// <c>$HOME</c> is the one directory the Foundry platform keeps writable and durable for a
+    /// session's lifetime.
+    /// </summary>
+    /// <param name="readEnv">Reads an environment variable by name (returns <c>null</c> when unset).</param>
+    /// <param name="currentDirectory">The working directory to fall back to.</param>
+    internal static string ResolveSessionStoreRoot(Func<string, string?> readEnv, string currentDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(readEnv);
+        ArgumentException.ThrowIfNullOrWhiteSpace(currentDirectory);
+
+        var home = readEnv("HOME");
+        return Path.Combine(string.IsNullOrWhiteSpace(home) ? currentDirectory : home, ".checkpoints");
+    }
+
+    /// <summary>
     /// Computes the harness configuration overrides implied by Foundry's runtime-injected
     /// environment variables. Returns the <c>AppConfig__...</c> keys that should be set, leaving the
     /// actual <see cref="Environment"/> mutation to the caller so this stays pure and testable.
@@ -384,22 +401,6 @@ internal static class FoundryHostBootstrap
     }
 
     /// <summary>
-    /// Resolves the directory the agent session store keeps conversation state in: <c>{HOME}/.checkpoints</c>, falling
-    /// back to the working directory when <c>HOME</c> is unset. <c>$HOME</c> is the one directory the Foundry platform
-    /// keeps writable and durable for a session's lifetime, and deleting the session deletes it.
-    /// </summary>
-    /// <param name="readEnv">Reads an environment variable by name (returns <c>null</c> when unset).</param>
-    /// <param name="currentDirectory">The working directory to fall back to.</param>
-    internal static string ResolveSessionStoreRoot(Func<string, string?> readEnv, string currentDirectory)
-    {
-        ArgumentNullException.ThrowIfNull(readEnv);
-        ArgumentException.ThrowIfNullOrWhiteSpace(currentDirectory);
-
-        var home = readEnv("HOME");
-        return Path.Combine(string.IsNullOrWhiteSpace(home) ? currentDirectory : home, ".checkpoints");
-    }
-
-    /// <summary>
     /// Creates the Responses hosting options this host passes to <c>AddFoundryResponses</c>, with the two options that
     /// would run a turn outside its request switched off.
     /// </summary>
@@ -407,8 +408,10 @@ internal static class FoundryHostBootstrap
     /// <c>ResilientBackground</c> re-runs a recovered turn from a loop with no request, so with no owner, and
     /// <c>SteerableConversations</c> runs a second caller's input inside the first caller's task, so as the first caller.
     /// Called without options, the host-builder <c>AddFoundryResponses</c> reads both from the <c>ResponsesServer</c>
-    /// configuration section, where a single setting would switch them on. Passing options makes hosting apply these
-    /// values after that section, which still supplies the storage endpoint and identity Foundry binds.
+    /// configuration section, where a single setting would switch them on. Passing options makes hosting take
+    /// <c>DefaultModel</c>, <c>DefaultFetchHistoryCount</c> and both switches from this object, defaults included, and
+    /// ignore those keys in the section, as the 1.24 call (which bound no configuration) did. The section still supplies
+    /// the storage endpoint and identity Foundry binds.
     /// </remarks>
     /// <returns>A new options object; hosting copies it, so later changes to it have no effect.</returns>
     internal static FoundryResponsesServerOptions CreateResponsesServerOptions() =>

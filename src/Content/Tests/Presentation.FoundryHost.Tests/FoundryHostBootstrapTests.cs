@@ -459,8 +459,10 @@ public sealed class FoundryHostBootstrapTests
         await using var app = BuildResponsesHostThatAsksForTheTurnOptions(options: null);
 
         var server = app.Services.GetRequiredService<IOptions<ResponsesServerOptions>>().Value;
+        var handler = app.Services.GetRequiredService<IOptions<FoundryResponsesServerOptions>>().Value;
 
-        new[] { server.ResilientBackground, server.SteerableConversations }.Should().AllBeEquivalentTo(true);
+        new[] { server.ResilientBackground, server.SteerableConversations, handler.ResilientBackground, handler.SteerableConversations }
+            .Should().AllBeEquivalentTo(true);
     }
 
     private static WebApplication BuildResponsesHostThatAsksForTheTurnOptions(FoundryResponsesServerOptions? options)

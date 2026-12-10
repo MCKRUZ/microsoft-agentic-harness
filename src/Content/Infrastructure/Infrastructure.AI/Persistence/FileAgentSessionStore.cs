@@ -1,6 +1,6 @@
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Domain.Common.Helpers;
 using Microsoft.Agents.AI;
 
 namespace Infrastructure.AI.Persistence;
@@ -81,16 +81,24 @@ public sealed class FileAgentSessionStore : AgentSessionStore
         ArgumentNullException.ThrowIfNull(agent);
         ArgumentNullException.ThrowIfNull(key);
 
-        var path = GetSessionPath(key);
-        if (!File.Exists(path))
+        FileStream stream;
+        try
         {
+            // FileShare.Delete lets a concurrent save rename its file over this one on Windows while it is read.
+            stream = new FileStream(GetSessionPath(key), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // Never saved, deleted meanwhile, or the folder is not created yet: the contract answers null.
             return null;
         }
 
-        var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-        using var document = JsonDocument.Parse(bytes);
-        return await agent.DeserializeSessionAsync(document.RootElement.Clone(), cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
+        await using (stream.ConfigureAwait(false))
+        {
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+            return await agent.DeserializeSessionAsync(document.RootElement.Clone(), cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+        }
     }
 
     /// <inheritdoc />
@@ -102,8 +110,16 @@ public sealed class FileAgentSessionStore : AgentSessionStore
         ArgumentNullException.ThrowIfNull(agent);
         ArgumentNullException.ThrowIfNull(key);
 
-        // File.Delete does nothing when the file is not there, so deleting an unknown session succeeds.
-        File.Delete(GetSessionPath(key));
+        // The contract treats a missing session as a no-op. File.Delete already ignores a missing file, but throws when
+        // the folder is missing, as it is until the first save.
+        try
+        {
+            File.Delete(GetSessionPath(key));
+        }
+        catch (DirectoryNotFoundException)
+        {
+        }
+
         return ValueTask.CompletedTask;
     }
 
@@ -123,7 +139,7 @@ public sealed class FileAgentSessionStore : AgentSessionStore
             Append(encoded, value);
         }
 
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(encoded.ToString())));
+        return Sha256HexPrefixHelper.Compute(encoded.ToString(), hexLength: 64);
     }
 
     private static void Append(StringBuilder encoded, string part) => encoded.Append(part.Length).Append(':').Append(part);

@@ -33,9 +33,12 @@ public sealed class FoundryResponsesScreeningEndToEndTests : IAsyncLifetime
 {
     private readonly ScreeningTestHost _host = new();
     private readonly RecordingChatClient _model = new();
-    private readonly string _sessionRoot = Path.Combine(Path.GetTempPath(), "foundry-e2e-sessions-" + Guid.NewGuid().ToString("N"));
+    private readonly string _sessionRoot;
     private WebApplication? _app;
     private HttpClient? _client;
+
+    /// <summary>Initializes the test with a session-store folder inside the test host's own home.</summary>
+    public FoundryResponsesScreeningEndToEndTests() => _sessionRoot = _host.Folder("sessions");
 
     /// <inheritdoc />
     public async Task InitializeAsync()
@@ -44,8 +47,8 @@ public sealed class FoundryResponsesScreeningEndToEndTests : IAsyncLifetime
         // Outside Foundry the hosting library leaves the listen address alone; port 0 lets the OS pick a free one.
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         var served = FoundryInputScreening.Wrap(new ChatClientAgent(_model), _host.Provider);
-        // The host-builder overload and the session store FoundryHost uses, rooted in a folder this test owns.
-        builder.AddFoundryResponses(served, new FileAgentSessionStore(_sessionRoot));
+        // The host-builder overload, session store and options FoundryHost uses, rooted in a folder this test owns.
+        builder.AddFoundryResponses(served, new FileAgentSessionStore(_sessionRoot), FoundryHostBootstrap.CreateResponsesServerOptions());
 
         _app = builder.Build();
         _app.MapFoundryResponses();
@@ -59,8 +62,6 @@ public sealed class FoundryResponsesScreeningEndToEndTests : IAsyncLifetime
         _client?.Dispose();
         if (_app is not null)
             await _app.DisposeAsync();
-        if (Directory.Exists(_sessionRoot))
-            Directory.Delete(_sessionRoot, recursive: true);
         _host.Dispose();
     }
 

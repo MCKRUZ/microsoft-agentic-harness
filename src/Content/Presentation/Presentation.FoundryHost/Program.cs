@@ -145,12 +145,8 @@ public static class Program
             // identity rests on the same boundary: the platform's x-agent-user-id header is trusted because Foundry's
             // gateway drops any copy a caller sends (see FoundryCallerIdentity), which it cannot do for a published port.
             var builder = AgentHost.CreateBuilder(args);
-            // Conversation state is kept in the session's own $HOME (FileAgentSessionStore), so deleting the Foundry
-            // session erases it and the session files API exports it. Without a store the framework would use
-            // FoundryAgentSessionStore, a project-wide store that session deletion does not reach. Foundry-hosted apps
-            // must use the host-builder overload (here on AgentHost's WebApplicationBuilder) so the platform can bind
-            // response and task storage from the host's configuration; the options keep that configuration from
-            // switching on the two hosting options that would run a turn outside its request.
+            // Conversation state stays in the session's own $HOME (see FileAgentSessionStore). Foundry-hosted apps must
+            // use the host-builder overload so the platform can bind its storage from configuration.
             var sessionStore = new FileAgentSessionStore(FoundryHostBootstrap.ResolveSessionStoreRoot(
                 Environment.GetEnvironmentVariable, Directory.GetCurrentDirectory()));
             builder.WebApplicationBuilder.AddFoundryResponses(
