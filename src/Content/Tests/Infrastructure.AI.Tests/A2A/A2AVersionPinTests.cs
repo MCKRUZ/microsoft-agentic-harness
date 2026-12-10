@@ -73,7 +73,7 @@ public sealed class A2AVersionPinTests
         var version = maf.GetName().Version;
         version.Should().NotBeNull();
         version!.Major.Should().Be(1, "harness pins to MAF 1.x");
-        version.Minor.Should().Be(24,
+        version.Minor.Should().Be(29,
             "bumping the minor version requires re-running the A2A canary above and MafHostingPackagesCanaryTests; "
             + "move the Microsoft.Agents.AI.Hosting.* preview pins in Directory.Packages.props with it");
     }

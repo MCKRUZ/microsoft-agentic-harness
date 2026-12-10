@@ -42,7 +42,9 @@ public sealed class FoundryResponsesScreeningEndToEndTests : IAsyncLifetime
         // Outside Foundry the hosting library leaves the listen address alone; port 0 lets the OS pick a free one.
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         var served = FoundryInputScreening.Wrap(new ChatClientAgent(_model), _host.Provider);
-        builder.Services.AddFoundryResponses(served, new FileSystemAgentSessionStore(_host.Folder("sessions")));
+        // The host-builder overload FoundryHost calls. The in-memory store keeps sessions inside the test: without one,
+        // the framework's default store writes to ~/.agentserver/state_stores outside Foundry.
+        builder.AddFoundryResponses(served, new InMemoryAgentSessionStore());
 
         _app = builder.Build();
         _app.MapFoundryResponses();

@@ -265,7 +265,8 @@ public sealed class FoundryRequestOwnershipTests : IDisposable
         var code = SourceScan.StripCommentsAndStrings(File.ReadAllText(
             RepoRoot.Combine("src", "Content", "Presentation", "Presentation.FoundryHost", "Program.cs")));
 
-        code.Should().MatchRegex(@"AddFoundryResponses\(agent,\s*new\s+FileSystemAgentSessionStore\(sessionStoreRoot\)\)");
+        // The call passes the agent alone: no FoundryResponsesServerOptions, so neither option can be switched on there.
+        code.Should().MatchRegex(@"\bbuilder\.WebApplicationBuilder\.AddFoundryResponses\(agent\);");
         code.Should().NotContain("ResilientBackground").And.NotContain("SteerableConversations");
         // The hosted refusal covers the protocol routes because they are mapped under /responses with no prefix.
         code.Should().MatchRegex(@"RegisterProtocol\("""",\s*endpoints\s*=>\s*endpoints\.MapFoundryResponses\(\)\)");

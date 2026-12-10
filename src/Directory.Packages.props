@@ -7,17 +7,21 @@
   <ItemGroup>
 
     <!-- Domain layer -->
-    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.16" />
-    <!-- Microsoft.Agents.AI and Microsoft.Extensions.AI set a floor on this package (10.0.12 for
-         Agents.AI 1.24; NU1605 if a pin is below it). Every Microsoft.Extensions.* and ASP.NET Core
-         package that ships with the .NET 10 runtime (the 10.0.x line) sits on one patch level so the
-         hosts do not mix 10.0.x builds. Packages released on their own cadence (Caching.Hybrid and
-         Extensions.AI on 10.x minors, Microsoft.Extensions.Azure on 1.x) are versioned separately. -->
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.1" />
+    <!-- Microsoft.Agents.AI 1.29 depends on the 11.x Microsoft.Extensions libraries (11.0.0 for this one,
+         Microsoft.Extensions.AI 11.0.1) even in its net10.0 build; NU1605 if a pin is below that floor. The hosts
+         still run on the .NET 10 runtime: the 11.x packages ship net10.0 builds and take precedence over the
+         10.0.x copies in the ASP.NET Core shared framework. Every Microsoft.Extensions.* package therefore sits on
+         one 11.0.x patch level (11.0.1, which carries the CVE-2026-128145 fix for the 11 line), so the hosts never
+         mix 10.x and 11.x Extensions builds of their own. Packages on their own cadence (Caching.Hybrid,
+         Http.Resilience, TimeProvider.Testing and Extensions.AI) sit at the 11.0.x release that matches; ASP.NET
+         Core and EF Core packages stay on the 10.0.x line of the runtime they ship with. PackageSkewTests check
+         every cross-assembly call against what each host actually loads. -->
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
 
     <!-- Domain.AI -->
-    <PackageVersion Include="Microsoft.Agents.AI.Abstractions" Version="1.24.0" />
-    <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="10.10.1" />
+    <PackageVersion Include="Microsoft.Agents.AI.Abstractions" Version="1.29.0" />
+    <PackageVersion Include="Microsoft.Extensions.AI.Abstractions" Version="11.0.1" />
 
     <!-- Application layer -->
     <PackageVersion Include="Azure.Identity" Version="1.21.0" />
@@ -25,23 +29,23 @@
     <PackageVersion Include="FluentValidation" Version="12.2.0" />
     <PackageVersion Include="FluentValidation.DependencyInjectionExtensions" Version="12.2.0" />
     <PackageVersion Include="MediatR" Version="12.4.1" />
-    <PackageVersion Include="Microsoft.Extensions.Caching.Hybrid" Version="10.11.1" />
-    <PackageVersion Include="Microsoft.Extensions.Caching.Memory" Version="10.0.16" />
-    <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.16" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.16" />
-    <PackageVersion Include="Microsoft.Extensions.Options" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Caching.Hybrid" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Caching.Memory" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Logging" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Options" Version="11.0.1" />
     <PackageVersion Include="OpenTelemetry" Version="1.21.0" />
 
     <!-- Application.AI.Common -->
-    <PackageVersion Include="Azure.AI.Agents.Persistent" Version="1.0.0" />
-    <PackageVersion Include="Microsoft.Agents.AI" Version="1.24.0" />
-    <PackageVersion Include="Microsoft.Agents.AI.Workflows" Version="1.24.0" />
-    <PackageVersion Include="Microsoft.Extensions.AI" Version="10.10.0" />
-    <PackageVersion Include="Microsoft.Extensions.Caching.Abstractions" Version="10.0.16" />
+    <PackageVersion Include="Azure.AI.Agents.Persistent" Version="1.1.0" />
+    <PackageVersion Include="Microsoft.Agents.AI" Version="1.29.0" />
+    <PackageVersion Include="Microsoft.Agents.AI.Workflows" Version="1.29.0" />
+    <PackageVersion Include="Microsoft.Extensions.AI" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Caching.Abstractions" Version="11.0.1" />
 
     <!-- Infrastructure layer -->
     <PackageVersion Include="Ardalis.GuardClauses" Version="5.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.Http" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Http" Version="11.0.1" />
 
     <!-- Infrastructure.AI.Governance -->
     <!-- Held at 3.0.2: AgentGovernance 4.0.0 makes PolicyEngine.Evaluate reject non-DID
@@ -55,9 +59,7 @@
     <PackageVersion Include="Neo4j.Driver" Version="6.5.1" />
 
     <!-- Infrastructure.AI.RAG -->
-    <!-- Held at 12.0.0: 12.1.0 raises System.ClientModel to 1.17 (via Azure.Core 1.65), which breaks
-         OpenAI 2.14. Reason and the other held packages at Microsoft.OpenTelemetry below. -->
-    <PackageVersion Include="Azure.Search.Documents" Version="12.0.0" />
+    <PackageVersion Include="Azure.Search.Documents" Version="12.1.0" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <!-- Transitive security pin: Microsoft.Data.Sqlite / EF Core Sqlite pull the native
          SQLitePCLRaw.lib.e_sqlite3 through the 2.1.x bundle (2.1.11 when this pin was added),
@@ -76,19 +78,21 @@
          The library Hangfire itself uses internally; project-avatar already depends on Hangfire,
          so this is a proven quantity for that consumer. Pulls in nothing else. -->
     <PackageVersion Include="Cronos" Version="0.13.0" />
-    <PackageVersion Include="Anthropic" Version="13.14.0" />
+    <PackageVersion Include="Anthropic" Version="13.19.0" />
     <PackageVersion Include="Azure.AI.Inference" Version="1.0.0-beta.5" />
     <PackageVersion Include="Azure.AI.ContentSafety" Version="1.0.0" />
     <!-- Agent Framework's OpenAI adapters. A package compiled against an older OpenAI library than the
          one resolved throws MissingMethodException at runtime, not at build time (Azure.AI.OpenAI did, and
          was removed in #799). The per-host PackageSkewTests check every cross-assembly call; the wire-shape
          tests (AzureOpenAiV1ClientTests) send a request through each OpenAI-protocol surface. -->
-    <PackageVersion Include="Microsoft.Agents.AI.OpenAI" Version="1.24.0" />
+    <PackageVersion Include="Microsoft.Agents.AI.OpenAI" Version="1.29.0" />
     <!-- Foundry ships as a preview line that tracks the core family one-for-one
-         (1.24.0-preview.261006.1 pairs with 1.24.0); bump both together. -->
-    <PackageVersion Include="Microsoft.Agents.AI.Foundry" Version="1.24.0-preview.261006.1" />
-    <PackageVersion Include="Microsoft.Agents.AI.Foundry.Hosting" Version="1.24.0-preview.261006.1" />
-    <PackageVersion Include="Azure.AI.Projects" Version="3.0.0-beta.3" />
+         (1.29.0-preview.261207.1 pairs with 1.29.0); bump both together. Since 1.29 the Responses
+         protocol (AddFoundryResponses / MapFoundryResponses) ships in its own Hosting.Responses package. -->
+    <PackageVersion Include="Microsoft.Agents.AI.Foundry" Version="1.29.0-preview.261207.1" />
+    <PackageVersion Include="Microsoft.Agents.AI.Foundry.Hosting" Version="1.29.0-preview.261207.1" />
+    <PackageVersion Include="Microsoft.Agents.AI.Foundry.Hosting.Responses" Version="1.29.0-preview.261207.1" />
+    <PackageVersion Include="Azure.AI.Projects" Version="3.0.0" />
     <PackageVersion Include="Microsoft.Extensions.AI.AzureAIInference" Version="10.0.0-preview.1.25559.3" />
     <PackageVersion Include="Microsoft.Security.AntiSSRF" Version="1.0.1" />
 
@@ -100,14 +104,15 @@
     <PackageVersion Include="Scriban" Version="7.6.1" />
 
     <!-- Infrastructure.AI.MCP -->
-    <!-- 2.x: Microsoft.Agents.AI.Foundry.Hosting 1.24 requires ModelContextProtocol 2.2.0, and NuGet would
-         otherwise run FoundryHost on 2.x under code compiled against 1.4.1 (a binary swap the compiler cannot
-         see). The whole solution is on 2.2.0 so the MCP client and server test suites run against what ships. -->
-    <PackageVersion Include="ModelContextProtocol" Version="2.2.0" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
+    <!-- Microsoft.Agents.AI.Foundry.Hosting 1.29 requires ModelContextProtocol 2.4.0 or later, and NuGet would
+         otherwise run FoundryHost on that version under code compiled against an older one (a binary swap the
+         compiler cannot see). The whole solution is on one version so the MCP client and server test suites run
+         against what ships. -->
+    <PackageVersion Include="ModelContextProtocol" Version="2.4.1" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
 
     <!-- Infrastructure.AI.MCPServer -->
-    <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.2.0" />
+    <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
     <!-- Transitive security pin: Microsoft.IdentityModel.Tokens 8.x (brought by JwtBearer here and by
          Microsoft.Identity.Web in Presentation.Common) pulls Microsoft.Bcl.Cryptography 10.0.2, inside
@@ -121,7 +126,7 @@
     <PackageVersion Include="Asp.Versioning.Http" Version="10.2.3" />
     <PackageVersion Include="Asp.Versioning.Mvc.ApiExplorer" Version="10.2.1" />
     <PackageVersion Include="CorrelationId" Version="3.0.1" />
-    <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="10.11.1" />
+    <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="11.0.1" />
     <PackageVersion Include="Swashbuckle.AspNetCore.SwaggerGen" Version="10.3.1" />
     <!-- Transitive floor: Swashbuckle.AspNetCore.SwaggerGen 10.1.0 pulled Microsoft.OpenApi 2.3.0, inside a
          high-severity parsing DoS via circular schema references (GHSA-v5pm-xwqc-g5wc, affects <= 2.7.4).
@@ -134,24 +139,22 @@
     <!-- Infrastructure.Observability -->
     <PackageVersion Include="Npgsql" Version="10.0.4" />
     <PackageVersion Include="Npgsql.OpenTelemetry" Version="10.0.4" />
-    <!-- Held at 1.9.0: 1.10.0 raises System.ClientModel to 1.16 (via Azure.Core 1.63), which breaks
-         OpenAI 2.14. Reason at Microsoft.OpenTelemetry below. -->
-    <PackageVersion Include="Azure.Monitor.OpenTelemetry.Exporter" Version="1.9.0" />
+    <PackageVersion Include="Azure.Monitor.OpenTelemetry.Exporter" Version="1.10.0" />
     <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
     <!-- The Prometheus exporter has no stable release at any version; 1.21.0-beta.1 is the
          build that pairs with OpenTelemetry 1.21.0 (it constrains OpenTelemetry to
          [1.21.0, 2.0.0)). Keep this in lockstep with the OpenTelemetry version above. -->
     <PackageVersion Include="OpenTelemetry.Exporter.Prometheus.AspNetCore" Version="1.21.0-beta.1" />
-    <!-- Microsoft Agent 365 trace export. Held at 1.1.0 with Azure.Monitor.OpenTelemetry.Exporter 1.9.0 and
-         Azure.Search.Documents 12.0.0: their next versions raise System.ClientModel to 1.16+, which renamed
-         AsyncStreamingClientResult, a type OpenAI 2.14 still calls (PackageSkewTests caught it). They move
-         with the OpenAI 2.15 upgrade that Agent Framework 1.29 brings.
+    <!-- Microsoft Agent 365 trace export. This package, Azure.Monitor.OpenTelemetry.Exporter and
+         Azure.Search.Documents raise System.ClientModel to 1.16 or later (via Azure.Core), and 1.16 renamed
+         AsyncStreamingClientResult, a type OpenAI 2.14 calls. They therefore move together with OpenAI 2.15, which
+         Agent Framework 1.29 brings; PackageSkewTests catch a mismatch at the first cross-assembly call.
          Entered through UseMicrosoftOpenTelemetry, narrowed to the Agent 365 target alone with every
          bundled instrumentation explicitly disabled — this repo composes exporters and
          instrumentation itself through ITelemetryConfigurator, so the distro must contribute only
          the Agent 365 pipeline. The package does have a targeted UseAgent365 entry point that would
          express that more directly, but it is not publicly accessible. -->
-    <PackageVersion Include="Microsoft.OpenTelemetry" Version="1.1.0" />
+    <PackageVersion Include="Microsoft.OpenTelemetry" Version="1.2.0" />
 
     <!-- Presentation layer -->
     <PackageVersion Include="AspNetCore.HealthChecks.ApplicationStatus" Version="9.0.0" />
@@ -169,9 +172,9 @@
          17.0.14+ patches GHSA-w7r3-mgwf-4mqq. -->
     <PackageVersion Include="KubernetesClient" Version="19.0.2" />
     <PackageVersion Include="Azure.Extensions.AspNetCore.Configuration.Secrets" Version="1.5.2" />
-    <PackageVersion Include="Microsoft.Extensions.Caching.StackExchangeRedis" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Caching.StackExchangeRedis" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.Configuration.AzureAppConfiguration" Version="8.6.1" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration.UserSecrets" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.UserSecrets" Version="11.0.1" />
     <PackageVersion Include="Microsoft.AspNetCore.SpaProxy" Version="10.0.16" />
     <!--
       4.19.0 because its Microsoft.Identity.Web.TokenCache dependency brings System.Security.Cryptography.Xml
@@ -197,7 +200,7 @@
 
     <!-- Testing -->
     <PackageVersion Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.16" />
-    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.11.1" />
+    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.0.1" />
     <PackageVersion Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.16" />
     <PackageVersion Include="Microsoft.Playwright" Version="1.65.2" />
     <PackageVersion Include="coverlet.collector" Version="6.0.4" />
@@ -234,10 +237,10 @@
        Microsoft.Agents.AI; preview version numbers are not in lockstep. The condition is the guard: a
        project other than that one that references one has no version for it and fails restore with NU1010. -->
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'Infrastructure.AI.MafHostingCanary.Tests'">
-    <PackageVersion Include="Microsoft.Agents.AI.A2A" Version="1.24.0-preview.261006.1" />
-    <PackageVersion Include="Microsoft.Agents.AI.Hosting.A2A" Version="1.24.0-preview.261006.1" />
-    <PackageVersion Include="Microsoft.Agents.AI.Hosting.A2A.AspNetCore" Version="1.24.0-preview.261006.1" />
-    <PackageVersion Include="Microsoft.Agents.AI.Hosting.AGUI.AspNetCore" Version="1.24.0-preview.261006.1" />
+    <PackageVersion Include="Microsoft.Agents.AI.A2A" Version="1.29.0-rc1" />
+    <PackageVersion Include="Microsoft.Agents.AI.Hosting.A2A" Version="1.29.0-preview.261207.1" />
+    <PackageVersion Include="Microsoft.Agents.AI.Hosting.A2A.AspNetCore" Version="1.29.0-preview.261207.1" />
+    <PackageVersion Include="Microsoft.Agents.AI.Hosting.AGUI.AspNetCore" Version="1.29.0-preview.261207.1" />
   </ItemGroup>
 
 </Project>

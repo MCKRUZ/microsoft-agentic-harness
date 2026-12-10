@@ -144,12 +144,14 @@ public static class Program
             // identity rests on the same boundary: the platform's x-agent-user-id header is trusted because Foundry's
             // gateway drops any copy a caller sends (see FoundryCallerIdentity), which it cannot do for a published port.
             var builder = AgentHost.CreateBuilder(args);
-            // Pinned to the file-system session store: Agent Framework 1.24 defaults to the platform's
-            // shared FoundryAgentSessionStore, and moving where that state lives should be a deliberate
-            // choice, not a side effect of a dependency bump.
-            var sessionStoreRoot = FoundryHostBootstrap.ResolveSessionStoreRoot(
-                Environment.GetEnvironmentVariable, Directory.GetCurrentDirectory());
-            builder.Services.AddFoundryResponses(agent, new FileSystemAgentSessionStore(sessionStoreRoot));
+            // No session store is passed, so the framework's FoundryAgentSessionStore is used: inside Foundry it keeps
+            // sessions in the platform's durable store, which survives container replacement and is shared by every
+            // instance; outside Foundry it falls back to local files under ~/.agentserver/state_stores. This is a
+            // deliberate choice, made when Agent Framework 1.29 removed the file-system store this host used to pin:
+            // a container-local store loses every session whenever Foundry replaces the container. Sessions saved by
+            // that earlier store are not read. Foundry-hosted apps must use the host-builder overload (here on AgentHost's
+            // WebApplicationBuilder) so the platform can bind response and task storage from the host's configuration.
+            builder.WebApplicationBuilder.AddFoundryResponses(agent);
             builder.RegisterProtocol("responses", endpoints => endpoints.MapFoundryResponses());
 
             // AgentHost.CreateBuilder builds its OWN, separate DI container — the comment above

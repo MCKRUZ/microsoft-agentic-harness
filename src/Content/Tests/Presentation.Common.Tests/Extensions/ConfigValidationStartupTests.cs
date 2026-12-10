@@ -19,7 +19,7 @@ namespace Presentation.Common.Tests.Extensions;
 /// Regression guard for the Wave-2 audit finding "config validators are inert machinery":
 /// the validators existed and were unit-tested, but nothing wired them into the options
 /// pipeline, so invalid appsettings values started up silently. These tests exercise the
-/// wiring itself — <c>RegisterConfigSections</c> → <see cref="IStartupValidator"/> — not the
+/// wiring itself — <c>RegisterConfigSections</c> → <see cref="IAsyncStartupValidator"/> — not the
 /// individual validator rules (those have their own unit tests).
 /// </remarks>
 public class ConfigValidationStartupTests
@@ -204,20 +204,20 @@ public class ConfigValidationStartupTests
 
     [Theory]
     [MemberData(nameof(InvalidSectionValues))]
-    public void RegisterConfigSections_InvalidSectionValue_FailsStartupValidation(
+    public async Task RegisterConfigSections_InvalidSectionValue_FailsStartupValidation(
         string sectionLabel, Dictionary<string, string?> invalidSettings)
     {
         using var provider = BuildProvider(invalidSettings);
 
-        // ValidateOnStart registers the IStartupValidator that hosts run at boot.
+        // ValidateOnStart registers the IAsyncStartupValidator that hosts run at boot.
         // If this resolves to null, config validation is not wired at startup at all
         // (the original audit finding).
-        var startupValidator = provider.GetService<IStartupValidator>();
+        var startupValidator = provider.GetService<IAsyncStartupValidator>();
         startupValidator.Should().NotBeNull(
             $"config validation for {sectionLabel} must be wired into startup via ValidateOnStart");
 
-        var act = () => startupValidator!.Validate();
-        act.Should().Throw<OptionsValidationException>(
+        var act = () => startupValidator!.ValidateAsync(CancellationToken.None);
+        await act.Should().ThrowAsync<OptionsValidationException>(
             $"an invalid {sectionLabel} value must fail host startup instead of passing silently");
     }
 
@@ -238,24 +238,24 @@ public class ConfigValidationStartupTests
     }
 
     [Fact]
-    public void RegisterConfigSections_EmptyConfiguration_PassesStartupValidation()
+    public async Task RegisterConfigSections_EmptyConfiguration_PassesStartupValidation()
     {
         // Hosts omit most validated sections entirely (FoundryHost, MCPServer, …) — the
         // config-class defaults must satisfy every validator or wiring validation would
         // break currently-valid hosts.
         using var provider = BuildProvider([]);
 
-        var startupValidator = provider.GetService<IStartupValidator>();
+        var startupValidator = provider.GetService<IAsyncStartupValidator>();
         startupValidator.Should().NotBeNull(
             "config validation must be wired into startup via ValidateOnStart");
 
-        var act = () => startupValidator!.Validate();
-        act.Should().NotThrow(
+        var act = () => startupValidator!.ValidateAsync(CancellationToken.None);
+        await act.Should().NotThrowAsync(
             "default config values must pass validation so hosts without these sections keep booting");
     }
 
     [Fact]
-    public void RegisterConfigSections_CurrentHostSectionShape_PassesStartupValidation()
+    public async Task RegisterConfigSections_CurrentHostSectionShape_PassesStartupValidation()
     {
         // Mirrors the values every host appsettings.json actually ships today
         // (AgentHub/ConsoleUI/EvalRunner/FoundryHost) — wiring validation must not
@@ -275,18 +275,18 @@ public class ConfigValidationStartupTests
             ["AppConfig:AI:Governance:DataClassification:Mode"] = "Off",
         });
 
-        var startupValidator = provider.GetService<IStartupValidator>();
+        var startupValidator = provider.GetService<IAsyncStartupValidator>();
         startupValidator.Should().NotBeNull();
 
-        var act = () => startupValidator!.Validate();
-        act.Should().NotThrow("the configuration every host ships today is valid and must keep booting");
+        var act = () => startupValidator!.ValidateAsync(CancellationToken.None);
+        await act.Should().NotThrowAsync("the configuration every host ships today is valid and must keep booting");
     }
 
     [Fact]
     public async Task Host_WithInvalidConfigValue_FailsFastOnStart()
     {
         // Representative end-to-end proof at the real host level: a web-style IHost runs
-        // IStartupValidator inside StartAsync, so an invalid value aborts boot.
+        // IAsyncStartupValidator inside StartAsync, so an invalid value aborts boot.
         var builder = Host.CreateApplicationBuilder();
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -306,7 +306,7 @@ public class ConfigValidationStartupTests
     {
         // Console-style hosts (ConsoleUI, EvalRunner, FoundryHost) compose a bare
         // ServiceCollection and start hosted services manually — no IHost means the
-        // native IStartupValidator hook never runs. StartupRegistrationSmokeCheck is
+        // native IAsyncStartupValidator hook never runs. StartupRegistrationSmokeCheck is
         // the hosted service every host runs, so it must trigger startup options
         // validation for those hosts.
         var services = new ServiceCollection();

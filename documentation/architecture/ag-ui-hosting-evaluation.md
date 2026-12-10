@@ -5,6 +5,10 @@ Evaluated 2026-10-11. Companion to the A2A evaluation in
 (`Infrastructure.AI.MafHostingCanary.Tests/MafHostingPackagesCanaryTests`) keeps both
 decisions honest.
 
+Re-read 2026-12-10 at Agent Framework 1.29: the canary found the hosting
+package (now 1.29.0-preview.261207.1) unchanged in public surface and still a
+preview, so nothing below changed.
+
 ## Decision
 
 1. **Do not adopt `Microsoft.Agents.AI.Hosting.AGUI.AspNetCore` for the

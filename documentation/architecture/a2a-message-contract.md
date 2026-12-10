@@ -10,7 +10,7 @@ touching call sites.
 
 The plan calls for "thin wrapper over MAF" but the core Microsoft Agent
 Framework assemblies the harness loads (`Microsoft.Agents.AI`, current pin
-1.24.0) do **not** ship an A2A client/server surface. The Linux Foundation
+1.29.0) do **not** ship an A2A client/server surface. The Linux Foundation
 A2A protocol is young (June 2025) and the core assemblies publish no
 primitives that the harness could wrap. PR-7 therefore ships a
 harness-native A2A surface with the same goals — wire shape, identity
@@ -18,7 +18,7 @@ propagation, OTel span linking, mutual-TLS-plus-JWT auth — and pins the MAF
 version via a canary test (`A2AVersionPinTests`) that fails if a loaded MAF
 assembly gains an A2A surface.
 
-Microsoft also publishes A2A and AG-UI hosting as separate preview packages
+Microsoft also publishes A2A and AG-UI hosting as separate prerelease packages
 (`Microsoft.Agents.AI.Hosting.A2A`, `Microsoft.Agents.AI.Hosting.AGUI.AspNetCore`).
 The harness does not load them in production. The decision on them is recorded
 under "Evaluation: Microsoft's preview A2A hosting" at the end of this page,
@@ -232,9 +232,9 @@ services.AddKeyedScoped<IA2ASkillHandler, MySearchHandler>("workspace-agent:sear
 
 `Infrastructure.AI.Tests/A2A/A2AVersionPinTests` asserts:
 
-- The loaded core `Microsoft.Agents.AI` assemblies (1.24.0) do **not** expose a
+- The loaded core `Microsoft.Agents.AI` assemblies (1.29.0) do **not** expose a
   public A2A surface. This covers the core assemblies only; Microsoft's A2A
-  and AG-UI hosting live in separate preview packages, covered next.
+  and AG-UI hosting live in separate prerelease packages, covered next.
 - `A2AEnvelope.CurrentSchemaVersion == 1` — bumping requires updating
   the test and writing a migration note.
 
@@ -244,7 +244,7 @@ references the four packages (nothing else does; a conditional
 `PackageVersion` in `Directory.Packages.props` makes a production reference
 fail restore, and a test reads the project files for the same IDs), pinned
 beside `Microsoft.Agents.AI`. For each it asserts that the package is still
-a preview and that its public types are exactly the ones the evaluation
+a prerelease (a preview or release candidate, read from the pinned version) and that its public types are exactly the ones the evaluation
 below read. A Microsoft.Agents.AI bump therefore cannot pass unnoticed: it
 either changes the surface (the test fails and the evaluation is repeated)
 or it does not (the decision stands). It reads what the *pinned* version
@@ -327,3 +327,27 @@ decision rests on public-surface, dependency and purpose evidence, not on
 running the packages. Package discovery used the NuGet search index and the
 packages' own metadata, not a complete listing of everything Microsoft
 publishes.
+
+### Re-read at 1.29 (2026-12-10)
+
+The canary failed when the pins moved to Agent Framework 1.29, so the
+comparison above was repeated against `Microsoft.Agents.AI.A2A` 1.29.0-rc1 and
+the other three at 1.29.0-preview.261207.1, now built on the community `A2A`
+SDK 1.0.0-preview4. What changed:
+
+- The client package moved from preview to **release candidate**, the step
+  before a stable release. Its assembly carries no prerelease marker (it reports
+  1.29.0), so the canary now reads prerelease status from the pinned package
+  version. Its surface is unchanged apart from one rename:
+  `A2AAgentCardExtensions` is now `AgentCardExtensions`.
+- The server-registration package dropped `AgentRunMode`, `A2ARunDecisionContext`
+  and `IsolationKeyScopedTaskStore` from its public surface. `AddA2AServer`,
+  `A2AServerRegistrationOptions` and `A2AHostingJsonUtilities` remain.
+- The endpoint-mapping and AG-UI packages are unchanged.
+
+**The decision stands.** It rested on purpose — Microsoft's packages model a
+remote agent behind the public protocol, the harness contract models dispatch
+between skills of this system — and none of these changes touches that. The
+per-caller isolation store the evaluation flagged as not examined is no longer
+public, so that comparison no longer has a public type to compare against.
+A stable release of the client is still a new question for this evaluation.

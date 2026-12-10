@@ -19,8 +19,8 @@ namespace Infrastructure.AI.MafHostingCanary.Tests;
 /// it was structurally unable to notice any of them. This project references the four (it exists only to
 /// hold them: they bring the ASP.NET Core framework with them, which would change an unrelated project's
 /// runtime) and pins what the evaluation in <c>documentation/architecture/a2a-message-contract.md</c> and
-/// <c>ag-ui-hosting-evaluation.md</c> was made against: that each is still a preview, and exactly which
-/// public types it exposes.
+/// <c>ag-ui-hosting-evaluation.md</c> was made against: that each is still a prerelease (a preview or release
+/// candidate), and exactly which public types it exposes.
 /// </para>
 /// <para>
 /// A failure is not a defect. It means a bump changed the answer: re-read the package, repeat the
@@ -31,14 +31,15 @@ namespace Infrastructure.AI.MafHostingCanary.Tests;
 /// </remarks>
 public sealed class MafHostingPackagesCanaryTests
 {
-    // The surface the 2026-10 evaluation was made against (all 1.24.0-preview.261006.1).
+    // The surface the evaluation was last read against: made 2026-10 at 1.24.0-preview.261006.1, re-read 2026-12-10 at
+    // 1.29 (the A2A client at 1.29.0-rc1, the other three at 1.29.0-preview.261207.1).
     private static readonly Dictionary<string, string[]> Surfaces = new()
     {
         ["Microsoft.Agents.AI.A2A"] =
         [
-            "A2A.A2AAgentCardExtensions",
             "A2A.A2ACardResolverExtensions",
             "A2A.A2AClientExtensions",
+            "A2A.AgentCardExtensions",
             "Microsoft.Agents.AI.A2A.A2AAgent",
             "Microsoft.Agents.AI.A2A.A2AAgentOptions",
             "Microsoft.Agents.AI.A2A.A2AAgentSession",
@@ -47,10 +48,7 @@ public sealed class MafHostingPackagesCanaryTests
         ["Microsoft.Agents.AI.Hosting.A2A"] =
         [
             "Microsoft.Agents.AI.Hosting.A2A.A2AHostingJsonUtilities",
-            "Microsoft.Agents.AI.Hosting.A2A.A2ARunDecisionContext",
             "Microsoft.Agents.AI.Hosting.A2A.A2AServerRegistrationOptions",
-            "Microsoft.Agents.AI.Hosting.A2A.AgentRunMode",
-            "Microsoft.Agents.AI.Hosting.A2A.IsolationKeyScopedTaskStore",
             "Microsoft.Extensions.DependencyInjection.A2AServerServiceCollectionExtensions",
         ],
         ["Microsoft.Agents.AI.Hosting.A2A.AspNetCore"] =
@@ -77,17 +75,26 @@ public sealed class MafHostingPackagesCanaryTests
 
     [Theory]
     [MemberData(nameof(Packages))]
-    public void Package_IsStillAPreview_WithTheSurfaceTheEvaluationRead(string assemblyName, string evaluation)
+    public void Package_IsStillAPrerelease_WithTheSurfaceTheEvaluationRead(string assemblyName, string evaluation)
     {
         var assembly = Assembly.Load(assemblyName);
 
-        (assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "")
-            .Should().Contain("-preview",
-                $"the evaluation judged a preview; a stable release is a new question, see {evaluation}");
+        // Read from the pinned package version, not the assembly: a release candidate's assembly carries no
+        // prerelease marker (Microsoft.Agents.AI.A2A 1.29.0-rc1 calls itself 1.29.0), so only the package says it.
+        PinnedVersion(assemblyName).Should().Contain("-",
+            $"the evaluation judged a prerelease (a preview or release candidate); a stable release is a new question, "
+            + $"see {evaluation}");
         AssemblySurface.PublicTypes(assembly).Should().Equal(Surfaces[assemblyName],
             $"the public surface the evaluation read has changed; re-read it, record the outcome in {evaluation}, "
             + "then update the snapshot");
     }
+
+    private static string PinnedVersion(string packageId) =>
+        XDocument.Load(Path.Combine(RepoRoot.Path, "src", "Directory.Packages.props")).Descendants()
+            .Where(e => e.Name.LocalName == "PackageVersion"
+                        && string.Equals((string?)e.Attribute("Include"), packageId, StringComparison.OrdinalIgnoreCase))
+            .Select(e => (string?)e.Attribute("Version") ?? "")
+            .Single();
 
     [Fact]
     public void NoProductionProject_ReferencesAnA2AOrAguiPackage()
