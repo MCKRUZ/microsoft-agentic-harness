@@ -5,6 +5,7 @@ using Domain.Common.Compliance;
 using Domain.Common.Helpers;
 using Infrastructure.AI.Helpers;
 using Microsoft.Agents.AI;
+using Microsoft.Extensions.Logging;
 
 namespace Infrastructure.AI.Persistence;
 
@@ -47,15 +48,21 @@ public sealed class FileAgentSessionStore : AgentSessionStore
         IgnoreInaccessible = true,
     };
 
+    private readonly ILogger<FileAgentSessionStore> _logger;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="FileAgentSessionStore"/> class.
     /// </summary>
     /// <param name="rootDirectory">The directory session files are written to; it is created on the first save, readable only by its owner on Linux and macOS.</param>
+    /// <param name="logger">Warns when a session file is damaged and its conversation starts again.</param>
     /// <exception cref="ArgumentException"><paramref name="rootDirectory"/> is null, empty or whitespace.</exception>
-    public FileAgentSessionStore(string rootDirectory)
+    /// <exception cref="ArgumentNullException"><paramref name="logger"/> is null.</exception>
+    public FileAgentSessionStore(string rootDirectory, ILogger<FileAgentSessionStore> logger)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
+        ArgumentNullException.ThrowIfNull(logger);
         RootDirectory = Path.GetFullPath(rootDirectory);
+        _logger = logger;
     }
 
     /// <summary>Gets the full path of the directory session files are written to.</summary>
@@ -116,10 +123,35 @@ public sealed class FileAgentSessionStore : AgentSessionStore
 
         await using (stream.ConfigureAwait(false))
         {
-            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
-            return await agent.DeserializeSessionAsync(document.RootElement.Clone(), cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
+            try
+            {
+                using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+                // The agent rejects any other JSON kind with an ArgumentException, too broad a type to catch safely.
+                if (document.RootElement.ValueKind != JsonValueKind.Object)
+                    return Unreadable(stream.Name, nameof(JsonValueKind) + "." + document.RootElement.ValueKind);
+
+                return await agent.DeserializeSessionAsync(document.RootElement.Clone(), cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (JsonException ex)
+            {
+                return Unreadable(stream.Name, ex.GetType().Name);
+            }
         }
+    }
+
+    // A damaged file would otherwise fail every turn of its conversation until the retention sweep removed it. Answering
+    // "no session" starts the conversation again, and the turn's save replaces the file. Only a file that was read and
+    // found damaged lands here: one that cannot be opened may hold a good conversation, so that still throws. The log
+    // names the reason's type, never the exception message, which can quote the file's content.
+    private AgentSession? Unreadable(string path, string reason)
+    {
+        _logger.LogWarning(
+            "Session file {SessionFile} could not be read back ({Reason}); the conversation starts again without its earlier state, and the next save replaces the file.",
+            Path.GetFileName(path),
+            reason);
+        return null;
     }
 
     /// <inheritdoc />
