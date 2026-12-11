@@ -101,6 +101,14 @@ public sealed class FileAgentSessionStore : AgentSessionStore
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A file that was read but cannot be decoded answers <see langword="null"/> with a warning, so the conversation starts
+    /// again and the turn's save replaces the file; otherwise it would fail every turn until the retention sweep removed
+    /// it. A file that cannot be opened, or a cancelled read, still throws: that file may hold a good conversation. The
+    /// whole file is parsed here, so broken JSON anywhere in it is caught. Each state value inside it, the chat history
+    /// among them, is decoded only when the turn first uses it, so a value that is valid JSON of the wrong shape (a hand
+    /// edit, or a framework release that changes its format) still fails inside the turn.
+    /// </remarks>
     public override async ValueTask<AgentSession?> GetSessionAsync(
         AIAgent agent,
         AgentSessionStoreKey key,
@@ -129,34 +137,31 @@ public sealed class FileAgentSessionStore : AgentSessionStore
 
                 // The agent rejects any other JSON kind with an ArgumentException, too broad a type to catch safely.
                 if (document.RootElement.ValueKind != JsonValueKind.Object)
-                    return TreatAsNoSession(stream.Name, $"the file holds a JSON {document.RootElement.ValueKind}, not an object");
+                {
+                    LogDamagedFile(stream.Name, $"the file holds a JSON {document.RootElement.ValueKind}, not an object");
+                    return null;
+                }
 
                 return await agent.DeserializeSessionAsync(document.RootElement.Clone(), cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (JsonException ex)
             {
-                return TreatAsNoSession(stream.Name, $"{ex.GetType().Name} at line {ex.LineNumber}, byte {ex.BytePositionInLine}");
+                LogDamagedFile(stream.Name, ex.LineNumber is { } line
+                    ? $"{ex.GetType().Name} at line {line}, byte {ex.BytePositionInLine}"
+                    : ex.GetType().Name);
+                return null;
             }
         }
     }
 
-    // A damaged file would otherwise fail every turn of its conversation until the retention sweep removed it. Answering
-    // "no session" starts the conversation again, and the turn's save replaces the file. Only a file that was read and
-    // found damaged lands here: one that cannot be opened may hold a good conversation, so that still throws. The log
-    // gives the error's type and position, never its message, which can quote the file's content.
-    //
-    // The limit: the whole file is parsed, so broken JSON anywhere in it is caught, but each state-bag value (the chat
-    // history among them) is only decoded when the turn first uses it. A value that is valid JSON of the wrong shape, from
-    // a hand edit or a framework release that changes its format, gets past this and fails inside the turn instead.
-    private AgentSession? TreatAsNoSession(string path, string reason)
-    {
+    // The reason is built from the error's type and position or the JSON kind, never the exception message, which can
+    // quote the file's content; the file name is a hash, not the conversation id or the user.
+    private void LogDamagedFile(string path, string reason) =>
         _logger.LogWarning(
             "Session file {SessionFile} could not be read back ({Reason}); the conversation starts again without its earlier state, and the next save replaces the file.",
             Path.GetFileName(path),
             reason);
-        return null;
-    }
 
     /// <inheritdoc />
     public override ValueTask DeleteSessionAsync(

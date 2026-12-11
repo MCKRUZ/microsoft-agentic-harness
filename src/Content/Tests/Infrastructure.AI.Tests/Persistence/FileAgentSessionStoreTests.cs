@@ -86,43 +86,30 @@ public sealed class FileAgentSessionStoreTests : IDisposable
         loaded.Should().BeNull();
     }
 
-    // Damage a saved session in each way a file can stop being one: cut short, not JSON, JSON but not an object, and
-    // an object whose fields the agent cannot read back.
+    // Damage a saved session in each way a file can stop being one: cut short, not JSON, empty, JSON but not an object,
+    // and an object whose fields the agent cannot read back. The file holds the conversation and a JSON error's message
+    // can quote it, so the one warning must carry neither the text nor whose conversation it is.
     [Theory]
-    [InlineData("{\"stateBag\":{\"marker\":")]
+    [InlineData("{\"stateBag\":{\"marker\":\"secret-words\",")]
     [InlineData("not json at all")]
     [InlineData("")]
     [InlineData("[]")]
+    [InlineData("{\"stateBag\":{\"marker\":\"secret-words\"},\"conversationId\":42}")]
     [InlineData("{\"stateBag\":42}")]
-    public async Task GetSessionAsync_DamagedFile_ReturnsNull(string damaged)
+    public async Task GetSessionAsync_DamagedFile_ReturnsNullAndWarnsOnceWithoutItsContent(string damaged)
     {
-        var store = Store();
-        await store.SaveSessionAsync(_agent, Key("conv-1"), await SessionWithConversation("remote-1"));
-        await File.WriteAllTextAsync(Directory.GetFiles(_root).Single(), damaged);
-
-        var loaded = await store.GetSessionAsync(_agent, Key("conv-1"));
-
-        loaded.Should().BeNull("an unreadable file must start the conversation again, not fail every turn");
-    }
-
-    [Theory]
-    [InlineData("not json at all")]
-    [InlineData("[]")]
-    [InlineData("{\"stateBag\":{\"marker\":\"secret-words\",")]
-    public async Task GetSessionAsync_DamagedFile_WarnsOnceWithoutTheConversationOrItsContent(string damaged)
-    {
-        // The file holds the conversation, and a JSON error's message can quote it, so the warning names only the file.
         var logger = new Resilience.RecordingLogger<FileAgentSessionStore>();
         var store = Store(logger);
         await store.SaveSessionAsync(_agent, Key("conv-1"), await SessionWithConversation("remote-1"));
         var path = Directory.GetFiles(_root).Single();
         await File.WriteAllTextAsync(path, damaged);
 
-        await store.GetSessionAsync(_agent, Key("conv-1"));
+        var loaded = await store.GetSessionAsync(_agent, Key("conv-1"));
 
-        var warning = logger.Entries.Should().ContainSingle(e => e.Level == LogLevel.Warning).Which.Message;
-        warning.Should().Contain(Path.GetFileName(path));
-        warning.Should().NotContainAny("conv-1", "user-a", "json at all", "secret-words");
+        loaded.Should().BeNull("an unreadable file must start the conversation again, not fail every turn");
+        logger.Entries.Should().ContainSingle(e => e.Level == LogLevel.Warning).Which.Message
+            .Should().Contain(Path.GetFileName(path))
+            .And.NotContainAny("conv-1", "user-a", "json at all", "secret-words");
     }
 
     [Fact]
