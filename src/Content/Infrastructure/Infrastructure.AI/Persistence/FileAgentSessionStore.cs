@@ -129,14 +129,14 @@ public sealed class FileAgentSessionStore : AgentSessionStore
 
                 // The agent rejects any other JSON kind with an ArgumentException, too broad a type to catch safely.
                 if (document.RootElement.ValueKind != JsonValueKind.Object)
-                    return Unreadable(stream.Name, nameof(JsonValueKind) + "." + document.RootElement.ValueKind);
+                    return TreatAsNoSession(stream.Name, $"the file holds a JSON {document.RootElement.ValueKind}, not an object");
 
                 return await agent.DeserializeSessionAsync(document.RootElement.Clone(), cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (JsonException ex)
             {
-                return Unreadable(stream.Name, ex.GetType().Name);
+                return TreatAsNoSession(stream.Name, $"{ex.GetType().Name} at line {ex.LineNumber}, byte {ex.BytePositionInLine}");
             }
         }
     }
@@ -144,8 +144,12 @@ public sealed class FileAgentSessionStore : AgentSessionStore
     // A damaged file would otherwise fail every turn of its conversation until the retention sweep removed it. Answering
     // "no session" starts the conversation again, and the turn's save replaces the file. Only a file that was read and
     // found damaged lands here: one that cannot be opened may hold a good conversation, so that still throws. The log
-    // names the reason's type, never the exception message, which can quote the file's content.
-    private AgentSession? Unreadable(string path, string reason)
+    // gives the error's type and position, never its message, which can quote the file's content.
+    //
+    // The limit: the whole file is parsed, so broken JSON anywhere in it is caught, but each state-bag value (the chat
+    // history among them) is only decoded when the turn first uses it. A value that is valid JSON of the wrong shape, from
+    // a hand edit or a framework release that changes its format, gets past this and fails inside the turn instead.
+    private AgentSession? TreatAsNoSession(string path, string reason)
     {
         _logger.LogWarning(
             "Session file {SessionFile} could not be read back ({Reason}); the conversation starts again without its earlier state, and the next save replaces the file.",

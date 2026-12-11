@@ -23,7 +23,8 @@ public sealed class AgentSessionStoreServiceCollectionExtensionsTests
         using var provider = services.BuildServiceProvider();
 
         provider.GetRequiredService<FileAgentSessionStore>().RootDirectory.Should().Be(Path.GetFullPath(root));
-        services.Should().ContainSingle(d => d.ServiceType == typeof(FileAgentSessionStore));
+        services.Should().ContainSingle(d => d.ServiceType == typeof(FileAgentSessionStore))
+            .Which.Lifetime.Should().Be(ServiceLifetime.Singleton);
         services.Should().ContainSingle(d =>
             d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(AgentSessionRetentionService));
     }
