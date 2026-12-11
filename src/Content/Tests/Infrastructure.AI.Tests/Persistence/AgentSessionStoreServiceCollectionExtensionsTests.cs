@@ -18,11 +18,13 @@ public sealed class AgentSessionStoreServiceCollectionExtensionsTests
         var root = Path.Combine(Path.GetTempPath(), "agent-sessions-registration");
         var services = new ServiceCollection();
 
+        services.AddLogging();
         services.AddFileAgentSessionStore(root);
+        using var provider = services.BuildServiceProvider();
 
+        provider.GetRequiredService<FileAgentSessionStore>().RootDirectory.Should().Be(Path.GetFullPath(root));
         services.Should().ContainSingle(d => d.ServiceType == typeof(FileAgentSessionStore))
-            .Which.ImplementationInstance.Should().BeOfType<FileAgentSessionStore>()
-            .Which.RootDirectory.Should().Be(Path.GetFullPath(root));
+            .Which.Lifetime.Should().Be(ServiceLifetime.Singleton);
         services.Should().ContainSingle(d =>
             d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(AgentSessionRetentionService));
     }

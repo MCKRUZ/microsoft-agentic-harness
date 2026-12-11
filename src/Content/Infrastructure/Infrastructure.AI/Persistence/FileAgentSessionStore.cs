@@ -5,6 +5,7 @@ using Domain.Common.Compliance;
 using Domain.Common.Helpers;
 using Infrastructure.AI.Helpers;
 using Microsoft.Agents.AI;
+using Microsoft.Extensions.Logging;
 
 namespace Infrastructure.AI.Persistence;
 
@@ -47,15 +48,21 @@ public sealed class FileAgentSessionStore : AgentSessionStore
         IgnoreInaccessible = true,
     };
 
+    private readonly ILogger<FileAgentSessionStore> _logger;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="FileAgentSessionStore"/> class.
     /// </summary>
     /// <param name="rootDirectory">The directory session files are written to; it is created on the first save, readable only by its owner on Linux and macOS.</param>
+    /// <param name="logger">Warns when a session file is damaged and its conversation starts again.</param>
     /// <exception cref="ArgumentException"><paramref name="rootDirectory"/> is null, empty or whitespace.</exception>
-    public FileAgentSessionStore(string rootDirectory)
+    /// <exception cref="ArgumentNullException"><paramref name="logger"/> is null.</exception>
+    public FileAgentSessionStore(string rootDirectory, ILogger<FileAgentSessionStore> logger)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
+        ArgumentNullException.ThrowIfNull(logger);
         RootDirectory = Path.GetFullPath(rootDirectory);
+        _logger = logger;
     }
 
     /// <summary>Gets the full path of the directory session files are written to.</summary>
@@ -94,6 +101,14 @@ public sealed class FileAgentSessionStore : AgentSessionStore
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A file that was read but cannot be decoded answers <see langword="null"/> with a warning, so the conversation starts
+    /// again and the turn's save replaces the file; otherwise it would fail every turn until the retention sweep removed
+    /// it. A file that cannot be opened, or a cancelled read, still throws: that file may hold a good conversation. The
+    /// whole file is parsed here, so broken JSON anywhere in it is caught. Each state value inside it, the chat history
+    /// among them, is decoded only when the turn first uses it, so a value that is valid JSON of the wrong shape (a hand
+    /// edit, or a framework release that changes its format) still fails inside the turn.
+    /// </remarks>
     public override async ValueTask<AgentSession?> GetSessionAsync(
         AIAgent agent,
         AgentSessionStoreKey key,
@@ -116,11 +131,37 @@ public sealed class FileAgentSessionStore : AgentSessionStore
 
         await using (stream.ConfigureAwait(false))
         {
-            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
-            return await agent.DeserializeSessionAsync(document.RootElement.Clone(), cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
+            try
+            {
+                using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+                // The agent rejects any other JSON kind with an ArgumentException, too broad a type to catch safely.
+                if (document.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    LogDamagedFile(stream.Name, $"the file holds a JSON {document.RootElement.ValueKind}, not an object");
+                    return null;
+                }
+
+                return await agent.DeserializeSessionAsync(document.RootElement.Clone(), cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (JsonException ex)
+            {
+                LogDamagedFile(stream.Name, ex.LineNumber is { } line
+                    ? $"{ex.GetType().Name} at line {line}, byte {ex.BytePositionInLine}"
+                    : ex.GetType().Name);
+                return null;
+            }
         }
     }
+
+    // The reason is built from the error's type and position or the JSON kind, never the exception message, which can
+    // quote the file's content; the file name is a hash, not the conversation id or the user.
+    private void LogDamagedFile(string path, string reason) =>
+        _logger.LogWarning(
+            "Session file {SessionFile} could not be read back ({Reason}); the conversation starts again without its earlier state, and the next save replaces the file.",
+            Path.GetFileName(path),
+            reason);
 
     /// <inheritdoc />
     public override ValueTask DeleteSessionAsync(

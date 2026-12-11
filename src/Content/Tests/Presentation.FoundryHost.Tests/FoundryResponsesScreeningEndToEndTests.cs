@@ -8,6 +8,7 @@ using Microsoft.Agents.AI.Foundry.Hosting;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 using static Presentation.FoundryHost.Tests.ScreeningTestHost;
 
@@ -48,7 +49,7 @@ public sealed class FoundryResponsesScreeningEndToEndTests : IAsyncLifetime
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         var served = FoundryInputScreening.Wrap(new ChatClientAgent(_model), _host.Provider);
         // The host-builder overload, session store and options FoundryHost uses, rooted in a folder this test owns.
-        builder.AddFoundryResponses(served, new FileAgentSessionStore(_sessionRoot), FoundryHostBootstrap.CreateResponsesServerOptions());
+        builder.AddFoundryResponses(served, new FileAgentSessionStore(_sessionRoot, NullLogger<FileAgentSessionStore>.Instance), FoundryHostBootstrap.CreateResponsesServerOptions());
 
         _app = builder.Build();
         _app.MapFoundryResponses();

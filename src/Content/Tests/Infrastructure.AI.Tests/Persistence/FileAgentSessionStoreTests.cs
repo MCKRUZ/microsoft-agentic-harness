@@ -2,6 +2,8 @@ using FluentAssertions;
 using Infrastructure.AI.Persistence;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
 
@@ -23,6 +25,9 @@ public sealed class FileAgentSessionStoreTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
+    private FileAgentSessionStore Store(ILogger<FileAgentSessionStore>? logger = null) =>
+        new(_root, logger ?? NullLogger<FileAgentSessionStore>.Instance);
+
     private static AgentSessionStoreKey Key(string sessionId, string user = "user-a") =>
         new AgentSessionStoreKey(sessionId).WithPartition(AgentSessionStoreKey.AgentIdPartitionName, "agent").WithPartition("user", user);
 
@@ -38,7 +43,7 @@ public sealed class FileAgentSessionStoreTests : IDisposable
     [Fact]
     public async Task GetSessionAsync_AfterSave_ReturnsTheSavedSession()
     {
-        var store = new FileAgentSessionStore(_root);
+        var store = Store();
         await store.SaveSessionAsync(_agent, Key("conv-1"), await SessionWithConversation("remote-1"));
 
         var loaded = await store.GetSessionAsync(_agent, Key("conv-1"));
@@ -49,7 +54,7 @@ public sealed class FileAgentSessionStoreTests : IDisposable
     [Fact]
     public async Task SaveSessionAsync_SameKeyTwice_KeepsTheLatest()
     {
-        var store = new FileAgentSessionStore(_root);
+        var store = Store();
         await store.SaveSessionAsync(_agent, Key("conv-1"), await SessionWithConversation("first"));
         await store.SaveSessionAsync(_agent, Key("conv-1"), await SessionWithConversation("second"));
 
@@ -61,7 +66,7 @@ public sealed class FileAgentSessionStoreTests : IDisposable
     [Fact]
     public async Task GetSessionAsync_NothingSaved_ReturnsNull()
     {
-        var store = new FileAgentSessionStore(_root);
+        var store = Store();
 
         var loaded = await store.GetSessionAsync(_agent, Key("never-saved"));
 
@@ -73,7 +78,7 @@ public sealed class FileAgentSessionStoreTests : IDisposable
     {
         // The user partition is part of the file name: a caller who knows another person's conversation id still
         // reaches only their own file.
-        var store = new FileAgentSessionStore(_root);
+        var store = Store();
         await store.SaveSessionAsync(_agent, Key("conv-1", user: "user-a"), await SessionWithConversation("remote-1"));
 
         var loaded = await store.GetSessionAsync(_agent, Key("conv-1", user: "user-b"));
@@ -81,10 +86,80 @@ public sealed class FileAgentSessionStoreTests : IDisposable
         loaded.Should().BeNull();
     }
 
+    // Damage a saved session in each way a file can stop being one: cut short, not JSON, empty, JSON but not an object,
+    // and an object whose fields the agent cannot read back. The file holds the conversation and a JSON error's message
+    // can quote it, so the one warning must carry neither the text nor whose conversation it is.
+    [Theory]
+    [InlineData("{\"stateBag\":{\"marker\":\"secret-words\",")]
+    [InlineData("not json at all")]
+    [InlineData("")]
+    [InlineData("[]")]
+    [InlineData("{\"stateBag\":{\"marker\":\"secret-words\"},\"conversationId\":42}")]
+    [InlineData("{\"stateBag\":42}")]
+    public async Task GetSessionAsync_DamagedFile_ReturnsNullAndWarnsOnceWithoutItsContent(string damaged)
+    {
+        var logger = new Resilience.RecordingLogger<FileAgentSessionStore>();
+        var store = Store(logger);
+        await store.SaveSessionAsync(_agent, Key("conv-1"), await SessionWithConversation("remote-1"));
+        var path = Directory.GetFiles(_root).Single();
+        await File.WriteAllTextAsync(path, damaged);
+
+        var loaded = await store.GetSessionAsync(_agent, Key("conv-1"));
+
+        loaded.Should().BeNull("an unreadable file must start the conversation again, not fail every turn");
+        logger.Entries.Should().ContainSingle(e => e.Level == LogLevel.Warning).Which.Message
+            .Should().Contain(Path.GetFileName(path))
+            .And.NotContainAny("conv-1", "user-a", "json at all", "secret-words");
+    }
+
+    [Fact]
+    public async Task GetSessionAsync_DamagedFileThenASave_ReturnsTheNewSession()
+    {
+        // What the host does after a null: it starts a new session and saves it over the damaged file at the end of the
+        // turn, so the conversation carries on from there.
+        var store = Store();
+        await store.SaveSessionAsync(_agent, Key("conv-1"), await SessionWithConversation("remote-1"));
+        await File.WriteAllTextAsync(Directory.GetFiles(_root).Single(), "not json at all");
+        _ = await store.GetSessionAsync(_agent, Key("conv-1"));
+
+        await store.SaveSessionAsync(_agent, Key("conv-1"), await SessionWithConversation("after-damage"));
+        var loaded = await store.GetSessionAsync(_agent, Key("conv-1"));
+
+        Marker(loaded).Should().Be("after-damage");
+    }
+
+    [Fact]
+    public async Task GetSessionAsync_CancelledWhileReading_Throws()
+    {
+        // Cancellation is no verdict on the file: a null here would let the turn's save replace a good conversation.
+        var store = Store();
+        await store.SaveSessionAsync(_agent, Key("conv-1"), await SessionWithConversation("remote-1"));
+
+        var load = async () => await store.GetSessionAsync(_agent, Key("conv-1"), new CancellationToken(canceled: true));
+
+        await load.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task GetSessionAsync_FileCannotBeOpened_Throws()
+    {
+        // The other direction: only a file that was read and found damaged counts as no session. A file that cannot be
+        // read at all may still hold a good conversation, and answering null would let the turn's save replace it.
+        var store = Store();
+        await store.SaveSessionAsync(_agent, Key("conv-1"), await SessionWithConversation("remote-1"));
+        var path = Directory.GetFiles(_root).Single();
+        File.Delete(path);
+        Directory.CreateDirectory(path);
+
+        var load = async () => await store.GetSessionAsync(_agent, Key("conv-1"));
+
+        await load.Should().ThrowAsync<UnauthorizedAccessException>();
+    }
+
     [Fact]
     public async Task DeleteSessionAsync_SavedSessionDeletedTwice_RemovesItWithoutError()
     {
-        var store = new FileAgentSessionStore(_root);
+        var store = Store();
         await store.SaveSessionAsync(_agent, Key("conv-1"), await SessionWithConversation("remote-1"));
 
         await store.DeleteSessionAsync(_agent, Key("conv-1"));
@@ -99,7 +174,7 @@ public sealed class FileAgentSessionStoreTests : IDisposable
     {
         // A conversation can be deleted before it was ever saved, when the store's folder does not exist yet. The
         // AgentSessionStore contract treats a missing session as a no-op.
-        var store = new FileAgentSessionStore(_root);
+        var store = Store();
 
         var delete = async () => await store.DeleteSessionAsync(_agent, Key("never-saved"));
 
@@ -109,7 +184,7 @@ public sealed class FileAgentSessionStoreTests : IDisposable
     [Fact]
     public async Task DeleteSessionsNotSavedSince_OldSession_IsDeletedAndARecentOneKept()
     {
-        var store = new FileAgentSessionStore(_root);
+        var store = Store();
         await store.SaveSessionAsync(_agent, Key("old"), await SessionWithConversation("old"));
         File.SetLastWriteTimeUtc(Directory.GetFiles(_root).Single(), DateTime.UtcNow.AddDays(-100));
         await store.SaveSessionAsync(_agent, Key("recent"), await SessionWithConversation("recent"));
@@ -135,7 +210,7 @@ public sealed class FileAgentSessionStoreTests : IDisposable
             File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-100));
         }
 
-        var result = new FileAgentSessionStore(_root).DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow.AddDays(-90), CancellationToken.None);
+        var result = Store().DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow.AddDays(-90), CancellationToken.None);
 
         result.Deleted.Should().Be(1);
         File.Exists(leftover).Should().BeFalse();
@@ -157,7 +232,7 @@ public sealed class FileAgentSessionStoreTests : IDisposable
         }
 
         using var reader = new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var result = new FileAgentSessionStore(_root).DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow.AddDays(-90), CancellationToken.None);
+        var result = Store().DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow.AddDays(-90), CancellationToken.None);
 
         File.Exists(free).Should().BeFalse();
         // Elsewhere an open file can be deleted, so only Windows shows the skip; there it must be counted, not lost.
@@ -169,7 +244,7 @@ public sealed class FileAgentSessionStoreTests : IDisposable
     [Fact]
     public void DeleteSessionsNotSavedSince_RootNotCreatedYet_DeletesNothing()
     {
-        new FileAgentSessionStore(_root).DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow, CancellationToken.None).Should().Be(default(FileAgentSessionStore.SweepResult));
+        Store().DeleteSessionsNotSavedSince(DateTimeOffset.UtcNow, CancellationToken.None).Should().Be(default(FileAgentSessionStore.SweepResult));
     }
 
     [Fact]
@@ -177,7 +252,7 @@ public sealed class FileAgentSessionStoreTests : IDisposable
     {
         // The file name is a hash, so neither a conversation id with path separators nor a user id ends up in the
         // file system, and no temporary file is left behind.
-        var store = new FileAgentSessionStore(_root);
+        var store = Store();
         await store.SaveSessionAsync(_agent, Key("../../escape", user: "someone@example.com"), await SessionWithConversation("remote-1"));
 
         var files = Directory.GetFiles(_root, "*", SearchOption.AllDirectories);

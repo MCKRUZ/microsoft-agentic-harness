@@ -79,7 +79,7 @@ public sealed class RetentionSweepServiceTests : IDisposable
     public async Task AgentSessions_AnIdleSessionFileGoesOnTheTick_UnlessThePeriodIsUnderADay(double days, bool fileLeft)
     {
         _config.AI.Conversations.AgentSessionRetention.RetainFor = TimeSpan.FromDays(days);
-        var store = new FileAgentSessionStore(Path.Combine(_dir, "sessions"));
+        var store = new FileAgentSessionStore(Path.Combine(_dir, "sessions"), NullLogger<FileAgentSessionStore>.Instance);
         Directory.CreateDirectory(store.RootDirectory);
         var file = Path.Combine(store.RootDirectory, new string('a', 64) + ".json");
         File.WriteAllText(file, "{}");

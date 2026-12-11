@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Infrastructure.AI.Persistence;
 
@@ -24,7 +25,8 @@ public static class AgentSessionStoreServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
 
-        services.AddSingleton(new FileAgentSessionStore(rootDirectory));
+        services.AddSingleton(provider =>
+            new FileAgentSessionStore(rootDirectory, provider.GetRequiredService<ILogger<FileAgentSessionStore>>()));
         services.AddHostedService<AgentSessionRetentionService>();
         return services;
     }
