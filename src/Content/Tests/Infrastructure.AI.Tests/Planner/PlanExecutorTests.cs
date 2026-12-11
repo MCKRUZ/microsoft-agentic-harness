@@ -272,22 +272,35 @@ public sealed class PlanExecutorTests : IDisposable
 
     // === Scheduling: parallel ===
 
+    /// <summary>
+    /// B and C depend only on A, so they must be in flight together. Both hold until the test releases
+    /// them, and the test releases nothing until both are in flight, so how fast the machine is cannot fail
+    /// a correct executor. Holding each for a fixed 50 ms instead could fail whenever one finished before
+    /// the other began, the flaw behind #970. C is deliberately slow to start, as on a busy machine. A
+    /// sequential executor never has both in flight: the test's wait gives up, and the peak is 1.
+    /// </summary>
     [Fact]
     public async Task Execute_ParallelPlan_RunsIndependentStepsInParallel()
     {
         var concurrentCount = 0;
         var maxConcurrent = 0;
         var lockObj = new object();
+        var bothInFlight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         RegisterStepExecutor(StepType.LlmCall, async (step, _, ct) =>
         {
+            if (step.Name == "C")
+                await Task.Delay(TimeSpan.FromMilliseconds(300), ct);
             lock (lockObj)
             {
                 _executionOrder.Add(step.Id);
                 concurrentCount++;
                 if (concurrentCount > maxConcurrent) maxConcurrent = concurrentCount;
+                if (concurrentCount >= 2) bothInFlight.TrySetResult();
             }
-            await Task.Delay(50, ct);
+            if (step.Name is "B" or "C")
+                await release.Task.WaitAsync(ct);
             lock (lockObj) { concurrentCount--; }
             return new StepExecutionResult
             {
@@ -301,7 +314,11 @@ public sealed class PlanExecutorTests : IDisposable
         var plan = BuildParallelPlan();
         SetupPlanLoad(plan);
 
-        var result = await sut.ExecuteAsync(plan.Id, CancellationToken.None);
+        var run = sut.ExecuteAsync(plan.Id, CancellationToken.None);
+        // 8 s leaves a sequential executor time to finish B and then C inside the plan's 10 s timeout.
+        await Task.WhenAny(bothInFlight.Task, Task.Delay(TimeSpan.FromSeconds(8)));
+        release.SetResult();
+        var result = await run;
 
         Assert.True(result.IsSuccess);
         Assert.True(maxConcurrent >= 2, $"Expected concurrent execution of B and C, but max was {maxConcurrent}");

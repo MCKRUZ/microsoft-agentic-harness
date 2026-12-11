@@ -213,7 +213,16 @@ public sealed class GovernedRolloutRunnerTests
     [InlineData(3)]
     public async Task Run_NeverRunsMoreRolloutsAtOnceThanConfigured(int limit)
     {
-        var invoker = new FakeInvoker { Delay = TimeSpan.FromMilliseconds(40) };
+        // Each call holds until `limit` are in flight, so reaching the limit does not depend on how fast the
+        // machine starts the next call: a fixed 40 ms hold alone could see a lower peak on a busy runner, the
+        // flaw behind #970. The second call is deliberately slow to start, as on that runner. The 40 ms
+        // still matters: it keeps calls in flight long enough for a runner that ignores the limit to be seen.
+        var invoker = new FakeInvoker
+        {
+            HoldUntilInFlight = limit,
+            SlowToStartCall = 2,
+            Delay = TimeSpan.FromMilliseconds(40),
+        };
         var sut = Sut(invoker, new FakeLoader(Enumerable.Range(0, 8).Select(i => Case($"c{i}")).ToArray()), Config(limit));
 
         await sut.RunAsync(Candidate, Batch(8), CancellationToken.None);
@@ -351,6 +360,7 @@ public sealed class GovernedRolloutRunnerTests
 
     private sealed class FakeInvoker : IAgentInvoker
     {
+        private readonly TaskCompletionSource _inFlightReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _running;
         private int _max;
 
@@ -363,20 +373,51 @@ public sealed class GovernedRolloutRunnerTests
         public AgentInvocationFaultException? Fault { get; init; }
         public int MaxConcurrent => _max;
 
+        /// <summary>
+        /// When set, calls wait until this many are in flight together, or until the first wait gives up
+        /// after 10 s. Either opens the hold for every later call.
+        /// </summary>
+        public int HoldUntilInFlight { get; init; }
+
+        /// <summary>When set, the call with this number (counting from 1) waits 300 ms before it starts.</summary>
+        public int SlowToStartCall { get; init; }
+
         public async Task<AgentInvocationResult> InvokeAsync(
             EvalCase @case, IReadOnlyDictionary<string, string>? runLevelOverrides, bool forceDeterministic, CancellationToken cancellationToken)
         {
+            int callNumber;
             lock (Calls)
+            {
                 Calls.Add((@case, runLevelOverrides, forceDeterministic));
+                callNumber = Calls.Count;
+            }
+
+            if (callNumber == SlowToStartCall)
+                await Task.Delay(TimeSpan.FromMilliseconds(300), cancellationToken);
 
             var now = Interlocked.Increment(ref _running);
             int seen;
             while (now > (seen = Volatile.Read(ref _max)) && Interlocked.CompareExchange(ref _max, now, seen) != seen)
             {
             }
+            if (HoldUntilInFlight > 0 && now >= HoldUntilInFlight)
+                _inFlightReached.TrySetResult();
 
             try
             {
+                if (HoldUntilInFlight > 0 && !_inFlightReached.Task.IsCompleted)
+                {
+                    try
+                    {
+                        await _inFlightReached.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+                    }
+                    catch (TimeoutException)
+                    {
+                        // One give-up opens the hold for every call, so a runner that never reaches the limit
+                        // fails after 10 s, not 10 s per call.
+                        _inFlightReached.TrySetResult();
+                    }
+                }
                 if (Delay > TimeSpan.Zero)
                     await Task.Delay(Delay, cancellationToken);
                 if (Cancel)
