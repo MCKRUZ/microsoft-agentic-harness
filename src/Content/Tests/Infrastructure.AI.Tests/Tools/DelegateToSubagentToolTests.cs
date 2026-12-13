@@ -5,6 +5,7 @@ using Application.AI.Common.Interfaces.Agent;
 using Application.AI.Common.Interfaces.Agents;
 using Application.AI.Common.Services.Agent;
 using Domain.AI.Governance;
+using Domain.AI.Models;
 using Domain.AI.Orchestration;
 using FluentAssertions;
 using Infrastructure.AI.Tools;
@@ -362,26 +363,7 @@ public class DelegateToSubagentToolTests
             Times.Never);
     }
 
-    // --- Restricted roster: an orchestrated task's own list of agents ---
-
-    private DelegateToSubagentTool BuildToolWithRoster(DelegationRoster roster)
-    {
-        var services = new ServiceCollection();
-        services.AddSingleton(roster);
-        var scope = services.BuildServiceProvider();
-
-        return new DelegateToSubagentTool(
-            _supervisor.Object,
-            Mock.Of<IAmbientRequestScope>(a => a.Current == (IServiceProvider)scope),
-            NullLogger<DelegateToSubagentTool>.Instance);
-    }
-
-    private static DelegationRoster Restricted(params string[] agents)
-    {
-        var roster = new DelegationRoster();
-        roster.Restrict(agents);
-        return roster;
-    }
+    // --- An open delegation run: an orchestrated task's own list of agents ---
 
     private void VerifyNoDelegation()
     {
@@ -396,25 +378,27 @@ public class DelegateToSubagentToolTests
     [Theory]
     [InlineData("other-agent")]
     [InlineData(null)]
-    public async Task ExecuteAsync_RestrictedRoster_TargetOutsideTheListOrACapabilityPick_IsRefused(string? target)
+    public async Task ExecuteAsync_OpenRun_TargetOutsideTheListOrACapabilityPick_IsRefused(string? target)
     {
-        var roster = Restricted("research-agent");
+        using var run = DelegationRoster.Begin(["research-agent"]);
         var parameters = Params(("task", "do it"), ("capabilities", "file_system"));
         if (target is not null)
             parameters["target_agent"] = target;
 
-        var result = await BuildToolWithRoster(roster).ExecuteAsync("delegate", parameters);
+        var result = await BuildTool().ExecuteAsync("delegate", parameters);
 
         result.Success.Should().BeFalse();
         result.Error.Should().Contain("research-agent");
         VerifyNoDelegation();
-        roster.Outcomes.Should().BeEmpty();
+        run.Outcomes.Should().BeEmpty();
     }
 
     [Fact]
-    public async Task ExecuteAsync_RestrictedToNoAgents_RefusesEveryDelegation()
+    public async Task ExecuteAsync_RunWithNoAgents_RefusesEveryDelegation()
     {
-        var result = await BuildToolWithRoster(Restricted()).ExecuteAsync(
+        using var run = DelegationRoster.Begin([]);
+
+        var result = await BuildTool().ExecuteAsync(
             "delegate", Params(("task", "do it"), ("target_agent", "research-agent")));
 
         result.Success.Should().BeFalse();
@@ -423,52 +407,75 @@ public class DelegateToSubagentToolTests
     }
 
     [Fact]
-    public async Task ExecuteAsync_RestrictedRoster_ListedTarget_DelegatesUnderTheListedIdAndRecordsIt()
+    public async Task ExecuteAsync_OpenRun_ListedTarget_DelegatesUnderTheListedIdAndRecordsIt()
     {
-        var roster = Restricted("research-agent");
+        using var run = DelegationRoster.Begin(["research-agent"]);
         _supervisor
             .Setup(s => s.DelegateToNamedAgentAsync(
                 "research-agent", "read the notes", It.IsAny<string?>(),
                 It.IsAny<int>(), It.IsAny<IReadOnlyList<string>?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DelegationResult.Success("two features", 1, 1));
 
-        var result = await BuildToolWithRoster(roster).ExecuteAsync(
+        var result = await BuildTool().ExecuteAsync(
             "delegate", Params(("task", "read the notes"), ("target_agent", " Research-Agent ")));
 
         result.Success.Should().BeTrue();
-        roster.Outcomes.Should().Equal(new DelegationOutcome("research-agent", "read the notes", "two features", true));
+        run.Outcomes.Should().Equal(new DelegationOutcome("research-agent", "read the notes", "two features", true));
     }
 
     [Fact]
-    public async Task ExecuteAsync_RestrictedRoster_FailedDelegation_IsRecordedAsAFailure()
+    public async Task ExecuteAsync_OpenRun_FailedDelegation_IsRecordedAsAFailure()
     {
-        var roster = Restricted("research-agent");
+        using var run = DelegationRoster.Begin(["research-agent"]);
         _supervisor
             .Setup(s => s.DelegateToNamedAgentAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
                 It.IsAny<int>(), It.IsAny<IReadOnlyList<string>?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DelegationResult.Fail("Delegation timed out."));
 
-        await BuildToolWithRoster(roster).ExecuteAsync(
-            "delegate", Params(("task", "t"), ("target_agent", "research-agent")));
+        await BuildTool().ExecuteAsync("delegate", Params(("task", "t"), ("target_agent", "research-agent")));
 
-        roster.Outcomes.Should().Equal(new DelegationOutcome("research-agent", "t", "Delegation timed out.", false));
+        run.Outcomes.Should().Equal(new DelegationOutcome("research-agent", "t", "Delegation timed out.", false));
     }
 
     [Fact]
-    public async Task ExecuteAsync_UnrestrictedRoster_CapabilityPickStillRuns_AndNothingIsRecorded()
+    public async Task ExecuteAsync_NestedDelegation_IsHeldToTheListButNotRecorded()
     {
-        // An ordinary conversation's request scope has a roster nobody restricted: today's behaviour.
-        var roster = new DelegationRoster();
+        // A listed helper that carries delegate_task runs inside the run's flow: it may still reach only
+        // listed agents, and only the orchestrator's own delegations are the run's results.
+        using var run = DelegationRoster.Begin(["research-agent"]);
+        var tool = BuildTool();
+        ToolResult? nestedRefusal = null;
+        _supervisor
+            .Setup(s => s.DelegateToNamedAgentAsync(
+                "research-agent", It.IsAny<string>(), It.IsAny<string?>(),
+                It.IsAny<int>(), It.IsAny<IReadOnlyList<string>?>(), It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                nestedRefusal = await tool.ExecuteAsync(
+                    "delegate", Params(("task", "inner"), ("target_agent", "other-agent")));
+                await tool.ExecuteAsync("delegate", Params(("task", "inner ok"), ("target_agent", "research-agent")));
+                return DelegationResult.Success("outer", 1, 1);
+            });
+
+        await tool.ExecuteAsync("delegate", Params(("task", "outer"), ("target_agent", "research-agent")));
+
+        nestedRefusal!.Success.Should().BeFalse();
+        run.Outcomes.Should().ContainSingle().Which.Task.Should().Be("outer");
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_NoOpenRun_CapabilityPickStillRuns()
+    {
+        // An ordinary conversation opens no run: today's behaviour.
         _supervisor
             .Setup(s => s.DelegateAsync(
                 It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<AutonomyLevel>(),
                 It.IsAny<int>(), It.IsAny<IReadOnlyList<string>?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DelegationResult.Success("ok", 1, 1));
 
-        var result = await BuildToolWithRoster(roster).ExecuteAsync("delegate", Params(("task", "do it")));
+        var result = await BuildTool().ExecuteAsync("delegate", Params(("task", "do it")));
 
         result.Success.Should().BeTrue();
-        roster.Outcomes.Should().BeEmpty();
     }
 }

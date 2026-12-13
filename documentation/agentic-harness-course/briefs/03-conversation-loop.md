@@ -85,27 +85,27 @@ while (turnCount < request.MaxTurns)
 
 ### Snippet 3: RunOrchestratedTask, one governed run
 ```csharp
-// Before the run, so not even the orchestrator's first tool round can delegate outside the list
-_roster.Restrict(request.AvailableAgents);
+// Opened before the run (so not even its first tool round can delegate outside the list) and closed after it
+using var run = DelegationRoster.Begin(request.AvailableAgents);
 
 var orchestrator = await _agentFactory.CreateAgentFromSkillAsync(
     request.OrchestratorName,
     new SkillAgentOptions { AdditionalContext = BuildDelegationContext(request.AvailableAgents) },
     cancellationToken);
 
-// One run: the task is the user message; the orchestrator calls delegate_task as it decides
-var response = await RunGovernedAsync(() => orchestrator.RunAsync(
-    [new ChatMessage(ChatRole.User, request.TaskDescription)], cancellationToken: cancellationToken));
+// One run, governed by the request's admission chain; the orchestrator calls delegate_task as it decides
+var response = await orchestrator.RunAsync(
+    [new ChatMessage(ChatRole.User, request.TaskDescription)], cancellationToken: cancellationToken);
 
-// Each delegation the roster recorded becomes a sub-agent result
-var subAgentResults = await ReportDelegationsAsync(request);
+// Each delegation the run recorded becomes a sub-agent result
+var subAgentResults = await ReportDelegationsAsync(request, run.Outcomes);
 ```
 
-Inside `delegate_task` (`DelegateToSubagentTool.ExecuteAsync`), a restricted run refuses any target not on the list, including a blank `target_agent` (a capability-based pick):
+Inside `delegate_task` (`DelegateToSubagentTool.ExecuteAsync`), an open run refuses any target not on its list, including a blank `target_agent` (a capability-based pick); the supervisor refuses them again before any helper is built:
 ```csharp
-var listed = roster.Match(targetAgent);
+var listed = run.Match(targetAgent);
 if (listed is null)
-    return ToolResult.Fail(RosterRefusal(roster.AllowedAgents));
+    return ToolResult.Fail(RosterRefusal(run.AllowedAgents));
 ```
 
 ## Interactive Elements

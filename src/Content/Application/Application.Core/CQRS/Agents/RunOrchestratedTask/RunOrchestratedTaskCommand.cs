@@ -37,7 +37,8 @@ public record RunOrchestratedTaskCommand : IRequest<OrchestratedTaskResult>, IHa
 	public required IReadOnlyList<string> AvailableAgents { get; init; }
 
 	/// <summary>
-	/// Optional callback for streaming progress.
+	/// Optional progress callback: "running" when the orchestrator starts, then one "delegation" event per
+	/// delegation and "complete", both reported after the run finishes. A run that fails reports neither.
 	/// </summary>
 	public Func<OrchestrationProgress, Task>? OnProgress { get; init; }
 

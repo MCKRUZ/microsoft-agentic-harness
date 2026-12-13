@@ -1,88 +1,54 @@
-using System.Collections.Immutable;
-
 namespace Application.AI.Common.Services.Agent;
 
 /// <summary>
-/// The agents one request's run may delegate to, and what each delegation returned. Registered scoped,
-/// so each request has its own.
+/// Publishes the open orchestrated run's delegation restriction to everything that run calls: the
+/// <c>delegate_task</c> tool, which refuses unlisted targets with a message the model can act on, and the
+/// supervisor, which refuses them again before any agent is built.
 /// </summary>
 /// <remarks>
 /// <para>
-/// An orchestrated task names the agents its orchestrator may hand work to. The orchestrator delegates by
-/// calling <c>delegate_task</c>, and that tool can otherwise reach any registered peer or let the
-/// supervisor pick a built-in profile by capability. The orchestrated-task handler calls
-/// <see cref="Restrict"/> before the run; the tool reads this roster from the calling request's scope and,
-/// while it is restricted, refuses any target outside the list, including a capability-based pick.
+/// An orchestrated task names the agents its orchestrator may hand work to. Without a restriction,
+/// <c>delegate_task</c> can reach any registered peer or let the supervisor pick a built-in profile by
+/// capability. The orchestrated-task handler calls <see cref="Begin"/> around its run; while that run is
+/// open, only its listed agents can receive delegated work, at every depth.
 /// </para>
 /// <para>
-/// The tool also records each top-level delegation here, so the handler can report what every helper
-/// was asked and what it returned without parsing the conversation. A roster that was never restricted
-/// records nothing: an ordinary conversation's delegations are unchanged.
+/// The run travels with the async flow, as <c>ToolAdmissionAccessor</c>'s pipeline does, not with a DI
+/// scope. A restriction therefore lasts for exactly one run: a caller that runs several orchestrated tasks
+/// in one request gets a fresh list and a fresh record for each, and nothing after the run is held to its
+/// list. A helper that opens a fresh DI scope (a tool that dispatches through its own mediator scope, for
+/// example) still inherits the restriction instead of starting unrestricted.
+/// </para>
+/// <para>
+/// With no run open, nothing is restricted and nothing is recorded: an ordinary conversation's
+/// delegations are unchanged.
 /// </para>
 /// </remarks>
-public sealed class DelegationRoster
+public static class DelegationRoster
 {
-    private readonly object _gate = new();
-    private ImmutableArray<string>? _allowedAgents;
-    private ImmutableList<DelegationOutcome> _outcomes = [];
+    private static readonly AsyncLocal<DelegationRun?> s_current = new();
 
-    /// <summary>Whether <see cref="Restrict"/> has been called for this request.</summary>
-    public bool IsRestricted
-    {
-        get { lock (_gate) return _allowedAgents.HasValue; }
-    }
-
-    /// <summary>The agents delegation may target; empty when none may, or when the roster is not restricted.</summary>
-    public IReadOnlyList<string> AllowedAgents
-    {
-        get { lock (_gate) return _allowedAgents ?? []; }
-    }
-
-    /// <summary>Every top-level delegation recorded so far, in the order they finished.</summary>
-    public IReadOnlyList<DelegationOutcome> Outcomes
-    {
-        get { lock (_gate) return _outcomes; }
-    }
+    /// <summary>The run open on this async flow, or <see langword="null"/> when none is.</summary>
+    public static DelegationRun? Current => s_current.Value;
 
     /// <summary>
-    /// Limits this request's delegations to <paramref name="allowedAgents"/>. An empty list allows none.
+    /// Opens a run limited to <paramref name="allowedAgents"/>. An empty list allows no delegation.
+    /// Dispose the returned run when the orchestrator has finished.
     /// </summary>
     /// <param name="allowedAgents">Agent ids exactly as registered; matched without regard to case.</param>
-    /// <exception cref="InvalidOperationException">The roster was already restricted for this request.</exception>
-    public void Restrict(IReadOnlyList<string> allowedAgents)
+    /// <returns>The open run, which collects that run's delegation outcomes.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// A run is already open on this flow. Opening a second one would replace its list, so an inner run
+    /// could widen what the outer run allowed; refusing keeps the restriction fail-closed.
+    /// </exception>
+    public static DelegationRun Begin(IReadOnlyList<string> allowedAgents)
     {
         ArgumentNullException.ThrowIfNull(allowedAgents);
-        lock (_gate)
-        {
-            if (_allowedAgents.HasValue)
-                throw new InvalidOperationException("The delegation roster is already restricted for this request.");
-            _allowedAgents = [.. allowedAgents];
-        }
-    }
+        if (s_current.Value is not null)
+            throw new InvalidOperationException("A delegation run is already open on this flow.");
 
-    /// <summary>
-    /// Returns the listed agent id that <paramref name="targetAgent"/> names, or <see langword="null"/> when
-    /// it names none of them (including when it is blank, which would otherwise mean a capability pick).
-    /// </summary>
-    /// <param name="targetAgent">The <c>target_agent</c> the model supplied.</param>
-    public string? Match(string? targetAgent)
-    {
-        if (string.IsNullOrWhiteSpace(targetAgent))
-            return null;
-
-        var trimmed = targetAgent.Trim();
-        return AllowedAgents.FirstOrDefault(a => a.Equals(trimmed, StringComparison.OrdinalIgnoreCase));
-    }
-
-    /// <summary>Records a finished delegation. Ignored while the roster is not restricted.</summary>
-    /// <param name="outcome">What was delegated and what came back.</param>
-    public void Record(DelegationOutcome outcome)
-    {
-        ArgumentNullException.ThrowIfNull(outcome);
-        lock (_gate)
-        {
-            if (_allowedAgents.HasValue)
-                _outcomes = _outcomes.Add(outcome);
-        }
+        var run = new DelegationRun([.. allowedAgents]);
+        run.SetRestore(AmbientScope.Begin(s_current, run));
+        return run;
     }
 }

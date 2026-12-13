@@ -8,8 +8,8 @@ using Spectre.Console;
 namespace Presentation.ConsoleUI.Examples;
 
 /// <summary>
-/// Demonstrates the OrchestratorAgent: decomposes a complex task,
-/// delegates to sub-agents, and synthesizes results.
+/// Demonstrates the OrchestratorAgent: one run that does small work itself and delegates
+/// self-contained pieces to the research agent, then gives one final answer.
 /// </summary>
 public class OrchestratorExample
 {
@@ -77,7 +77,7 @@ public class OrchestratorExample
 				AnsiConsole.WriteLine();
 			}
 
-			// Show final synthesis
+			// Show the orchestrator's final answer
 			ConsoleHelper.DisplayInfo("Final Synthesis", Markup.Escape(result.FinalSynthesis));
 
 			ConsoleHelper.DisplaySuccess(

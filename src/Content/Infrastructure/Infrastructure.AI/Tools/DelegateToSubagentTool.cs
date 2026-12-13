@@ -65,8 +65,7 @@ public sealed class DelegateToSubagentTool : ITool
     /// <param name="supervisor">Runs the delegation, either capability-matched or to a named target.</param>
     /// <param name="ambientScope">
     /// Bridges to the calling request's own scope so <c>target_agent</c> (#518) can resolve the
-    /// calling agent's own id for self-exclusion, and so a restricted <see cref="DelegationRoster"/> (an
-    /// orchestrated task's list of agents) is honoured — see <c>.claude/rules/tools-and-mcp.md</c> for why
+    /// calling agent's own id for self-exclusion — see <c>.claude/rules/tools-and-mcp.md</c> for why
     /// this keyed-singleton tool resolves scoped state this way instead of taking it as a constructor
     /// dependency.
     /// </param>
@@ -154,15 +153,15 @@ public sealed class DelegateToSubagentTool : ITool
 
         var targetAgent = GetString(parameters, "target_agent");
 
-        // An orchestrated task restricts its run to the agents it was given; outside one the roster is
-        // unrestricted and changes nothing. The check runs at every depth, so a helper that carries this
-        // tool is held to the same list.
-        var roster = _ambientScope.Current?.GetService<DelegationRoster>();
-        if (roster is { IsRestricted: true })
+        // An orchestrated task restricts its run to the agents it was given; outside one nothing changes.
+        // The run flows to every depth, so a helper that carries this tool is held to the same list. The
+        // supervisor refuses unlisted targets too; this check gives the model a refusal it can act on.
+        var run = DelegationRoster.Current;
+        if (run is not null)
         {
-            var listed = roster.Match(targetAgent);
+            var listed = run.Match(targetAgent);
             if (listed is null)
-                return ToolResult.Fail(RosterRefusal(roster.AllowedAgents));
+                return ToolResult.Fail(RosterRefusal(run.AllowedAgents));
             targetAgent = listed;
         }
 
@@ -175,8 +174,8 @@ public sealed class DelegateToSubagentTool : ITool
             cancellationToken);
 
         // Only the run's own delegations are its results; a helper's nested delegations are not.
-        if (depth == 0 && roster is { IsRestricted: true })
-            roster.Record(new DelegationOutcome(
+        if (depth == 0 && run is not null)
+            run.Record(new DelegationOutcome(
                 targetAgent!, task, (result.Success ? result.Output : result.Error) ?? string.Empty, result.Success));
 
         return result;

@@ -158,9 +158,6 @@ public static class DependencyInjection
         // Scoped agent execution context — carries agent identity through the pipeline
         services.AddScoped<IAgentExecutionContext, AgentExecutionContext>();
 
-        // Per-request delegation allow-list and record; restricted only by an orchestrated task.
-        services.AddScoped<Services.Agent.DelegationRoster>();
-
         // The composed tool-call admission chain — the trace recorder, the five gates, and the
         // pipeline that sequences them. Factored into its own registration method (below) so a test
         // fixture can call it too and build the same wiring the production container does, instead of

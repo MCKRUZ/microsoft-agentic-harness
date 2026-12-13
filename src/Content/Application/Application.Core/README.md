@@ -139,7 +139,7 @@ foreach (var subResult in result.SubAgentResults)
 Console.WriteLine(result.FinalSynthesis);
 ```
 
-**Restricted to the listed agents.** Before the run the handler restricts the request's `DelegationRoster` to `AvailableAgents`. `delegate_task` reads that roster from the calling request's scope and refuses any other target, including a capability-based pick. An empty list is allowed: the orchestrator then does all the work itself (the harness proposer runs this way).
+**Restricted to the listed agents.** The handler opens a delegation run (`DelegationRoster.Begin`) limited to `AvailableAgents` around the orchestrator, and closes it when the run ends. While it is open, `delegate_task` and the supervisor both refuse any other target, including a capability-based pick, at every depth. An empty list is allowed: the orchestrator then does all the work itself (the harness proposer runs this way).
 
 **Bounded like any turn.** There is no separate turn budget. The run stops at the tool-round limit (`AgentFramework:MaxToolRoundsPerRequest`, which the orchestrator is told) or the command's 10-minute timeout.
 
@@ -289,8 +289,8 @@ Application.Core/
 │   │   │   └── RunConversationCommandValidator.cs  # Messages required, MaxTurns 1-100
 │   │   └── RunOrchestratedTask/
 │   │       ├── RunOrchestratedTaskCommand.cs       # Multi-agent delegation command
-│   │       ├── RunOrchestratedTaskCommandHandler.cs # Plan → delegate → synthesize
-│   │       └── RunOrchestratedTaskCommandValidator.cs # Task + agents + budget validation
+│   │       ├── RunOrchestratedTaskCommandHandler.cs # One governed orchestrator run
+│   │       └── RunOrchestratedTaskCommandValidator.cs # Task + agent-list validation
 │   ├── Autonomy/
 │   ├── Compliance/
 │   ├── DriftDetection/
@@ -361,7 +361,7 @@ Application.Core/
 |------|---------|---------|
 | **Agent Commands** | | |
 | `ExecuteAgentTurnCommand` | Single-turn agent execution | RunConversationCommandHandler, Presentation hosts |
-| `RunConversationCommand` | Multi-turn conversation loop | RunOrchestratedTaskCommandHandler, ConsoleUI |
+| `RunConversationCommand` | Multi-turn conversation loop | ConsoleUI |
 | `RunOrchestratedTaskCommand` | Multi-agent task delegation | Presentation hosts |
 | **Results** | | |
 | `AgentTurnResult` | Turn output (response, history, tokens, cost) | RunConversationCommandHandler |
@@ -467,4 +467,4 @@ Tests live in `Application.Core.Tests`. Key test strategies:
 dotnet test src/AgenticHarness.slnx --filter "FullyQualifiedName~Application.Core"
 ```
 
-For handler tests, mock `IMediator` when testing RunConversation/RunOrchestratedTask (they dispatch sub-commands). For ExecuteAgentTurn, mock `IAgentConversationCache` and verify the agent receives correct parameters.
+For handler tests, mock `IMediator` when testing RunConversation (it dispatches sub-commands); for RunOrchestratedTask, mock `IAgentFactory` and drive delegations through the open `DelegationRun`. For ExecuteAgentTurn, mock `IAgentConversationCache` and verify the agent receives correct parameters.

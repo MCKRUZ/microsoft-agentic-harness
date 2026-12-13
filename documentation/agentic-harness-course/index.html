@@ -1417,8 +1417,8 @@
       <div class="translation-code">
         <span class="translation-label">CODE</span>
         <pre><code>
-<span class="code-line"><span class="code-comment">// Before the run, so not even the orchestrator&apos;s first tool round can delegate outside the list</span></span>
-<span class="code-line">_roster.<span class="code-function">Restrict</span>(request.AvailableAgents);</span>
+<span class="code-line"><span class="code-comment">// Opened before the run (so not even its first tool round can delegate outside the list) and closed after it</span></span>
+<span class="code-line"><span class="code-keyword">using var</span> run = DelegationRoster.<span class="code-function">Begin</span>(request.AvailableAgents);</span>
 <span class="code-line"></span>
 <span class="code-line"><span class="code-comment">// Build the orchestrator and tell it which agents it may hand work to</span></span>
 <span class="code-line"><span class="code-keyword">var</span> orchestrator = <span class="code-keyword">await</span> _agentFactory.<span class="code-function">CreateAgentFromSkillAsync</span>(</span>
@@ -1426,17 +1426,17 @@
 <span class="code-line">    <span class="code-keyword">new</span> SkillAgentOptions { AdditionalContext = <span class="code-function">BuildDelegationContext</span>(request.AvailableAgents) },</span>
 <span class="code-line">    cancellationToken);</span>
 <span class="code-line"></span>
-<span class="code-line"><span class="code-comment">// One run: the task is the user message, not part of the system prompt</span></span>
-<span class="code-line"><span class="code-keyword">var</span> response = <span class="code-keyword">await</span> <span class="code-function">RunGovernedAsync</span>(() =&gt; orchestrator.<span class="code-function">RunAsync</span>(</span>
-<span class="code-line">    [<span class="code-keyword">new</span> ChatMessage(ChatRole.User, request.TaskDescription)], cancellationToken: cancellationToken));</span>
+<span class="code-line"><span class="code-comment">// One run, governed by the request&apos;s admission chain; the task is the user message, not the system prompt</span></span>
+<span class="code-line"><span class="code-keyword">var</span> response = <span class="code-keyword">await</span> orchestrator.<span class="code-function">RunAsync</span>(</span>
+<span class="code-line">    [<span class="code-keyword">new</span> ChatMessage(ChatRole.User, request.TaskDescription)], cancellationToken: cancellationToken);</span>
 <span class="code-line"></span>
 <span class="code-line"><span class="code-comment">// Meanwhile, inside the delegate_task tool (DelegateToSubagentTool.cs), every hand-off is checked</span></span>
-<span class="code-line"><span class="code-keyword">var</span> listed = roster.<span class="code-function">Match</span>(targetAgent);</span>
+<span class="code-line"><span class="code-keyword">var</span> listed = run.<span class="code-function">Match</span>(targetAgent);</span>
 <span class="code-line"><span class="code-keyword">if</span> (listed <span class="code-keyword">is null</span>)</span>
-<span class="code-line">    <span class="code-keyword">return</span> ToolResult.<span class="code-function">Fail</span>(<span class="code-function">RosterRefusal</span>(roster.AllowedAgents));</span>
+<span class="code-line">    <span class="code-keyword">return</span> ToolResult.<span class="code-function">Fail</span>(<span class="code-function">RosterRefusal</span>(run.AllowedAgents));</span>
 <span class="code-line"></span>
-<span class="code-line"><span class="code-comment">// After the run: each delegation the roster recorded becomes a sub-agent result</span></span>
-<span class="code-line"><span class="code-keyword">var</span> subAgentResults = <span class="code-keyword">await</span> <span class="code-function">ReportDelegationsAsync</span>(request);</span>
+<span class="code-line"><span class="code-comment">// After the run: each delegation the run recorded becomes a sub-agent result</span></span>
+<span class="code-line"><span class="code-keyword">var</span> subAgentResults = <span class="code-keyword">await</span> <span class="code-function">ReportDelegationsAsync</span>(request, run.Outcomes);</span>
 <span class="code-line"></span>
 <span class="code-line"><span class="code-keyword">return new</span> OrchestratedTaskResult</span>
 <span class="code-line">{</span>
@@ -1450,7 +1450,7 @@
       <div class="translation-english">
         <span class="translation-label">PLAIN ENGLISH</span>
         <div class="translation-lines">
-          <p class="tl">First, limit who can receive work. The <span class="term" data-definition="The delegation roster is a list that belongs to this one request. It holds the agents this task may hand work to, refuses hand-offs to anyone else, and keeps a record of each hand-off the orchestrator makes.">roster</span> for this request is set to the command&apos;s <code>AvailableAgents</code> list before anything runs.</p>
+          <p class="tl">First, limit who can receive work. The <span class="term" data-definition="The delegation roster holds the agents this one run of the orchestrator may hand work to. Hand-offs to anyone else are refused, twice: by the delegate_task tool and again by the supervisor that starts helper agents. It keeps a record of each hand-off, and it ends when the run ends.">roster</span> for this run is opened with the command&apos;s <code>AvailableAgents</code> list before anything runs, and closed when the run ends.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">Build the orchestrator agent from its skill. Its extra context lists the agents it may use &mdash; or, if the list is empty, tells it to do all the work itself.</p>

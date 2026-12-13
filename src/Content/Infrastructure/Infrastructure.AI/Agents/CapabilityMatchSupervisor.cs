@@ -9,6 +9,7 @@ using Application.AI.Common.Interfaces.Governance;
 using Application.AI.Common.Interfaces.Routing;
 using Application.AI.Common.Interfaces.Skills;
 using Application.AI.Common.OpenTelemetry.Metrics;
+using DelegationRoster = Application.AI.Common.Services.Agent.DelegationRoster;
 using Application.AI.Common.Services.Escalation;
 using Domain.AI.Escalation;
 using Domain.AI.Governance;
@@ -31,6 +32,10 @@ namespace Infrastructure.AI.Agents;
 public sealed partial class CapabilityMatchSupervisor : ISupervisor, IDisposable
 {
     private const string SupervisorId = nameof(CapabilityMatchSupervisor);
+
+    /// <summary>The refusal when an open orchestrated run does not list the agent a delegation would reach.</summary>
+    private const string UnlistedDelegationRefusal =
+        "This run may delegate only to the agents it was given.";
 
     private readonly ISupervisorStrategy _strategy;
     private readonly IDelegationStore _delegationStore;
@@ -159,6 +164,13 @@ public sealed partial class CapabilityMatchSupervisor : ISupervisor, IDisposable
                 DelegationResult.Fail($"Delegation depth limit ({maxDepth}) exceeded."),
                 EscalationNotExecutedReason.DelegationDepthExceeded);
 
+        // A capability pick chooses its own agent, so an orchestrated run limited to named agents cannot
+        // allow one. Checked here, not only in delegate_task, so no caller reaches an unlisted agent.
+        if (DelegationRoster.Current is not null)
+            return DelegationAttempt.NotStarted(
+                DelegationResult.Fail(UnlistedDelegationRefusal),
+                EscalationNotExecutedReason.NoAgentAvailable);
+
         var context = await BuildDecisionContextAsync(taskDescription, requiredCapabilities, minimumTier, currentDelegationDepth, maxDepth, ct);
         var selection = _strategy.SelectAgent(context);
 
@@ -207,6 +219,9 @@ public sealed partial class CapabilityMatchSupervisor : ISupervisor, IDisposable
 
         if (string.Equals(targetAgentId, callingAgentId, StringComparison.OrdinalIgnoreCase))
             return DelegationResult.Fail("Cannot delegate to self.");
+
+        if (DelegationRoster.Current is { } run && run.Match(targetAgentId) is null)
+            return DelegationResult.Fail(UnlistedDelegationRefusal);
 
         var target = _agentRegistry.TryGet(targetAgentId);
         if (target is null)

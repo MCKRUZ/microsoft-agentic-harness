@@ -24,7 +24,6 @@ public class RunOrchestratedTaskCommandHandlerTests
     private readonly Mock<IAgentFactory> _agentFactory = new();
     private readonly Mock<IToolCallAdmissionPipeline> _admissionPipeline = new();
     private readonly AgentExecutionContext _executionContext = new();
-    private readonly DelegationRoster _roster = new();
     private readonly RunOrchestratedTaskCommandHandler _handler;
 
     private SkillAgentOptions? _builtWith;
@@ -36,7 +35,6 @@ public class RunOrchestratedTaskCommandHandlerTests
             _agentFactory.Object,
             _executionContext,
             _admissionPipeline.Object,
-            _roster,
             NullLogger<RunOrchestratedTaskCommandHandler>.Instance);
     }
 
@@ -104,7 +102,7 @@ public class RunOrchestratedTaskCommandHandlerTests
         IReadOnlyList<string>? allowedDuringRun = null;
         SetupOrchestrator(_ =>
         {
-            allowedDuringRun = _roster.IsRestricted ? _roster.AllowedAgents : null;
+            allowedDuringRun = DelegationRoster.Current?.AllowedAgents;
             return Reply("done");
         });
 
@@ -114,27 +112,48 @@ public class RunOrchestratedTaskCommandHandlerTests
     }
 
     [Fact]
+    public async Task Handle_AfterTheRun_EndsTheRestriction()
+    {
+        // A request can run several orchestrated tasks (the harness optimizer proposes once per iteration);
+        // a restriction that outlived its run would block the next run and hold later work to its list.
+        SetupOrchestrator(_ => Reply("done"));
+
+        await _handler.Handle(CreateCommand(), CancellationToken.None);
+
+        DelegationRoster.Current.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Handle_RunThrows_StillEndsTheRestriction()
+    {
+        SetupOrchestrator(_ => throw new InvalidOperationException("provider down"));
+
+        await _handler.Handle(CreateCommand(), CancellationToken.None);
+
+        DelegationRoster.Current.Should().BeNull();
+    }
+
+    [Fact]
     public async Task Handle_NoAvailableAgents_RestrictsToNoneAndTellsTheOrchestratorToWorkAlone()
     {
-        bool restrictedDuringRun = false;
-        SetupOrchestrator(_ => { restrictedDuringRun = _roster.IsRestricted; return Reply("done"); });
+        IReadOnlyList<string>? allowedDuringRun = null;
+        SetupOrchestrator(_ => { allowedDuringRun = DelegationRoster.Current?.AllowedAgents; return Reply("done"); });
 
         var result = await _handler.Handle(CreateCommand(availableAgents: []), CancellationToken.None);
 
         result.Success.Should().BeTrue();
-        restrictedDuringRun.Should().BeTrue();
-        _roster.AllowedAgents.Should().BeEmpty();
+        allowedDuringRun.Should().NotBeNull().And.BeEmpty();
         _builtWith!.AdditionalContext.Should().Contain("No agents are available");
     }
 
     [Fact]
     public async Task Handle_DelegationsRecordedDuringTheRun_BecomeSubAgentResults()
     {
-        // delegate_task records each delegation on the request's roster; the handler reports them.
+        // delegate_task records each delegation on the open run; the handler reports them.
         SetupOrchestrator(_ =>
         {
-            _roster.Record(new DelegationOutcome("AgentA", "Read the notes", "Two features", Success: true));
-            _roster.Record(new DelegationOutcome("AgentB", "Check the dates", "Refused by policy", Success: false));
+            DelegationRoster.Current!.Record(new DelegationOutcome("AgentA", "Read the notes", "Two features", Success: true));
+            DelegationRoster.Current!.Record(new DelegationOutcome("AgentB", "Check the dates", "Refused by policy", Success: false));
             return new AgentResponse(
             [
                 new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("c1", "delegate_task")]),
@@ -216,7 +235,7 @@ public class RunOrchestratedTaskCommandHandlerTests
         var reported = new List<(string Phase, string Agent, string Status)>();
         SetupOrchestrator(_ =>
         {
-            _roster.Record(new DelegationOutcome("AgentA", "t", "out", Success: true));
+            DelegationRoster.Current!.Record(new DelegationOutcome("AgentA", "t", "out", Success: true));
             return Reply("done");
         });
 
