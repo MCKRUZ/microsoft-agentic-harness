@@ -301,6 +301,48 @@ public sealed class RunHarnessOptimizationCommandHandlerTests : IDisposable
         Assert.Equal(3, result.IterationCount);
     }
 
+    /// <summary>
+    /// The proposer's task is screened, so content safety can refuse it. A refusal is one failed
+    /// candidate, like any other proposer failure, not the end of the run. Its recorded reason is the
+    /// fixed client message: the failure reason is written to the learnings file, which feeds the next
+    /// proposer prompt, so it must not carry the screener's own detail.
+    /// </summary>
+    [Fact]
+    public async Task Handle_ProposerTaskBlockedByContentSafety_RecordsFailedCandidateAndContinues()
+    {
+        var runId = Guid.NewGuid();
+        CreateEvalTaskFile();
+        SetupSeedCandidate(runId);
+
+        var savedCandidates = new List<HarnessCandidate>();
+        _repository
+            .Setup(x => x.SaveAsync(It.IsAny<HarnessCandidate>(), It.IsAny<CancellationToken>()))
+            .Callback<HarnessCandidate, CancellationToken>((c, _) => savedCandidates.Add(c))
+            .Returns(Task.CompletedTask);
+        _repository
+            .Setup(x => x.GetBestAsync(runId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((HarnessCandidate?)null);
+        _repository
+            .Setup(x => x.ListAsync(runId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+
+        var blocked = new ContentSafetyException("screener detail that must not reach the learnings", "violence");
+        _proposer
+            .Setup(x => x.ProposeAsync(It.IsAny<HarnessProposerContext>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(blocked);
+        _evaluator
+            .Setup(x => x.EvaluateAsync(It.IsAny<HarnessCandidate>(), It.IsAny<IReadOnlyList<EvalTask>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((HarnessCandidate c, IReadOnlyList<EvalTask> _, CancellationToken _) =>
+                new EvaluationResult(c.CandidateId, 0.5, 100, []));
+
+        var result = await BuildHandler().Handle(BuildCommand(runId, maxIterations: 2), default);
+
+        Assert.Equal(2, result.IterationCount);
+        var failed = savedCandidates.Where(c => c.Status == HarnessCandidateStatus.Failed).ToList();
+        Assert.Equal(2, failed.Count);
+        Assert.All(failed, c => Assert.Equal(blocked.ClientMessage, c.FailureReason));
+    }
+
     [Fact]
     public async Task Handle_ScoreBelowThreshold_DoesNotUpdateBest()
     {
