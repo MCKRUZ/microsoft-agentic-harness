@@ -115,10 +115,18 @@ them.
 - **What the crew does give us is the one-way floor.** A later push never lowers the required count:
   `comment()`, `gate()` and `on_commit()` all take the maximum of the earlier marks (**Verified**).
 - **Keep the issue's answer for the sign-off itself.** Bind it to a fingerprint of the PR's own
-  changes, such as a hash of `git diff $(git merge-base main HEAD) HEAD`, and require the full
-  40-character id. A clean merge from `main` leaves that diff unchanged, so the sign-off survives.
-  A merge that resolves conflicts changes it and asks for a fresh sign-off, which is the right
-  outcome (**Inferred**; the fingerprint's exact input needs a test against real update merges).
+  changes, not the commit id, and require the full 40-character value. Which fingerprint to use is
+  still an open question:
+  - A plain hash of `git diff $(git merge-base main HEAD) HEAD` is stable across an update merge
+    only when `main` changed none of the PR's files. If `main` edits the same files, the line
+    numbers in the hunk headers and the context lines shift. The hash then changes even though the
+    PR's own edits did not.
+  - `git patch-id --stable` over that diff ignores line numbers and whitespace, so it is the
+    candidate to test.
+  - Either way, a merge that resolves conflicts changes the PR's edits and should ask for a fresh
+    sign-off.
+
+  All of this is **Inferred**. It needs a test against real update merges before it is built.
 - **A merge queue is an alternative, possibly unavailable here.** A queue makes "must be up to
   date" unnecessary, and the crew supports one (**Documented**, "Merge queues"). This repository is
   owned by a user account (**Verified**, `owner.type=User`). I believe GitHub offers merge queues only
@@ -146,7 +154,7 @@ them.
 | Tier gate as an App-owned check, computed from `main` | Yes | A commit status posted with the Actions token, which any workflow or Matt's token can post | A GitHub App (checks: write, pull requests: read), its key in a `main`-only environment, pinned actions, one more workflow | Key custody; the `workflow_run` chain can wedge PRs if it does not fire |
 | One-way floor on tier and sign-off | Yes | Recomputing the tier from scratch on each push | Store the floor where a force push cannot erase it | Must not copy the crew's force-push reset |
 | One summary comment, `/dismiss` | Yes | Inline threads, thread resolution, the marker/disposition rows | Rewrite `review-parsers.mjs` and the telemetry; extend the human-only guard to `/dismiss` | Findings lose their line anchors in GitHub's view |
-| Path rules from `triage.py` | Yes, adapted | `tier-rules.mjs` on `rails/review-tiers` | Port the rules (the old branch has 57 tests to reuse) | A rule that is too narrow puts a risky change in tier 0 |
+| Path rules from `triage.py` | Yes, adapted | `tier-rules.mjs` on `rails/review-tiers` | Port the rules (the old branch has 57 tests to reuse) | Too narrow: a risky change lands in tier 0. Copied verbatim: too broad (see "What does not port") |
 | Head-bound approval counting | **No** | Nothing | — | Reproduces blocker 2; can never count Matt |
 
 ### Why the gate must be an App check (blocker-adjacent)
@@ -173,8 +181,10 @@ them.
    always-critical list that no setting can remove: CI files (a list imported from `sandbox.py`,
    which I did not read), `CODEOWNERS`, `CLAUDE.md`,
    `AGENTS.md`, `.claude/**`, the crew's own folder and config, and `.gitmodules`. Without a team
-   list it falls back to generic patterns: `*auth*`, `*secret*`, `*credential*`, `*permission*`,
-   `**/migrations/**`, `**/.env*` and similar.
+   list it falls back to generic patterns. These are file and folder names containing `oauth`,
+   `authn`, `authz`, `authentication`, `authorization`, `permission`, `payment`, `billing`,
+   `secret` or `credential`. They also include `**/auth`, `**/auth/**`, `**/auth.*`, `**/auth_*`,
+   `**/*_auth.*`, `**/*-auth.*`, `**/migrations/**` and `**/.env*`.
 2. Markdown that is not docs: **medium**. This covers `prompts/**`, `*prompt*`, `skills/**`,
    `agents/**`, `rules/**`, `*instructions*`, `templates/**`, `src/**`, `CLAUDE*` (`NEVER_DOCS`).
 3. An edit to an existing test: **medium**.
@@ -211,6 +221,15 @@ area. It also forces 2 when that list is cut short (GitHub stops at 3,000 files)
 - The import graph and the `logic_unchanged` syntax-tree check work only on Python. On C# they
   always answer "not shown", which is safe but means no code change could ever reach tier 0.
   That is the right outcome here anyway.
+- **The lists themselves have to be re-cut for this repo. Copied verbatim, they would put almost
+  nothing in tier 0.**
+  - The default docs list is `docs/**` plus some well-known file names. This repo keeps its docs
+    under `documentation/**`, and much of that is HTML, which the crew counts as code.
+  - Every `.claude/**` change is always critical, so routine edits to rules or skills would need
+    Matt's tier-2 sign-off.
+  - The `*agent*` pattern in `NEVER_DOCS` probably also catches paths such as
+    `documentation/agentic-harness-course/` (**Inferred**: it depends on `matches()` in
+    `sandbox.py`, which I did not read).
 - The crew lets a model *lower* a change to low under strict conditions. #987 says a model may only
   raise, and I recommend keeping that.
 - The find, prove and fix crew itself (bubblewrap sandbox, pytest proofs, patches) is out of scope.
