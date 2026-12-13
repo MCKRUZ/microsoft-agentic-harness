@@ -32,8 +32,7 @@ namespace Application.Core.CQRS.MetaHarness;
 /// </para>
 /// <para>
 /// Recoverable failures (proposer parse errors, a screening refusal of the proposer's task, evaluation
-/// exceptions) are caught per-iteration,
-/// recorded as <see cref="HarnessCandidateStatus.Failed"/> candidates, and do not abort the run.
+/// exceptions) are caught per-iteration, recorded as <see cref="HarnessCandidateStatus.Failed"/> candidates, and do not abort the run.
 /// <see cref="OperationCanceledException"/> always propagates to the caller.
 /// </para>
 /// </remarks>
@@ -187,8 +186,7 @@ public sealed partial class RunHarnessOptimizationCommandHandler
                 };
                 proposal = await _proposer.ProposeAsync(proposerCtx, cancellationToken);
             }
-            // The proposer's task is screened, so a refusal (blocked, injection, screener down) is a proposer
-            // failure too, as it was when the orchestrator caught it.
+            // The proposer's task is screened, so a refusal (blocked, injection, screener down) is a proposer failure too.
             catch (Exception ex) when (ex is HarnessProposalParsingException or IScreeningRefusal)
             {
                 // The reason reaches the learnings file and so the next proposer prompt: a refusal
