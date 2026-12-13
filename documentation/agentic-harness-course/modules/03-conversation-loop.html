@@ -59,7 +59,7 @@
       <div class="callout-icon">&#x1F4A1;</div>
       <div class="callout-content">
         <strong class="callout-title">The Loop Secret</strong>
-        <p>The conversation is not one big API call. It is a <em>loop</em> &mdash; each turn (one message from you) goes through validation and safety once, then the LLM works in rounds. After each reply the harness checks: &ldquo;Did the AI ask for a tool, or is it done?&rdquo; Tool call means run it and loop again (up to 5 rounds per turn). No tool call means the turn is finished.</p>
+        <p>The conversation is not one big API call. It is a <em>loop</em> &mdash; each turn (one message from you) goes through validation and safety once, then the LLM works in rounds. After each reply the harness checks: &ldquo;Did the AI ask for a tool, or is it done?&rdquo; Tool call means run it and loop again (up to 40 rounds per turn by default). No tool call means the turn is finished.</p>
       </div>
     </div>
   </div>
@@ -250,7 +250,7 @@
        ============================================================ -->
   <div class="screen" id="screen-3-3">
     <h2 class="screen-title">ExecuteAgentTurn &mdash; One Round</h2>
-    <p>This is the single most important piece of code in the harness. It handles one <span class="term" data-definition="A turn is one round of the conversation loop: one user message goes in and one final answer comes out. Inside a turn the LLM may ask for tools several times (up to 5 rounds); the harness runs them and hands the results back, and the turn ends when the LLM answers without asking for another tool.">turn</span> &mdash; send messages to the LLM, let it use tools along the way, and report back the answer and what it cost.</p>
+    <p>This is the single most important piece of code in the harness. It handles one <span class="term" data-definition="A turn is one round of the conversation loop: one user message goes in and one final answer comes out. Inside a turn the LLM may ask for tools several times (up to 40 rounds by default); the harness runs them and hands the results back, and the turn ends when the LLM answers without asking for another tool.">turn</span> &mdash; send messages to the LLM, let it use tools along the way, and report back the answer and what it cost.</p>
 
     <div class="translation-block animate-in">
       <div class="translation-code">
@@ -312,7 +312,7 @@
           <p class="tl">Take a &ldquo;before&rdquo; snapshot of token usage so we can subtract later and report exactly how many tokens this turn cost.</p>
           <p class="tl">Stash the capture on a thread-local so middleware can find it.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Run the agent. Tool calls happen invisibly inside this call &mdash; the function-invocation middleware loops up to 5 times.</p>
+          <p class="tl">Run the agent. Tool calls happen invisibly inside this call &mdash; the function-invocation middleware loops up to 40 times by default.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">Take the &ldquo;after&rdquo; snapshot &mdash; the difference is what this turn cost.</p>
           <p class="tl">Pull the final text out of the response object for streaming back.</p>
@@ -333,7 +333,7 @@
        ============================================================ -->
   <div class="screen" id="screen-3-4">
     <h2 class="screen-title">RunConversation &mdash; The Full Loop</h2>
-    <p>The previous screen showed one turn. This is the loop that chains turns together &mdash; keep going until the agent finishes or we hit the <span class="term" data-definition="MaxTurns is a safety limit on how many turns (user messages) one run of the conversation loop will handle. It does not limit tool calls &mdash; those are capped separately, at 5 rounds inside each turn. It is the chess clock that forces the game to end.">turn limit</span> or the conversation&apos;s lifetime token budget.</p>
+    <p>The previous screen showed one turn. This is the loop that chains turns together &mdash; keep going until the agent finishes or we hit the <span class="term" data-definition="MaxTurns is a safety limit on how many turns (user messages) one run of the conversation loop will handle. It does not limit tool calls &mdash; those are capped separately, at 40 rounds inside each turn by default. It is the chess clock that forces the game to end.">turn limit</span> or the conversation&apos;s lifetime token budget.</p>
 
     <div class="translation-block animate-in">
       <div class="translation-code">
@@ -476,7 +476,7 @@
       <!-- Question 1 -->
       <div class="quiz-question-block"
            data-correct="option-1b"
-           data-explanation-right="Exactly. The outer loop iterates over the UserMessages list and stops when it&apos;s exhausted, when a turn returns Success = false, when index hits MaxTurns, or when the conversation&apos;s lifetime token budget is used up (checked before each turn). The inner tool-call loop is a separate concern, handled by UseFunctionInvocation middleware (cap 5 rounds per turn)."
+           data-explanation-right="Exactly. The outer loop iterates over the UserMessages list and stops when it&apos;s exhausted, when a turn returns Success = false, when index hits MaxTurns, or when the conversation&apos;s lifetime token budget is used up (checked before each turn). The inner tool-call loop is a separate concern, handled by UseFunctionInvocation middleware (cap 40 rounds per turn by default)."
            data-explanation-wrong="Not quite. The handler doesn&apos;t inspect FunctionCallContent itself anymore &mdash; that&apos;s middleware territory. The outer RunConversation loop watches four things: list exhaustion, a failed turn, hitting MaxTurns, or an exhausted lifetime token budget.">
         <h3 class="quiz-question">1. What determines whether the outer conversation loop (in <code>RunConversationCommandHandler</code>) keeps going or stops?</h3>
         <div class="quiz-options">
@@ -499,8 +499,8 @@
       <!-- Question 2 -->
       <div class="quiz-question-block"
            data-correct="option-2c"
-           data-explanation-right="Exactly. Tool calls happen inside a single turn, in the UseFunctionInvocation middleware, which the agent factory caps at 5 rounds per turn (MaximumIterationsPerRequest = 5, set in code rather than config). MaxTurns would not help: it limits how many user messages the outer loop handles, not how many tools one turn calls. An agent that keeps hitting the cap usually needs better instructions to converge on an answer."
-           data-explanation-wrong="Not quite. The scenario describes an agent that keeps calling tools inside one turn but never produces a final answer. The limit that stops this is the per-turn tool-call cap &mdash; at most 5 rounds of tool calls, set in the agent factory.">
+           data-explanation-right="Exactly. Tool calls happen inside a single turn, in the UseFunctionInvocation middleware, which the agent factory caps at 40 rounds per turn by default (AgentFramework:MaxToolRoundsPerRequest in config; the agent is told the number). MaxTurns would not help: it limits how many user messages the outer loop handles, not how many tools one turn calls. An agent that keeps hitting the cap usually needs better instructions to converge on an answer."
+           data-explanation-wrong="Not quite. The scenario describes an agent that keeps calling tools inside one turn but never produces a final answer. The limit that stops this is the per-turn tool-call cap &mdash; at most 40 rounds of tool calls by default, set by AgentFramework:MaxToolRoundsPerRequest.">
         <h3 class="quiz-question">2. Scenario: Your agent keeps asking for tools, round after round, and never finishes answering. Which limit stops it?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="option-2a" onclick="selectOption(this)">
@@ -513,7 +513,7 @@
           </button>
           <button class="quiz-option" data-value="option-2c" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
-            <span>The per-turn tool-call cap &mdash; at most 5 rounds of tool calls inside one turn</span>
+            <span>The per-turn tool-call cap &mdash; at most 40 rounds of tool calls inside one turn, by default</span>
           </button>
         </div>
         <div class="quiz-feedback"></div>

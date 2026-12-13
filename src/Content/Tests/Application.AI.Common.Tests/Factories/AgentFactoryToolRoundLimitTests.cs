@@ -1,0 +1,95 @@
+using Application.AI.Common.Factories;
+using Application.AI.Common.Interfaces;
+using Application.AI.Common.Interfaces.Skills;
+using Application.AI.Common.Services.Skills;
+using Application.AI.Common.Tests.Fakes;
+using Domain.AI.Agents;
+using Domain.Common.Config;
+using Domain.Common.Config.AI;
+using FluentAssertions;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Moq;
+using Xunit;
+
+namespace Application.AI.Common.Tests.Factories;
+
+/// <summary>
+/// The number of tool-call rounds an agent may make per message comes from
+/// <see cref="AgentFrameworkConfig.MaxToolRoundsPerRequest"/>. It used to be a hidden, fixed 5, so an agent
+/// working through a longer task was cut off with no warning.
+/// </summary>
+public sealed class AgentFactoryToolRoundLimitTests
+{
+    [Theory]
+    [InlineData(2)]
+    [InlineData(7)]
+    public async Task AgentThatAlwaysCallsATool_StopsAtTheConfiguredLimit(int limit)
+    {
+        var invocations = 0;
+        var tool = AIFunctionFactory.Create(() => { invocations++; return "ok"; }, "my_tool", "does a thing");
+        var inner = new FakeChatClient().WithDefaultResponse("final answer");
+        for (var i = 0; i < 50; i++)
+            inner.EnqueueResponseWithToolCall("my_tool", $"call-{i}");
+
+        var agent = await CreateFactory(inner, limit).CreateAgentAsync(new AgentExecutionContext
+        {
+            Name = "round-limit-agent",
+            Instruction = "You are a test agent.",
+            AIAgentFrameworkType = AIAgentFrameworkClientType.AzureOpenAI,
+            Tools = new List<AITool> { tool }
+        });
+
+        await agent.RunAsync("keep using the tool");
+
+        invocations.Should().Be(limit);
+    }
+
+    [Fact]
+    public void MaxToolRoundsPerRequest_Default_IsTheLibraryDefault()
+    {
+        new AgentFrameworkConfig().MaxToolRoundsPerRequest
+            .Should().Be(new FunctionInvokingChatClient(new FakeChatClient()).MaximumIterationsPerRequest);
+    }
+
+    private static AgentFactory CreateFactory(FakeChatClient innerClient, int maxToolRounds)
+    {
+        var chatClientFactory = new Mock<IChatClientFactory>();
+        chatClientFactory
+            .Setup(f => f.IsAvailable(It.IsAny<AIAgentFrameworkClientType>()))
+            .Returns(true);
+        chatClientFactory
+            .Setup(f => f.GetChatClientAsync(
+                It.IsAny<AIAgentFrameworkClientType>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(innerClient);
+
+        var appConfig = new AppConfig
+        {
+            AI = new AIConfig
+            {
+                AgentFramework = new AgentFrameworkConfig
+                {
+                    DefaultDeployment = "gpt-4o",
+                    ClientType = AIAgentFrameworkClientType.AzureOpenAI,
+                    MaxToolRoundsPerRequest = maxToolRounds
+                }
+            }
+        };
+
+        return new AgentFactory(
+            NullLogger<AgentFactory>.Instance,
+            Mock.Of<IOptionsMonitor<AppConfig>>(m => m.CurrentValue == appConfig),
+            new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())),
+            NullLoggerFactory.Instance,
+            // The AgentExecutionContext overload of CreateAgentAsync never touches the context factory.
+            agentContextFactory: null!,
+            Mock.Of<ISkillMetadataRegistry>(),
+            chatClientFactory.Object,
+            new ServiceCollection().BuildServiceProvider(),
+            new InMemorySkillCompletionTracker());
+    }
+}

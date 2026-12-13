@@ -46,4 +46,13 @@ public static class TokenUsageMetrics
     /// <summary>Cache hit rate per LLM call (0-1). Tags: agent.name, gen_ai.request.model.</summary>
     public static Histogram<double> CacheHitRate { get; } =
         AppInstrument.Meter.CreateHistogram<double>(TokenConventions.CacheHitRate, "{ratio}", "Cache hit rate per LLM call");
+
+    /// <summary>
+    /// Model replies cut off at their output-token limit. Tags: model. A cut-off reply otherwise looks like a
+    /// finished one, so this is the signal that the limit (for Claude, <c>AgentFramework:ClaudeMaxOutputTokens</c>)
+    /// is too small for the work.
+    /// </summary>
+    public static Counter<long> OutputLimitReached { get; } =
+        AppInstrument.Meter.CreateCounter<long>(
+            TokenConventions.OutputLimitReached, "{response}", "Model replies cut off at their output-token limit");
 }

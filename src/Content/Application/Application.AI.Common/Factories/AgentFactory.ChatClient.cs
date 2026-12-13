@@ -163,6 +163,9 @@ public partial class AgentFactory
             traceWriter = null;
         }
 
+        // Stated to the model in its system prompt (SessionStateSectionProvider), so it can plan to fit.
+        var maxToolRounds = _appConfig.CurrentValue.AI.AgentFramework.MaxToolRoundsPerRequest;
+
         var chatClientBuilder = chatClient.AsBuilder()
             // OpenTelemetry MUST sit below UseFunctionInvocation: FunctionInvokingChatClient
             // resolves its ActivitySource via innerClient.GetService<ActivitySource>() (exposed
@@ -175,7 +178,7 @@ public partial class AgentFactory
                 c.AllowConcurrentInvocation = true;
                 c.IncludeDetailedErrors = true;
                 c.MaximumConsecutiveErrorsPerRequest = 3;
-                c.MaximumIterationsPerRequest = 5;
+                c.MaximumIterationsPerRequest = maxToolRounds;
                 c.TerminateOnUnknownCalls = true;
             })
             // Directly under the tool loop, so a scored turn that fails partway still shows every call the model asked

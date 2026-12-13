@@ -33,6 +33,7 @@ public static class MetricNamingContract
         new InstrumentDefinition("agent.tokens.cost_actual", InstrumentType.Counter, "{usd}"),
         new InstrumentDefinition("agent.tokens.cost_cache_savings", InstrumentType.Counter, "{usd}"),
         new InstrumentDefinition("agent.tokens.cache_hit_rate", InstrumentType.Histogram, "{ratio}"),
+        new InstrumentDefinition("agent.tokens.output_limit_reached", InstrumentType.Counter, "{response}"),
 
         // ContentSafetyMetrics
         new InstrumentDefinition("agent.safety.evaluations", InstrumentType.Counter, "{evaluation}"),

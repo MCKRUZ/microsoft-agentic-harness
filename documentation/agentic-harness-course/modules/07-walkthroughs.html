@@ -197,7 +197,7 @@
         <div class="step-body">
           <strong>The agent runs &mdash; tools handled invisibly</strong>
           <p><code>ExecuteAgentTurnCommandHandler.cs:245</code> (calls <code>agent.RunAsync</code>)</p>
-          <p>The handler arms <code>_usageCapture</code> to record token counts, then calls <code>agent.RunAsync(messages, ct)</code>. Inside, the <code>UseFunctionInvocation</code> middleware loops: if the LLM emits a <code>FunctionCallContent</code>, the middleware finds the matching <code>AIFunction</code>, runs it, appends a <code>FunctionResultContent</code> to the messages, and calls the LLM again &mdash; up to <code>MaximumIterationsPerRequest = 5</code> times.</p>
+          <p>The handler arms <code>_usageCapture</code> to record token counts, then calls <code>agent.RunAsync(messages, ct)</code>. Inside, the <code>UseFunctionInvocation</code> middleware loops: if the LLM emits a <code>FunctionCallContent</code>, the middleware finds the matching <code>AIFunction</code>, runs it, appends a <code>FunctionResultContent</code> to the messages, and calls the LLM again &mdash; up to <code>AgentFramework:MaxToolRoundsPerRequest</code> times (40 by default).</p>
         </div>
       </div>
 
@@ -309,7 +309,7 @@
 
       <div class="quiz-question-block"
            data-correct="opt-b3"
-           data-explanation-right="Correct. UseFunctionInvocation is middleware around the IChatClient that intercepts tool-call responses, finds the matching AIFunction, executes it, appends the result to the messages, and calls the LLM again — up to MaximumIterationsPerRequest = 5."
+           data-explanation-right="Correct. UseFunctionInvocation is middleware around the IChatClient that intercepts tool-call responses, finds the matching AIFunction, executes it, appends the result to the messages, and calls the LLM again — up to AgentFramework:MaxToolRoundsPerRequest times (40 by default)."
            data-explanation-wrong="Not quite. The MediatR pipeline runs once per command. Tool-call loops happen below MediatR, inside the function-invocation middleware that wraps the IChatClient.">
         <h3 class="quiz-question">2. The LLM asks for a tool, the tool runs, the LLM is asked again — where does this loop live?</h3>
         <div class="quiz-options">
@@ -802,12 +802,12 @@
 
       <div class="quiz-question-block"
            data-correct="opt-i1"
-           data-explanation-right="Right. UseFunctionInvocation is the loop. It can iterate up to MaximumIterationsPerRequest = 5 times before TerminateOnUnknownCalls or the cap stops it."
-           data-explanation-wrong="Look at AgentFactory.ChatClient.cs:173-182. UseFunctionInvocation is the function-call loop and MaximumIterationsPerRequest = 5 is the cap. After that the call terminates regardless of what the LLM wants.">
+           data-explanation-right="Right. UseFunctionInvocation is the loop. It can iterate up to AgentFramework:MaxToolRoundsPerRequest times (40 by default). On the last round it removes the tools and asks the model for its final answer."
+           data-explanation-wrong="Look at AgentFactory.ChatClient.cs:173-182. UseFunctionInvocation is the function-call loop and AgentFramework:MaxToolRoundsPerRequest (40 by default) is the cap. On the last round the tools are removed, so the model has to answer.">
         <h3 class="quiz-question">3. How many internal function-invocation iterations can the framework run per LLM call before stopping?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="opt-i1" onclick="selectOption(this)">
-            <div class="quiz-option-radio"></div><span>5 &mdash; configured via <code>MaximumIterationsPerRequest</code></span>
+            <div class="quiz-option-radio"></div><span>40 by default &mdash; configured via <code>AgentFramework:MaxToolRoundsPerRequest</code></span>
           </button>
           <button class="quiz-option" data-value="opt-i2" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div><span>Unlimited &mdash; until the LLM stops asking for tools</span>

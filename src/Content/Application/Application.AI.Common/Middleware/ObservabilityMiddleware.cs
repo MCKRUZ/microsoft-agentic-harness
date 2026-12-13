@@ -1,8 +1,11 @@
 using Application.AI.Common.Extensions;
 using Application.AI.Common.Interfaces;
+using Application.AI.Common.OpenTelemetry.Metrics;
 using Application.AI.Common.Services;
+using Domain.AI.Telemetry.Conventions;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace Application.AI.Common.Middleware;
@@ -96,6 +99,8 @@ public sealed class ObservabilityMiddleware : DelegatingChatClient
     /// </summary>
     private void RecordUsage(ChatResponse response, ChatOptions? options)
     {
+        WarnIfCutOff(response, options);
+
         if (response.Usage is not { } usage)
             return;
 
@@ -115,5 +120,29 @@ public sealed class ObservabilityMiddleware : DelegatingChatClient
         var model = response.ModelId ?? options?.ModelId;
 
         (_usageCapture ?? LlmUsageCapture.Current)?.Record(inputTokens, outputTokens, cacheRead, cacheWrite, model);
+    }
+
+    /// <summary>
+    /// Logs a warning and counts the reply when the model stopped because it reached its output-token limit.
+    /// </summary>
+    /// <remarks>
+    /// A cut-off reply reaches the caller as an ordinary one: the text simply ends. Without this, a limit set too
+    /// low shows up only as replies that stop mid-sentence or tool calls that never arrive. For Claude the limit is
+    /// <c>AgentFramework:ClaudeMaxOutputTokens</c> unless the request sets its own, and thinking counts toward it.
+    /// </remarks>
+    private void WarnIfCutOff(ChatResponse response, ChatOptions? options)
+    {
+        if (response.FinishReason != ChatFinishReason.Length)
+            return;
+
+        var model = response.ModelId ?? options?.ModelId;
+        _logger.LogWarning(
+            "Model {Model} stopped at its output-token limit after {OutputTokens} output tokens (request limit: {MaxOutputTokens}); "
+            + "the reply is cut off. Raise the limit if this recurs.",
+            model ?? "unknown",
+            response.Usage?.OutputTokenCount,
+            options?.MaxOutputTokens?.ToString() ?? "client default");
+
+        TokenUsageMetrics.OutputLimitReached.Add(1, new TagList { { TokenConventions.Model, model ?? "unknown" } });
     }
 }

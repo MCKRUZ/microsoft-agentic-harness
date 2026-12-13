@@ -94,6 +94,44 @@ public class AgentFrameworkConfig
     public int ConversationTokenBudget { get; set; } = 1_000_000;
 
     /// <summary>
+    /// Gets or sets how many rounds of tool calls an agent may make while answering one message. Each
+    /// round is one model call that asks for tools, then the tools' results sent back.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Defaults to 40, the default of Microsoft.Extensions.AI's function-invoking client. On the last round
+    /// that client removes the tools and asks for a final answer, so an agent that reaches the limit still
+    /// replies; it replies with whatever it has done so far. The agent is told this number in its system
+    /// prompt, so it can plan its work to fit.
+    /// </para>
+    /// <para>
+    /// This is a runaway guard, not a cost control: <see cref="DefaultTokenBudget"/> already caps what one
+    /// turn can spend. Set via <c>AppConfig:AI:AgentFramework:MaxToolRoundsPerRequest</c>; must be positive.
+    /// </para>
+    /// </remarks>
+    public int MaxToolRoundsPerRequest { get; set; } = 40;
+
+    /// <summary>
+    /// Gets or sets the most tokens a Claude reply may use when the request sets no limit of its own.
+    /// Applies to <see cref="AIAgentFrameworkClientType.Anthropic"/> and
+    /// <see cref="AIAgentFrameworkClientType.AnthropicDirect"/>, which must send a limit on every call.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Defaults to 16,000. Claude's thinking counts toward this limit, and current Claude models think by
+    /// default, so a small limit can be used up before the visible reply is finished. A reply of 16,000
+    /// tokens still ends well inside the Claude SDK's ten-minute request timeout when it is not streamed.
+    /// The limit costs nothing unless a reply uses it.
+    /// </para>
+    /// <para>
+    /// A request that sets <c>ChatOptions.MaxOutputTokens</c> overrides this. A reply cut off at the limit
+    /// is logged as a warning by the chat pipeline. Set via
+    /// <c>AppConfig:AI:AgentFramework:ClaudeMaxOutputTokens</c>; must be positive.
+    /// </para>
+    /// </remarks>
+    public int ClaudeMaxOutputTokens { get; set; } = 16_000;
+
+    /// <summary>
     /// Gets or sets whether to ask Claude to cache the start of each prompt, which makes that part cost about
     /// 90% less each time it is reused. Applies to <see cref="AIAgentFrameworkClientType.OpenAI"/>, for Claude
     /// through a gateway such as OpenRouter, and to <see cref="AIAgentFrameworkClientType.AnthropicDirect"/>.

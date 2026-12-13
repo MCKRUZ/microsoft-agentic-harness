@@ -793,7 +793,7 @@
 <span class="code-line">    <span class="code-keyword">var</span> chatClient = <span class="code-keyword">await</span> _chatClientFactory.<span class="code-function">GetChatClientAsync</span>(clientType, deploymentOrAgentId, cancellationToken);</span>
 <span class="code-line"></span>
 <span class="code-line">    <span class="code-keyword">var</span> chatClientBuilder = chatClient.<span class="code-function">AsBuilder</span>()</span>
-<span class="code-line">        .<span class="code-function">UseFunctionInvocation</span>(configure: c =&gt; { c.AllowConcurrentInvocation = <span class="code-keyword">true</span>; c.MaximumIterationsPerRequest = 5; })</span>
+<span class="code-line">        .<span class="code-function">UseFunctionInvocation</span>(configure: c =&gt; { c.AllowConcurrentInvocation = <span class="code-keyword">true</span>; c.MaximumIterationsPerRequest = maxToolRounds; })</span>
 <span class="code-line">        .<span class="code-function">Use</span>(inner =&gt; <span class="code-keyword">new</span> Middleware.ToolCallEvidenceObserver(inner))</span>
 <span class="code-line">        .<span class="code-function">UseOpenTelemetry</span>(configure: c =&gt; c.EnableSensitiveData = captureSensitive)</span>
 <span class="code-line">        .<span class="code-function">Use</span>(inner =&gt; <span class="code-keyword">new</span> Middleware.ObservabilityMiddleware(inner, &hellip;))</span>
@@ -818,7 +818,7 @@
           <p class="tl">Ask the <span class="term" data-definition="A chat client is the software component that sends messages to and receives responses from an LLM. ChatClientFactory picks the right provider (Azure OpenAI, Anthropic, Azure AI Inference, etc.) based on AppConfig.">chat client factory</span> for an IChatClient connected to the right LLM provider.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">Wrap the raw chat client in a tower of middleware, outermost first: &hellip;</p>
-          <p class="tl">&hellip; function-invocation middleware loops on tool calls, up to 5 rounds per request, &hellip;</p>
+          <p class="tl">&hellip; function-invocation middleware loops on tool calls, up to 40 rounds per request by default, &hellip;</p>
           <p class="tl">&hellip; a small observer notes which tools really ran, &hellip;</p>
           <p class="tl">&hellip; OpenTelemetry exports detailed spans (prompts and responses included only when the content-capture policy allows it), &hellip;</p>
           <p class="tl">&hellip; observability middleware records turn-level telemetry, &hellip;</p>
@@ -1061,7 +1061,7 @@
       <div class="callout-icon">&#x1F4A1;</div>
       <div class="callout-content">
         <strong class="callout-title">The Loop Secret</strong>
-        <p>The conversation is not one big API call. It is a <em>loop</em> &mdash; each turn (one message from you) goes through validation and safety once, then the LLM works in rounds. After each reply the harness checks: &ldquo;Did the AI ask for a tool, or is it done?&rdquo; Tool call means run it and loop again (up to 5 rounds per turn). No tool call means the turn is finished.</p>
+        <p>The conversation is not one big API call. It is a <em>loop</em> &mdash; each turn (one message from you) goes through validation and safety once, then the LLM works in rounds. After each reply the harness checks: &ldquo;Did the AI ask for a tool, or is it done?&rdquo; Tool call means run it and loop again (up to 40 rounds per turn by default). No tool call means the turn is finished.</p>
       </div>
     </div>
   </div>
@@ -1252,7 +1252,7 @@
        ============================================================ -->
   <div class="screen" id="screen-3-3">
     <h2 class="screen-title">ExecuteAgentTurn &mdash; One Round</h2>
-    <p>This is the single most important piece of code in the harness. It handles one <span class="term" data-definition="A turn is one round of the conversation loop: one user message goes in and one final answer comes out. Inside a turn the LLM may ask for tools several times (up to 5 rounds); the harness runs them and hands the results back, and the turn ends when the LLM answers without asking for another tool.">turn</span> &mdash; send messages to the LLM, let it use tools along the way, and report back the answer and what it cost.</p>
+    <p>This is the single most important piece of code in the harness. It handles one <span class="term" data-definition="A turn is one round of the conversation loop: one user message goes in and one final answer comes out. Inside a turn the LLM may ask for tools several times (up to 40 rounds by default); the harness runs them and hands the results back, and the turn ends when the LLM answers without asking for another tool.">turn</span> &mdash; send messages to the LLM, let it use tools along the way, and report back the answer and what it cost.</p>
 
     <div class="translation-block animate-in">
       <div class="translation-code">
@@ -1314,7 +1314,7 @@
           <p class="tl">Take a &ldquo;before&rdquo; snapshot of token usage so we can subtract later and report exactly how many tokens this turn cost.</p>
           <p class="tl">Stash the capture on a thread-local so middleware can find it.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Run the agent. Tool calls happen invisibly inside this call &mdash; the function-invocation middleware loops up to 5 times.</p>
+          <p class="tl">Run the agent. Tool calls happen invisibly inside this call &mdash; the function-invocation middleware loops up to 40 times by default.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">Take the &ldquo;after&rdquo; snapshot &mdash; the difference is what this turn cost.</p>
           <p class="tl">Pull the final text out of the response object for streaming back.</p>
@@ -1335,7 +1335,7 @@
        ============================================================ -->
   <div class="screen" id="screen-3-4">
     <h2 class="screen-title">RunConversation &mdash; The Full Loop</h2>
-    <p>The previous screen showed one turn. This is the loop that chains turns together &mdash; keep going until the agent finishes or we hit the <span class="term" data-definition="MaxTurns is a safety limit on how many turns (user messages) one run of the conversation loop will handle. It does not limit tool calls &mdash; those are capped separately, at 5 rounds inside each turn. It is the chess clock that forces the game to end.">turn limit</span> or the conversation&apos;s lifetime token budget.</p>
+    <p>The previous screen showed one turn. This is the loop that chains turns together &mdash; keep going until the agent finishes or we hit the <span class="term" data-definition="MaxTurns is a safety limit on how many turns (user messages) one run of the conversation loop will handle. It does not limit tool calls &mdash; those are capped separately, at 40 rounds inside each turn by default. It is the chess clock that forces the game to end.">turn limit</span> or the conversation&apos;s lifetime token budget.</p>
 
     <div class="translation-block animate-in">
       <div class="translation-code">
@@ -1478,7 +1478,7 @@
       <!-- Question 1 -->
       <div class="quiz-question-block"
            data-correct="option-1b"
-           data-explanation-right="Exactly. The outer loop iterates over the UserMessages list and stops when it&apos;s exhausted, when a turn returns Success = false, when index hits MaxTurns, or when the conversation&apos;s lifetime token budget is used up (checked before each turn). The inner tool-call loop is a separate concern, handled by UseFunctionInvocation middleware (cap 5 rounds per turn)."
+           data-explanation-right="Exactly. The outer loop iterates over the UserMessages list and stops when it&apos;s exhausted, when a turn returns Success = false, when index hits MaxTurns, or when the conversation&apos;s lifetime token budget is used up (checked before each turn). The inner tool-call loop is a separate concern, handled by UseFunctionInvocation middleware (cap 40 rounds per turn by default)."
            data-explanation-wrong="Not quite. The handler doesn&apos;t inspect FunctionCallContent itself anymore &mdash; that&apos;s middleware territory. The outer RunConversation loop watches four things: list exhaustion, a failed turn, hitting MaxTurns, or an exhausted lifetime token budget.">
         <h3 class="quiz-question">1. What determines whether the outer conversation loop (in <code>RunConversationCommandHandler</code>) keeps going or stops?</h3>
         <div class="quiz-options">
@@ -1501,8 +1501,8 @@
       <!-- Question 2 -->
       <div class="quiz-question-block"
            data-correct="option-2c"
-           data-explanation-right="Exactly. Tool calls happen inside a single turn, in the UseFunctionInvocation middleware, which the agent factory caps at 5 rounds per turn (MaximumIterationsPerRequest = 5, set in code rather than config). MaxTurns would not help: it limits how many user messages the outer loop handles, not how many tools one turn calls. An agent that keeps hitting the cap usually needs better instructions to converge on an answer."
-           data-explanation-wrong="Not quite. The scenario describes an agent that keeps calling tools inside one turn but never produces a final answer. The limit that stops this is the per-turn tool-call cap &mdash; at most 5 rounds of tool calls, set in the agent factory.">
+           data-explanation-right="Exactly. Tool calls happen inside a single turn, in the UseFunctionInvocation middleware, which the agent factory caps at 40 rounds per turn by default (AgentFramework:MaxToolRoundsPerRequest in config; the agent is told the number). MaxTurns would not help: it limits how many user messages the outer loop handles, not how many tools one turn calls. An agent that keeps hitting the cap usually needs better instructions to converge on an answer."
+           data-explanation-wrong="Not quite. The scenario describes an agent that keeps calling tools inside one turn but never produces a final answer. The limit that stops this is the per-turn tool-call cap &mdash; at most 40 rounds of tool calls by default, set by AgentFramework:MaxToolRoundsPerRequest.">
         <h3 class="quiz-question">2. Scenario: Your agent keeps asking for tools, round after round, and never finishes answering. Which limit stops it?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="option-2a" onclick="selectOption(this)">
@@ -1515,7 +1515,7 @@
           </button>
           <button class="quiz-option" data-value="option-2c" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
-            <span>The per-turn tool-call cap &mdash; at most 5 rounds of tool calls inside one turn</span>
+            <span>The per-turn tool-call cap &mdash; at most 40 rounds of tool calls inside one turn, by default</span>
           </button>
         </div>
         <div class="quiz-feedback"></div>
@@ -3563,7 +3563,7 @@
         <div class="step-body">
           <strong>The agent runs &mdash; tools handled invisibly</strong>
           <p><code>ExecuteAgentTurnCommandHandler.cs:245</code> (calls <code>agent.RunAsync</code>)</p>
-          <p>The handler arms <code>_usageCapture</code> to record token counts, then calls <code>agent.RunAsync(messages, ct)</code>. Inside, the <code>UseFunctionInvocation</code> middleware loops: if the LLM emits a <code>FunctionCallContent</code>, the middleware finds the matching <code>AIFunction</code>, runs it, appends a <code>FunctionResultContent</code> to the messages, and calls the LLM again &mdash; up to <code>MaximumIterationsPerRequest = 5</code> times.</p>
+          <p>The handler arms <code>_usageCapture</code> to record token counts, then calls <code>agent.RunAsync(messages, ct)</code>. Inside, the <code>UseFunctionInvocation</code> middleware loops: if the LLM emits a <code>FunctionCallContent</code>, the middleware finds the matching <code>AIFunction</code>, runs it, appends a <code>FunctionResultContent</code> to the messages, and calls the LLM again &mdash; up to <code>AgentFramework:MaxToolRoundsPerRequest</code> times (40 by default).</p>
         </div>
       </div>
 
@@ -3675,7 +3675,7 @@
 
       <div class="quiz-question-block"
            data-correct="opt-b3"
-           data-explanation-right="Correct. UseFunctionInvocation is middleware around the IChatClient that intercepts tool-call responses, finds the matching AIFunction, executes it, appends the result to the messages, and calls the LLM again — up to MaximumIterationsPerRequest = 5."
+           data-explanation-right="Correct. UseFunctionInvocation is middleware around the IChatClient that intercepts tool-call responses, finds the matching AIFunction, executes it, appends the result to the messages, and calls the LLM again — up to AgentFramework:MaxToolRoundsPerRequest times (40 by default)."
            data-explanation-wrong="Not quite. The MediatR pipeline runs once per command. Tool-call loops happen below MediatR, inside the function-invocation middleware that wraps the IChatClient.">
         <h3 class="quiz-question">2. The LLM asks for a tool, the tool runs, the LLM is asked again — where does this loop live?</h3>
         <div class="quiz-options">
@@ -4168,12 +4168,12 @@
 
       <div class="quiz-question-block"
            data-correct="opt-i1"
-           data-explanation-right="Right. UseFunctionInvocation is the loop. It can iterate up to MaximumIterationsPerRequest = 5 times before TerminateOnUnknownCalls or the cap stops it."
-           data-explanation-wrong="Look at AgentFactory.ChatClient.cs:173-182. UseFunctionInvocation is the function-call loop and MaximumIterationsPerRequest = 5 is the cap. After that the call terminates regardless of what the LLM wants.">
+           data-explanation-right="Right. UseFunctionInvocation is the loop. It can iterate up to AgentFramework:MaxToolRoundsPerRequest times (40 by default). On the last round it removes the tools and asks the model for its final answer."
+           data-explanation-wrong="Look at AgentFactory.ChatClient.cs:173-182. UseFunctionInvocation is the function-call loop and AgentFramework:MaxToolRoundsPerRequest (40 by default) is the cap. On the last round the tools are removed, so the model has to answer.">
         <h3 class="quiz-question">3. How many internal function-invocation iterations can the framework run per LLM call before stopping?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="opt-i1" onclick="selectOption(this)">
-            <div class="quiz-option-radio"></div><span>5 &mdash; configured via <code>MaximumIterationsPerRequest</code></span>
+            <div class="quiz-option-radio"></div><span>40 by default &mdash; configured via <code>AgentFramework:MaxToolRoundsPerRequest</code></span>
           </button>
           <button class="quiz-option" data-value="opt-i2" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div><span>Unlimited &mdash; until the LLM stops asking for tools</span>

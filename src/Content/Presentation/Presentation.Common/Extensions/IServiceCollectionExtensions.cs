@@ -235,6 +235,11 @@ public static class IServiceCollectionExtensions
             .ValidateFluentValidation<Domain.Common.Config.AI.AIConfig, AuditPseudonymKeyValidator>()
             .ValidateOnStart();
 
+        // The tool-round and Claude output limits must be positive. Also no Bind, for the reason above.
+        services.AddOptions<Domain.Common.Config.AI.AIConfig>()
+            .ValidateFluentValidation<Domain.Common.Config.AI.AIConfig, AgentFrameworkLimitsValidator>()
+            .ValidateOnStart();
+
         services.AddOptions<Domain.Common.Config.AI.DriftDetection.DriftDetectionConfig>()
             .Bind(configuration.GetSection("AppConfig:AI:DriftDetection"))
             .ValidateFluentValidation<
