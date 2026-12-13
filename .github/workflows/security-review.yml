@@ -135,8 +135,9 @@ jobs:
             Review the PR diff (base is origin/${{ github.base_ref }}).
             ${{ runner.temp }}/security-scope.txt lists the files whose own changed lines
             carry a security signal — start there, then widen only if a finding leads you
-            out of that set. Budget your turns: prefer a single `git diff` over many
-            per-file reads, and do not re-read a file you have already seen.
+            out of that set. You have 80 turns in total for all three steps. Plan the
+            review to fit: prefer a single `git diff` over many per-file reads, do not
+            re-read a file you have already seen, and keep a few turns for step 3.
 
             STEP 3 — Replace the verdict, and post findings.
             Overwrite ${{ runner.temp }}/security-verdict.txt with your real verdict.
@@ -145,11 +146,12 @@ jobs:
             the word PROVISIONAL, which is reserved for the step-1 fail-safe.
             Also POST your findings as a PR comment.
 
-            If you are running low on turns, STOP reviewing and do step 3 with the
-            verdict you have. A completed BLOCK with a real reason is far more useful
-            than an incomplete review that leaves the provisional block in place.
+            If the review will not fit in the turns left, do step 3 with the verdict
+            you have. A completed BLOCK with a real reason is more useful than an
+            unfinished review that leaves the provisional block in place.
           claude_args: |
             --model opus
+            --effort high
             --max-turns 80
             --allowedTools Bash,Read,Grep,Glob,Write,Edit
 

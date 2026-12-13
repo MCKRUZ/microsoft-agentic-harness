@@ -76,7 +76,9 @@ jobs:
                  that lists, per file, what drifted and what you changed.
             If you find NO drift, do not open a PR. Write a one-line "no drift" note to the
             job summary ($GITHUB_STEP_SUMMARY) and stop. Never open an empty PR.
+            You have 30 turns in total, including the commit, push and pull request.
           claude_args: |
             --model sonnet
+            --effort high
             --max-turns 30
             --allowedTools Bash,Read,Grep,Glob,Write,Edit
