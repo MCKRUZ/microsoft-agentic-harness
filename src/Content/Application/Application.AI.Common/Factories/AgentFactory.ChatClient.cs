@@ -131,7 +131,7 @@ public partial class AgentFactory
     /// <summary>
     /// Wraps an inner <see cref="IChatClient"/> in the harness middleware pipeline:
     /// turn token scope → function invocation → turn token ceiling → OpenTelemetry → observability → tool diagnostics →
-    /// (optional) skill-prerequisite gating → distributed cache. OpenTelemetry sits below
+    /// (optional) skill-prerequisite gating → offered-tools guard → distributed cache. OpenTelemetry sits below
     /// function invocation so <c>FunctionInvokingChatClient</c> can resolve its ActivitySource and
     /// emit execute_tool spans (see the ordering note on the builder below). Shared by every provider path,
     /// including the Foundry client-factory hook, so middleware behaviour is identical regardless of

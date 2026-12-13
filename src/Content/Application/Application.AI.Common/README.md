@@ -112,7 +112,7 @@ Two factories handle the complex construction of agent instances:
 **AgentFactory** creates fully-configured `AIAgent` instances from the Microsoft.Agents.AI framework. It:
 1. Validates the requested AI provider is configured
 2. Creates a chat client via `IChatClientFactory`
-3. Builds the chat-client pipeline, in builder order: `UseFunctionInvocation` → `ToolCallEvidenceObserver` → `UseOpenTelemetry` → `ObservabilityMiddleware` → `ToolDiagnosticsMiddleware` → the optional `ContextCompactionMiddleware` / `CacheStatsEnrichingChatClient` / `SkillPrerequisiteMiddleware` wrappers (the last enforces multi-skill prerequisites) → `UseDistributedCache` last
+3. Builds the chat-client pipeline, in builder order: `TurnTokenScopeMiddleware` → `UseFunctionInvocation` → `TurnTokenCeilingMiddleware` → `ToolCallEvidenceObserver` → `UseOpenTelemetry` → `ObservabilityMiddleware` → `ToolDiagnosticsMiddleware` → the optional `ContextCompactionMiddleware` / `CacheStatsEnrichingChatClient` / `SkillPrerequisiteMiddleware` wrappers (the last enforces multi-skill prerequisites) → `OfferedToolsGuardMiddleware` (runs none of a reply's calls when any names a tool the model was not offered) → `UseDistributedCache` last
 4. Wires tools and context providers
 5. Returns a ready-to-use agent
 
@@ -308,9 +308,12 @@ Application.AI.Common/
 │   ├── CacheStatsEnrichingChatClient.cs # Optional chat-client wrapper
 │   ├── ContextCompactionMiddleware.cs # Optional chat-client wrapper (opt-in compaction)
 │   ├── ObservabilityMiddleware.cs     # Chat client middleware: tracks LLM calls
+│   ├── OfferedToolsGuardMiddleware.cs # Stops calls to tools the model was not offered
 │   ├── SkillPrerequisiteMiddleware.cs # Enforces skill prerequisite ordering per-turn
 │   ├── ToolCallEvidenceObserver.cs    # Chat client middleware: observes tool calls
-│   └── ToolDiagnosticsMiddleware.cs   # Chat client middleware: logs tool usage
+│   ├── ToolDiagnosticsMiddleware.cs   # Chat client middleware: logs tool usage
+│   ├── TurnTokenCeilingMiddleware.cs  # Removes tools once a message spends its token budget
+│   └── TurnTokenScopeMiddleware.cs    # Opens or joins the message's token total
 ├── Models/
 │   ├── Context/ContextModels.cs       # Token allocation, budget status
 │   ├── SkillPrerequisiteMap.cs        # Prerequisite graph with cycle detection

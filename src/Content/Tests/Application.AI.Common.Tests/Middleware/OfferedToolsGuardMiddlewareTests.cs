@@ -91,6 +91,36 @@ public sealed class OfferedToolsGuardMiddlewareTests
         runs.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetResponseAsync_OneReplyCallsAnOfferedAndAWithheldTool_RunsNeitherAndSendsNoUnansweredCall(
+        bool streaming)
+    {
+        // Arrange: running only the offered call would send the model a call with no result, which providers reject.
+        var runs = new List<string>();
+        var model = new StrictModel(Offered, Withheld);
+        var client = model.AsBuilder()
+            .UseFunctionInvocation()
+            .Use(inner => new WithholdingClient(inner, Withheld))
+            .Use(inner => new OfferedToolsGuardMiddleware(inner))
+            .Build();
+        var options = new ChatOptions
+        {
+            Tools =
+            [
+                AIFunctionFactory.Create(() => { runs.Add(Offered); return "ok"; }, Offered),
+                AIFunctionFactory.Create(() => { runs.Add(Withheld); return "ok"; }, Withheld)
+            ]
+        };
+
+        // Act
+        await CallsAsync(client, streaming, options);
+
+        // Assert
+        runs.Should().BeEmpty();
+    }
+
     private static ChatOptions OptionsOffering(string toolName) => new()
     {
         Tools = [AIFunctionFactory.Create(() => "ok", toolName)]
@@ -122,6 +152,62 @@ public sealed class OfferedToolsGuardMiddlewareTests
             if (sent?.Tools is not null)
                 sent.Tools = [.. sent.Tools.Where(t => t.Name != withheld)];
             return base.GetResponseAsync(messages, sent, cancellationToken);
+        }
+
+        public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            var sent = options?.Clone();
+            if (sent?.Tools is not null)
+                sent.Tools = [.. sent.Tools.Where(t => t.Name != withheld)];
+            return base.GetStreamingResponseAsync(messages, sent, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// A model whose first reply calls each named tool, each streamed as its own update, and which then refuses any
+    /// request holding a call with no result, as the OpenAI and Anthropic APIs do.
+    /// </summary>
+    private sealed class StrictModel(params string[] toolNames) : IChatClient
+    {
+        private int _requests;
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            RefuseUnansweredCalls(messages);
+            return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, NextContents())));
+        }
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            RefuseUnansweredCalls(messages);
+            foreach (var content in NextContents())
+            {
+                await Task.Yield();
+                yield return new ChatResponseUpdate(ChatRole.Assistant, [content]) { MessageId = "reply" };
+            }
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose() { }
+
+        private List<AIContent> NextContents() =>
+            _requests++ == 0
+                ? [.. toolNames.Select((name, i) => (AIContent)new FunctionCallContent($"call-{i}", name))]
+                : [new TextContent("done")];
+
+        private static void RefuseUnansweredCalls(IEnumerable<ChatMessage> messages)
+        {
+            var contents = messages.SelectMany(m => m.Contents).ToList();
+            var answered = contents.OfType<FunctionResultContent>().Select(r => r.CallId).ToHashSet();
+            var unanswered = contents.OfType<FunctionCallContent>().FirstOrDefault(c => !answered.Contains(c.CallId));
+            if (unanswered is not null)
+                throw new InvalidOperationException($"400: tool call {unanswered.CallId} has no result.");
         }
     }
 }

@@ -4,8 +4,8 @@ using Microsoft.Extensions.AI;
 namespace Application.AI.Common.Middleware;
 
 /// <summary>
-/// Stops the tool loop from running a call to a function the model was not offered on that call. It marks such a
-/// call informational, which the loop does not run.
+/// Stops the tool loop from running a call to a function the model was not offered on that call. When any call in a
+/// reply names such a function, it marks every call in that reply informational, which the loop does not run.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -15,6 +15,13 @@ namespace Application.AI.Common.Middleware;
 /// from a name it saw earlier. This guard closes that for every such middleware at once: it sits last before the
 /// response cache, sees the options that actually go to the model, and marks each call to a function those options
 /// do not offer.
+/// </para>
+/// <para>
+/// It marks the whole reply, not only the bad call. The loop never writes a result for an informational call, so if it
+/// ran the other calls and went round again, the next request would carry a call with no result, which providers
+/// reject. Marking every call ends the loop instead, as the loop's own handling of an unknown function did. When the
+/// reply streams, the updates that carry calls are held back until the reply is complete, so the decision covers every
+/// call before the loop sees any of them.
 /// </para>
 /// <para>
 /// Only functions are guarded (<see cref="AIFunctionDeclaration"/>): a tool the provider runs itself does not come back
@@ -39,8 +46,7 @@ public sealed class OfferedToolsGuardMiddleware : DelegatingChatClient
     {
         var offered = OfferedFunctions(options);
         var response = await base.GetResponseAsync(messages, options, cancellationToken);
-        foreach (var message in response.Messages)
-            MarkCallsNotOffered(message.Contents, offered);
+        StopReplyIfAnyCallNotOffered(response.Messages.SelectMany(m => m.Contents), offered);
         return response;
     }
 
@@ -51,11 +57,18 @@ public sealed class OfferedToolsGuardMiddleware : DelegatingChatClient
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var offered = OfferedFunctions(options);
+        var heldBack = new List<ChatResponseUpdate>();
         await foreach (var update in base.GetStreamingResponseAsync(messages, options, cancellationToken))
         {
-            MarkCallsNotOffered(update.Contents, offered);
-            yield return update;
+            if (update.Contents.OfType<FunctionCallContent>().Any())
+                heldBack.Add(update);
+            else
+                yield return update;
         }
+
+        StopReplyIfAnyCallNotOffered(heldBack.SelectMany(u => u.Contents), offered);
+        foreach (var update in heldBack)
+            yield return update;
     }
 
     private static HashSet<string> OfferedFunctions(ChatOptions? options) =>
@@ -63,12 +76,13 @@ public sealed class OfferedToolsGuardMiddleware : DelegatingChatClient
             ? tools.OfType<AIFunctionDeclaration>().Select(t => t.Name).ToHashSet(StringComparer.Ordinal)
             : [];
 
-    private static void MarkCallsNotOffered(IList<AIContent> contents, HashSet<string> offered)
+    private static void StopReplyIfAnyCallNotOffered(IEnumerable<AIContent> contents, HashSet<string> offered)
     {
-        foreach (var call in contents.OfType<FunctionCallContent>())
-        {
-            if (!offered.Contains(call.Name))
-                call.InformationalOnly = true;
-        }
+        var calls = contents.OfType<FunctionCallContent>().ToList();
+        if (calls.TrueForAll(call => offered.Contains(call.Name)))
+            return;
+
+        foreach (var call in calls)
+            call.InformationalOnly = true;
     }
 }
