@@ -20,7 +20,7 @@ namespace Application.AI.Common.Tests.Middleware;
 /// </summary>
 /// <remarks>
 /// Each test composes the pipeline the way the agent factory does: the scope outermost, the library's tool loop
-/// next, the ceiling directly below it.
+/// next, the ceiling directly below it, and the guard that stops a call to a withheld tool at the bottom.
 /// </remarks>
 public sealed class TurnTokenCeilingMiddlewareTests
 {
@@ -283,6 +283,7 @@ public sealed class TurnTokenCeilingMiddlewareTests
             .UseFunctionInvocation(configure: c => c.MaximumIterationsPerRequest = 40)
             .Use(client => new TurnTokenCeilingMiddleware(
                 client, ceiling, logger ?? new CapturingLogger<TurnTokenCeilingMiddleware>(), agentName))
+            .Use(client => new OfferedToolsGuardMiddleware(client))
             .Build();
 
     private static async Task<string> RunTurnAsync(IChatClient client, bool streaming, ChatOptions? options = null)

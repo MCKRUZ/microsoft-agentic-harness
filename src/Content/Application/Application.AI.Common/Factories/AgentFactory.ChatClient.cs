@@ -191,10 +191,10 @@ public partial class AgentFactory
                 limits.MaxTurnTokens,
                 _loggerFactory.CreateLogger<Middleware.TurnTokenCeilingMiddleware>(),
                 agentContext.Name))
-            // Under the tool loop (only the ceiling sits between), so a scored turn that fails partway still shows every
-            // call the model asked for and every result it was sent. It passes everything on unchanged, including the
-            // service lookup above. The ceiling, and the prerequisite middleware further down, mark a call they will not
-            // let run as informational; this observer keeps the same call objects, so it records that mark too.
+            // Under the tool loop (only the ceiling, which changes no messages, sits between), so a scored turn that
+            // fails partway still shows every call the model asked for and every result it was sent. It passes
+            // everything on unchanged, including the service lookup above. It keeps the call objects themselves, so a
+            // call the guard below marks informational (not run) is recorded with that mark.
             .Use(inner => new Middleware.ToolCallEvidenceObserver(inner))
             .UseOpenTelemetry(configure: c => c.EnableSensitiveData = captureSensitive)
             .Use(inner => new Middleware.ObservabilityMiddleware(
@@ -255,6 +255,11 @@ public partial class AgentFactory
                     inner, _completionTracker, prereqMap, conversationId,
                     _loggerFactory.CreateLogger<Middleware.SkillPrerequisiteMiddleware>()));
         }
+
+        // Last before the cache, so it sees the tools that actually go to the model: a call to a function the model was
+        // not offered on this call (withheld by the ceiling or by unmet prerequisites above) is marked informational,
+        // and the tool loop, which matches calls against its own full tool list, does not run it.
+        chatClientBuilder = chatClientBuilder.Use(inner => new Middleware.OfferedToolsGuardMiddleware(inner));
 
         // Every cached response expires (#901): the caching client sets no expiry of its own. And every cached response
         // belongs to the caller who wrote it: the caching client keys on the conversation alone, so without the scoping

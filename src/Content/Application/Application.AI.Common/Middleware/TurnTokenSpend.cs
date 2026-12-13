@@ -1,3 +1,5 @@
+using Application.AI.Common.Services;
+
 namespace Application.AI.Common.Middleware;
 
 /// <summary>
@@ -14,8 +16,13 @@ namespace Application.AI.Common.Middleware;
 /// <para>
 /// It is ambient (<see cref="AsyncLocal{T}"/>) rather than passed in <c>ChatOptions</c> so that a helper agent run
 /// inside a tool finds its parent's total and spends from it: the parent's tool call flows its execution context into
-/// the helper, while a fresh <c>ChatOptions</c> carries nothing across. A value published inside an async method does
-/// not flow back out to its caller, so two messages run one after the other never share a total.
+/// the helper, while a fresh <c>ChatOptions</c> carries nothing across. Each publication is scoped
+/// (<see cref="Begin"/>), so two messages run one after the other never share a total.
+/// </para>
+/// <para>
+/// It is not <c>LlmUsageCapture</c>, the per-turn usage record the turn handlers report from: that one is set only by
+/// some handlers and replaced for each delegated helper, so it holds no live total a helper shares with its parent.
+/// The two can differ, as they count cache reads differently.
 /// </para>
 /// </remarks>
 public sealed class TurnTokenSpend
@@ -46,6 +53,8 @@ public sealed class TurnTokenSpend
     /// <returns><see langword="true"/> the first time only.</returns>
     public bool TryMarkCeilingReported() => Interlocked.Exchange(ref _ceilingReported, 1) == 0;
 
-    /// <summary>Publishes <paramref name="spend"/> as <see cref="Current"/> for the rest of the calling flow.</summary>
-    internal static void Publish(TurnTokenSpend spend) => Ambient.Value = spend;
+    /// <summary>Publishes <paramref name="spend"/> as <see cref="Current"/> until the returned handle is disposed.</summary>
+    /// <param name="spend">The total to publish.</param>
+    /// <returns>A handle that restores the previous total.</returns>
+    internal static IDisposable Begin(TurnTokenSpend spend) => AmbientScope.Begin(Ambient, spend);
 }

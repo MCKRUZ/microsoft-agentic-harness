@@ -28,10 +28,8 @@ public sealed class TurnTokenScopeMiddleware : DelegatingChatClient
         ChatOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        // Async on purpose: an async method's changes to its execution context are undone when it returns, so the
-        // total does not leak into the caller's next message. A synchronous pass-through would leak it.
-        TurnTokenSpend.Publish(TurnTokenSpend.Current ?? new TurnTokenSpend());
-        return await base.GetResponseAsync(messages, options, cancellationToken);
+        using (TurnTokenSpend.Begin(TurnTokenSpend.Current ?? new TurnTokenSpend()))
+            return await base.GetResponseAsync(messages, options, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -41,13 +39,14 @@ public sealed class TurnTokenScopeMiddleware : DelegatingChatClient
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var spend = TurnTokenSpend.Current ?? new TurnTokenSpend();
-        TurnTokenSpend.Publish(spend);
         await using var updates = base.GetStreamingResponseAsync(messages, options, cancellationToken)
             .GetAsyncEnumerator(cancellationToken);
         while (true)
         {
-            TurnTokenSpend.Publish(spend);
-            if (!await updates.MoveNextAsync())
+            bool hasNext;
+            using (TurnTokenSpend.Begin(spend))
+                hasNext = await updates.MoveNextAsync();
+            if (!hasNext)
                 yield break;
             yield return updates.Current;
         }

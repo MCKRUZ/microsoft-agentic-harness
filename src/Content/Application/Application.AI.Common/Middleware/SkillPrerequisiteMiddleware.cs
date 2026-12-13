@@ -14,9 +14,8 @@ namespace Application.AI.Common.Middleware;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Positioned in the chat client pipeline below the tool loop, as the last middleware before the distributed
-/// cache. Each call to the LLM re-evaluates prerequisite
-/// state, so tools can unlock mid-turn as prerequisites complete.
+/// Positioned in the chat client pipeline below the tool loop. Each call to the LLM re-evaluates prerequisite state,
+/// so tools can unlock mid-turn as prerequisites complete.
 /// </para>
 /// <para>
 /// A skill is considered complete when:
@@ -34,8 +33,9 @@ namespace Application.AI.Common.Middleware;
 /// </para>
 /// <para>
 /// This middleware sits below the tool loop, which matches each call against its own tool list, not against the
-/// tools sent here. So a call to a withheld tool, which the model can name because it saw it earlier, is marked
-/// informational; otherwise the loop would run it and the prerequisite would not hold.
+/// tools sent here. A call to a withheld tool, which the model can name because it saw it earlier, is therefore
+/// stopped further down, by <see cref="OfferedToolsGuardMiddleware"/>; such a call gets no result, so it never
+/// completes a skill here.
 /// </para>
 /// </remarks>
 public sealed class SkillPrerequisiteMiddleware : DelegatingChatClient
@@ -48,6 +48,7 @@ public sealed class SkillPrerequisiteMiddleware : DelegatingChatClient
     // The completion-tool calls in the model's last reply through this middleware, by call id: the loop's next call
     // carries their results if it ran them.
     private readonly ConcurrentDictionary<string, string> _pendingCompletionCalls = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _completionTools;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SkillPrerequisiteMiddleware"/> class.
@@ -71,6 +72,10 @@ public sealed class SkillPrerequisiteMiddleware : DelegatingChatClient
         _map = map;
         _conversationId = conversationId;
         _logger = logger;
+        _completionTools = map.Skills.Values
+            .Select(entry => entry.CompletionTool)
+            .OfType<string>()
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <inheritdoc />
@@ -79,16 +84,10 @@ public sealed class SkillPrerequisiteMiddleware : DelegatingChatClient
         ChatOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        var history = messages as IList<ChatMessage> ?? messages.ToList();
-        DetectCompletions(history);
-        var blockedTools = GetBlockedToolNames();
-        options = FilterBlockedTools(options, blockedTools);
-
-        var response = await base.GetResponseAsync(history, options, cancellationToken);
-
+        var (history, sent) = Prepare(messages, options);
+        var response = await base.GetResponseAsync(history, sent, cancellationToken);
         foreach (var message in response.Messages)
-            ObserveReply(message.Contents, blockedTools);
-
+            RememberCompletionCalls(message.Contents);
         return response;
     }
 
@@ -98,40 +97,43 @@ public sealed class SkillPrerequisiteMiddleware : DelegatingChatClient
         ChatOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        var history = messages as IList<ChatMessage> ?? messages.ToList();
-        DetectCompletions(history);
-        var blockedTools = GetBlockedToolNames();
-        options = FilterBlockedTools(options, blockedTools);
-
-        await foreach (var chunk in base.GetStreamingResponseAsync(history, options, cancellationToken))
+        var (history, sent) = Prepare(messages, options);
+        await foreach (var chunk in base.GetStreamingResponseAsync(history, sent, cancellationToken))
         {
-            ObserveReply(chunk.Contents, blockedTools);
+            RememberCompletionCalls(chunk.Contents);
             yield return chunk;
         }
     }
 
     /// <summary>
-    /// Marks the calls a reply makes to withheld tools as informational, so the tool loop does not run them, and
-    /// remembers the completion-tool calls it may run.
+    /// Records the skills whose completion tool has just run, then withholds the tools of skills still waiting on a
+    /// prerequisite. In that order, so a skill that just completed unlocks its dependents on this same call.
     /// </summary>
-    private void ObserveReply(IList<AIContent> contents, HashSet<string> blockedTools)
+    private (IList<ChatMessage> History, ChatOptions? Options) Prepare(
+        IEnumerable<ChatMessage> messages, ChatOptions? options)
+    {
+        var history = messages as IList<ChatMessage> ?? messages.ToList();
+        DetectCompletions(history);
+        return (history, FilterBlockedTools(options));
+    }
+
+    /// <summary>Remembers the completion-tool calls in a reply that the tool loop may run.</summary>
+    private void RememberCompletionCalls(IList<AIContent> contents)
     {
         foreach (var call in contents.OfType<FunctionCallContent>())
         {
-            if (blockedTools.Contains(call.Name))
-                call.InformationalOnly = true;
-            else if (!string.IsNullOrEmpty(call.CallId) && IsCompletionTool(call.Name))
+            if (!string.IsNullOrEmpty(call.CallId) && _completionTools.Contains(call.Name))
                 _pendingCompletionCalls[call.CallId] = call.Name;
         }
     }
 
-    private bool IsCompletionTool(string toolName) =>
-        _map.Skills.Values.Any(entry =>
-            string.Equals(entry.CompletionTool, toolName, StringComparison.OrdinalIgnoreCase));
-
-    private ChatOptions? FilterBlockedTools(ChatOptions? options, HashSet<string> blockedTools)
+    private ChatOptions? FilterBlockedTools(ChatOptions? options)
     {
-        if (options?.Tools is not { Count: > 0 } || blockedTools.Count == 0)
+        if (options?.Tools is not { Count: > 0 })
+            return options;
+
+        var blockedTools = GetBlockedToolNames();
+        if (blockedTools.Count == 0)
             return options;
 
         var filtered = options.Tools.Where(t => !blockedTools.Contains(t.Name)).ToList();

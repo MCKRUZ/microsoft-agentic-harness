@@ -18,8 +18,9 @@ namespace Application.AI.Common.Middleware;
 /// Sits directly below the function-invoking client, where it sees each model call of the loop. Removing the tools is
 /// what that client itself does on its last round (<c>PrepareOptionsForLastIteration</c>): it drops every
 /// <see cref="AIFunctionDeclaration"/>, keeps tools the provider runs itself, and clears the tool mode when nothing is
-/// left. The loop then ends the ordinary way, with an answer and no error. A tool call the model makes anyway is
-/// marked informational and not run. The caller's <see cref="ChatOptions"/> is never changed; a copy is sent.
+/// left. The loop then ends the ordinary way, with an answer and no error. A tool call the model makes anyway is not
+/// run: <see cref="OfferedToolsGuardMiddleware"/> marks it. The caller's <see cref="ChatOptions"/> is never changed;
+/// a copy is sent.
 /// </para>
 /// <para>
 /// A call counts the tokens <see cref="UsageDetailsExtensions.TotalTokens"/> reads from its reported usage: the
@@ -73,9 +74,6 @@ public sealed class TurnTokenCeilingMiddleware : DelegatingChatClient
         var sent = WithinCeiling(spend, options);
         var response = await base.GetResponseAsync(messages, sent, cancellationToken);
         spend?.Add(response.Usage.TotalTokens());
-        if (!ReferenceEquals(sent, options))
-            foreach (var message in response.Messages)
-                MarkCallsNotToRun(message.Contents);
         return response;
     }
 
@@ -93,25 +91,8 @@ public sealed class TurnTokenCeilingMiddleware : DelegatingChatClient
             // consumer that stops reading early still leaves the total right.
             foreach (var usage in update.Contents.OfType<UsageContent>())
                 spend?.Add(usage.Details.TotalTokens());
-            if (!ReferenceEquals(sent, options))
-                MarkCallsNotToRun(update.Contents);
             yield return update;
         }
-    }
-
-    /// <summary>
-    /// Marks the tool calls in a reply to a call sent without its tools as informational, so the tool loop does not
-    /// run them.
-    /// </summary>
-    /// <remarks>
-    /// The tool loop checks a call against its own tool list, not the one this middleware sent, so a model that asks
-    /// for a tool it was not offered would otherwise have the call run and the loop go on. The library treats its own
-    /// last round the same way: it does not run calls made then.
-    /// </remarks>
-    private static void MarkCallsNotToRun(IList<AIContent> contents)
-    {
-        foreach (var call in contents.OfType<FunctionCallContent>())
-            call.InformationalOnly = true;
     }
 
     /// <summary>The options to send: unchanged below the ceiling, a copy without function tools at or above it.</summary>
@@ -126,9 +107,16 @@ public sealed class TurnTokenCeilingMiddleware : DelegatingChatClient
 
         ReportOnce(spend);
         var copy = options.Clone();
-        copy.Tools = remaining.Count > 0 ? remaining : null;
-        if (remaining.Count == 0)
+        if (remaining.Count > 0)
+        {
+            copy.Tools = remaining;
+        }
+        else
+        {
+            copy.Tools = null;
             copy.ToolMode = null;
+        }
+
         return copy;
     }
 

@@ -2,6 +2,7 @@ using Application.AI.Common.Interfaces.Skills;
 using Application.AI.Common.Middleware;
 using Application.AI.Common.Models;
 using Application.AI.Common.Services.Skills;
+using Application.AI.Common.Tests.Fakes;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -169,7 +170,7 @@ public sealed class SkillPrerequisiteMiddlewareTests
         // Arrange: "deploy" waits on "validate", so deploy_exec is withheld. The model asks for it anyway, by a name
         // it could have seen earlier. The tool loop matches calls against its own tool list, which still has it.
         var runs = new List<string>();
-        var model = new ScriptedModel("deploy_exec");
+        var model = ModelCalling("deploy_exec");
         var client = ToolLoop(model, ValidateThenDeploy(), new InMemorySkillCompletionTracker());
 
         // Act
@@ -186,7 +187,7 @@ public sealed class SkillPrerequisiteMiddlewareTests
     {
         // Arrange
         var runs = new List<string>();
-        var model = new ScriptedModel("check", "deploy_exec");
+        var model = ModelCalling("check", "deploy_exec");
         var client = ToolLoop(model, ValidateThenDeploy(), new InMemorySkillCompletionTracker());
 
         // Act
@@ -205,7 +206,7 @@ public sealed class SkillPrerequisiteMiddlewareTests
         // model asks for then. The model asks for the completion tool on that call.
         var runs = new List<string>();
         var tracker = new InMemorySkillCompletionTracker();
-        var model = new ScriptedModel("read_docs", "check");
+        var model = ModelCalling("read_docs", "check");
         var client = ToolLoop(model, ValidateThenDeploy(), tracker, maxRounds: 1);
 
         // Act
@@ -305,6 +306,15 @@ public sealed class SkillPrerequisiteMiddlewareTests
 
     // --- Helpers ---
 
+    /// <summary>A model that asks for the named tools in order, one per call, whether or not it was offered them, then answers.</summary>
+    private static FakeChatClient ModelCalling(params string[] toolNames)
+    {
+        var model = new FakeChatClient().WithDefaultResponse("done");
+        for (var i = 0; i < toolNames.Length; i++)
+            model.EnqueueResponseWithToolCall(toolNames[i], $"call-{i}");
+        return model;
+    }
+
     /// <summary>The conversation after the loop ran the reply's tool call: the call, then its result.</summary>
     private static ChatMessage[] WithResultFor(ChatResponse reply)
     {
@@ -328,8 +338,8 @@ public sealed class SkillPrerequisiteMiddlewareTests
     };
 
     /// <summary>
-    /// The library's tool loop above the middleware. The agent factory puts other middlewares between them; none of
-    /// them changes tools or calls.
+    /// The library's tool loop above the middleware and the guard below it, as the agent factory composes them. The
+    /// factory puts other middlewares between them; none of them changes tools or calls.
     /// </summary>
     private static IChatClient ToolLoop(
         IChatClient model, SkillPrerequisiteMap map, ISkillCompletionTracker tracker, int maxRounds = 40) =>
@@ -341,6 +351,7 @@ public sealed class SkillPrerequisiteMiddlewareTests
             })
             .Use(inner => new SkillPrerequisiteMiddleware(
                 inner, tracker, map, "conv1", NullLogger<SkillPrerequisiteMiddleware>.Instance))
+            .Use(inner => new OfferedToolsGuardMiddleware(inner))
             .Build();
 
     private static async Task RunAsync(IChatClient client, bool streaming, ChatOptions options)
@@ -394,37 +405,6 @@ public sealed class SkillPrerequisiteMiddlewareTests
             new FunctionCallContent(Guid.NewGuid().ToString(), toolName)
         ]);
         return new ChatResponse([message]);
-    }
-
-    /// <summary>
-    /// A model that asks for the named tools in order, one per call, whether or not it was offered them, then answers.
-    /// </summary>
-    private sealed class ScriptedModel(params string[] toolCalls) : IChatClient
-    {
-        private int _next;
-
-        public Task<ChatResponse> GetResponseAsync(
-            IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
-        {
-            AIContent content = _next < toolCalls.Length
-                ? new FunctionCallContent($"call-{_next}", toolCalls[_next++])
-                : new TextContent("done");
-            return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, [content])));
-        }
-
-        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
-            IEnumerable<ChatMessage> messages,
-            ChatOptions? options = null,
-            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
-        {
-            var response = await GetResponseAsync(messages, options, cancellationToken);
-            foreach (var update in response.ToChatResponseUpdates())
-                yield return update;
-        }
-
-        public void Dispose() { }
-
-        public object? GetService(Type serviceType, object? serviceKey = null) => null;
     }
 
     /// <summary>
