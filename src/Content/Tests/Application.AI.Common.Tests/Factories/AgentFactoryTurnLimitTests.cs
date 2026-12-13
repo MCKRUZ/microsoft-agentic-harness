@@ -24,7 +24,7 @@ namespace Application.AI.Common.Tests.Factories;
 /// <see cref="AgentFrameworkConfig.MaxToolRoundsPerRequest"/>. It used to be a hidden, fixed 5, so an agent
 /// working through a longer task was cut off with no warning.
 /// </summary>
-public sealed class AgentFactoryToolRoundLimitTests
+public sealed class AgentFactoryTurnLimitTests
 {
     [Theory]
     [InlineData(2)]

@@ -431,10 +431,11 @@ skills: [data-gathering, analysis, code-reviewer]
                         <div class="callout-body">
                             <div class="callout-title">Two budgets: per-turn vs whole-conversation</div>
                             <p style="margin: 0">
-                                The per-turn ceiling is <code>ITokenBudgetTracker</code> (scoped, enforced by
-                                <code>TokenBudgetBehavior</code>), seeded from
-                                <code>AppConfig:AI:AgentFramework:DefaultTokenBudget</code> (default
-                                <strong>200,000</strong> tokens). A separate <code>IConversationBudgetTracker</code>
+                                The per-turn ceiling is <code>AppConfig:AI:AgentFramework:DefaultTokenBudget</code>
+                                (default <strong>200,000</strong> tokens). <code>TokenBudgetBehavior</code> checks it
+                                against an estimate before the turn starts, and the agent's tool loop enforces it while
+                                the turn runs: once the message has spent it, the tools are removed and the agent
+                                answers. A separate <code>IConversationBudgetTracker</code>
                                 (a singleton) enforces a <em>cross-turn</em> ceiling for the whole conversation
                                 (<code>ConversationTokenBudget</code>, default <strong>1,000,000</strong>
                                 tokens) and gracefully breaks the loop when a long session runs out. If a run stops cleanly after many turns, that's

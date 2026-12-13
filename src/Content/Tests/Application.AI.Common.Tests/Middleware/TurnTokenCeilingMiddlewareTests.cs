@@ -30,7 +30,7 @@ public sealed class TurnTokenCeilingMiddlewareTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Turn_BelowTheCeiling_EveryCallKeepsItsTools(bool streaming)
+    public async Task GetResponseAsync_BelowTheCeiling_EveryCallKeepsItsTools(bool streaming)
     {
         // Arrange
         var inner = new ScriptedToolClient(toolCallsBeforeAnswer: 2, inputTokens: 10, outputTokens: 5);
@@ -47,7 +47,7 @@ public sealed class TurnTokenCeilingMiddlewareTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Turn_ReachesTheCeiling_NextCallHasNoFunctionToolsAndTheTurnEndsWithAnAnswer(bool streaming)
+    public async Task GetResponseAsync_ReachesTheCeiling_NextCallHasNoFunctionToolsAndTheTurnEndsWithAnAnswer(bool streaming)
     {
         // Arrange: the model would call the tool forever; each call costs 600 tokens against a 1,000 ceiling.
         var inner = new ScriptedToolClient(toolCallsBeforeAnswer: int.MaxValue, inputTokens: 500, outputTokens: 100);
@@ -64,7 +64,7 @@ public sealed class TurnTokenCeilingMiddlewareTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Turn_ModelAsksForAToolAfterItsToolsWereRemoved_TheCallIsNotRun(bool streaming)
+    public async Task GetResponseAsync_ModelAsksForAToolAfterItsToolsWereRemoved_TheCallIsNotRun(bool streaming)
     {
         // Arrange: a model that ignores what it was sent and asks for the tool every time. The tool loop checks calls
         // against its own tool list, so without the ceiling marking the call it would run until the round limit.
@@ -87,7 +87,7 @@ public sealed class TurnTokenCeilingMiddlewareTests
     [Theory]
     [InlineData(600, 0)]
     [InlineData(0, 600)]
-    public async Task Turn_CountsBothInputAndOutputTokens(int inputTokens, int outputTokens)
+    public async Task GetResponseAsync_CountsBothInputAndOutputTokens(int inputTokens, int outputTokens)
     {
         // Arrange
         var inner = new ScriptedToolClient(int.MaxValue, inputTokens, outputTokens);
@@ -101,7 +101,7 @@ public sealed class TurnTokenCeilingMiddlewareTests
     }
 
     [Fact]
-    public async Task Turn_ReachesTheCeiling_LeavesTheCallersOptionsUntouched()
+    public async Task GetResponseAsync_ReachesTheCeiling_LeavesTheCallersOptionsUntouched()
     {
         // Arrange
         var inner = new ScriptedToolClient(int.MaxValue, inputTokens: 2_000, outputTokens: 0);
@@ -117,7 +117,7 @@ public sealed class TurnTokenCeilingMiddlewareTests
     }
 
     [Fact]
-    public async Task Turn_ReachesTheCeiling_KeepsToolsThatAreNotFunctions()
+    public async Task GetResponseAsync_ReachesTheCeiling_KeepsToolsThatAreNotFunctions()
     {
         // Arrange: a hosted tool runs on the provider's side and never adds a round to this loop.
         var inner = new ScriptedToolClient(int.MaxValue, inputTokens: 2_000, outputTokens: 0);
@@ -136,7 +136,7 @@ public sealed class TurnTokenCeilingMiddlewareTests
     }
 
     [Fact]
-    public async Task Turn_ReachesTheCeilingWithOnlyFunctionTools_ClearsTheToolMode()
+    public async Task GetResponseAsync_ReachesTheCeilingWithOnlyFunctionTools_ClearsTheToolMode()
     {
         // Arrange
         var inner = new ScriptedToolClient(int.MaxValue, inputTokens: 2_000, outputTokens: 0);
@@ -153,7 +153,7 @@ public sealed class TurnTokenCeilingMiddlewareTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Turn_ReachesTheCeiling_WarnsOnceNamingTheAgent(bool streaming)
+    public async Task GetResponseAsync_ReachesTheCeiling_WarnsOnceNamingTheAgent(bool streaming)
     {
         // Arrange: one warning per message, however many calls the message makes after the ceiling binds.
         var agentName = NewAgentName();
@@ -172,7 +172,7 @@ public sealed class TurnTokenCeilingMiddlewareTests
     [Theory]
     [InlineData(true, 1)]
     [InlineData(false, 0)]
-    public async Task Turn_CountsAMessageOnlyWhenItReachesTheCeiling(bool reachesCeiling, long expected)
+    public async Task GetResponseAsync_CountsAMessageOnlyWhenItReachesTheCeiling(bool reachesCeiling, long expected)
     {
         // Arrange: the counter is process-wide, so measurements are matched on an agent name no other test uses.
         var agentName = NewAgentName();
@@ -188,8 +188,10 @@ public sealed class TurnTokenCeilingMiddlewareTests
         Interlocked.Read(ref counted).Should().Be(expected);
     }
 
-    [Fact]
-    public async Task HelperRunInsideATool_SpendsFromTheParentsTurn()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetResponseAsync_HelperRunInsideATool_SpendsFromTheParentsTurn(bool streaming)
     {
         // Arrange: the parent's tool runs a helper agent whose one call costs 2,000 tokens. The helper's spend is
         // part of what the user's message costs, so the parent's next call must go out without tools.
@@ -203,16 +205,16 @@ public sealed class TurnTokenCeilingMiddlewareTests
         var parent = Pipeline(parentInner, ceiling: 1_000, NewAgentName());
 
         // Act
-        await parent.GetResponseAsync(
-            [new ChatMessage(ChatRole.User, "go")],
-            new ChatOptions { Tools = [helperTool], ToolMode = ChatToolMode.Auto });
+        await RunTurnAsync(parent, streaming, new ChatOptions { Tools = [helperTool], ToolMode = ChatToolMode.Auto });
 
         // Assert
         parentInner.Calls.Select(call => call.HadFunctionTools).Should().Equal(true, false);
     }
 
-    [Fact]
-    public async Task TwoMessagesInARow_DoNotShareASpend()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetResponseAsync_TwoMessagesInARow_DoNotShareASpend(bool streaming)
     {
         // Arrange: the first message spends 900 of 1,000. If the second message inherited that, its first tool call
         // (200 more) would push it over and its second call would lose its tools. Both calls are made from this one
@@ -220,23 +222,49 @@ public sealed class TurnTokenCeilingMiddlewareTests
         var agentName = NewAgentName();
         var first = new ScriptedToolClient(toolCallsBeforeAnswer: 0, inputTokens: 900, outputTokens: 0);
         var second = new ScriptedToolClient(toolCallsBeforeAnswer: 1, inputTokens: 200, outputTokens: 0);
-        await Pipeline(first, ceiling: 1_000, agentName)
-            .GetResponseAsync([new ChatMessage(ChatRole.User, "first")], OptionsWithTheTool());
+        await RunTurnAsync(Pipeline(first, ceiling: 1_000, agentName), streaming);
 
         // Act
-        await Pipeline(second, ceiling: 1_000, agentName)
-            .GetResponseAsync([new ChatMessage(ChatRole.User, "second")], OptionsWithTheTool());
+        await RunTurnAsync(Pipeline(second, ceiling: 1_000, agentName), streaming);
 
         // Assert
         second.Calls.Should().HaveCount(2).And.OnlyContain(call => call.HadFunctionTools);
     }
 
     [Fact]
+    public async Task GetResponseAsync_HelperAndParentBothReachTheCeiling_WarnsOncePerMessage()
+    {
+        // Arrange: the helper's first call spends 2,000 of the shared 1,000, so its second call binds the ceiling;
+        // the parent's next call binds it again. Both share the message's total, and the message warns once.
+        var logger = new CapturingLogger<TurnTokenCeilingMiddleware>();
+        var helperInner = new ScriptedToolClient(toolCallsBeforeAnswer: 1, inputTokens: 2_000, outputTokens: 0);
+        var helper = Pipeline(helperInner, ceiling: 1_000, NewAgentName(), logger);
+        var helperTool = AIFunctionFactory.Create(
+            async () => (await helper.GetResponseAsync(
+                [new ChatMessage(ChatRole.User, "help")], OptionsWithTheTool())).Text,
+            ToolName,
+            "asks a helper");
+        var parentInner = new ScriptedToolClient(int.MaxValue, inputTokens: 10, outputTokens: 0);
+        var parent = Pipeline(parentInner, ceiling: 1_000, NewAgentName(), logger);
+
+        // Act
+        await RunTurnAsync(parent, streaming: false, new ChatOptions { Tools = [helperTool], ToolMode = ChatToolMode.Auto });
+
+        // Assert
+        logger.Entries.Count(e => e.Level == LogLevel.Warning && e.Message.Contains("token ceiling")).Should().Be(1);
+    }
+
+    [Fact]
     public void Ctor_CeilingNotPositive_Throws()
     {
-        var act = () => new TurnTokenCeilingMiddleware(
-            new ScriptedToolClient(0, 0, 0), 0, new CapturingLogger<TurnTokenCeilingMiddleware>());
+        // Arrange
+        var inner = new ScriptedToolClient(0, 0, 0);
 
+        // Act
+        var act = () => new TurnTokenCeilingMiddleware(
+            inner, 0, new CapturingLogger<TurnTokenCeilingMiddleware>(), NewAgentName());
+
+        // Assert
         act.Should().Throw<ArgumentOutOfRangeException>();
     }
 
@@ -329,9 +357,9 @@ public sealed class TurnTokenCeilingMiddlewareTests
             {
                 Usage = new UsageDetails
                 {
+                    // No total, as the Claude client reports usage: the parts must be added up.
                     InputTokenCount = inputTokens,
-                    OutputTokenCount = outputTokens,
-                    TotalTokenCount = inputTokens + outputTokens
+                    OutputTokenCount = outputTokens
                 }
             });
         }

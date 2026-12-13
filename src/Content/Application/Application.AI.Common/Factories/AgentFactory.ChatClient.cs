@@ -191,9 +191,9 @@ public partial class AgentFactory
                 limits.MaxTurnTokens,
                 _loggerFactory.CreateLogger<Middleware.TurnTokenCeilingMiddleware>(),
                 agentContext.Name))
-            // Under the tool loop (only the ceiling, which changes no messages, sits between), so a scored turn that
-            // fails partway still shows every call the model asked for and every result it was sent. It passes
-            // everything on unchanged, including the service lookup above.
+            // Under the tool loop (only the ceiling sits between; the one change it makes is marking a call it will not
+            // let run as informational), so a scored turn that fails partway still shows every call the model asked
+            // for and every result it was sent. It passes everything on unchanged, including the service lookup above.
             .Use(inner => new Middleware.ToolCallEvidenceObserver(inner))
             .UseOpenTelemetry(configure: c => c.EnableSensitiveData = captureSensitive)
             .Use(inner => new Middleware.ObservabilityMiddleware(

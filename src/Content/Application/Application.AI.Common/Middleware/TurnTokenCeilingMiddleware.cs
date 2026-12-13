@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using Application.AI.Common.Extensions;
 using Application.AI.Common.OpenTelemetry.Metrics;
 using Domain.AI.Telemetry.Conventions;
 using Microsoft.Extensions.AI;
@@ -21,10 +22,12 @@ namespace Application.AI.Common.Middleware;
 /// marked informational and not run. The caller's <see cref="ChatOptions"/> is never changed; a copy is sent.
 /// </para>
 /// <para>
-/// A call counts its reported input plus output tokens, the same counts the harness's other token budgets use.
-/// Cache reads a provider reports separately (Claude) are not counted; a provider that includes cached input in its
+/// A call counts the tokens <see cref="UsageDetailsExtensions.TotalTokens"/> reads from its reported usage: the
+/// provider's total, or input plus output when it reports no total. Cache reads and writes a provider reports separately
+/// (Claude, whose client reports no total) are not counted; a provider that includes cached input in its
 /// input count (the OpenAI style) has it counted. The check runs before each call, so a message can go over by the
-/// call that crosses the ceiling, plus the final answer.
+/// call that crosses the ceiling, plus the final answer. Helpers started side by side in one round of tool calls each
+/// check the total before any of them has added to it, so each can go over by its own call plus its answer.
 /// </para>
 /// <para>
 /// The first time the ceiling binds in a message it logs a warning and adds one to
@@ -42,12 +45,15 @@ public sealed class TurnTokenCeilingMiddleware : DelegatingChatClient
     /// <param name="innerClient">The client to wrap.</param>
     /// <param name="maxTurnTokens">The most tokens one message may spend before its tools are removed; positive.</param>
     /// <param name="logger">Logger for the warning when the ceiling binds.</param>
-    /// <param name="agentName">The agent this pipeline serves, named in the warning and the counter.</param>
+    /// <param name="agentName">
+    /// The agent this pipeline serves, named in the warning and the counter; <c>unknown</c> when the agent has no name,
+    /// as the factory's other middlewares name it.
+    /// </param>
     public TurnTokenCeilingMiddleware(
         IChatClient innerClient,
         int maxTurnTokens,
         ILogger<TurnTokenCeilingMiddleware> logger,
-        string? agentName = null)
+        string? agentName)
         : base(innerClient)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxTurnTokens);
@@ -66,7 +72,7 @@ public sealed class TurnTokenCeilingMiddleware : DelegatingChatClient
         var spend = TurnTokenSpend.Current;
         var sent = WithinCeiling(spend, options);
         var response = await base.GetResponseAsync(messages, sent, cancellationToken);
-        spend?.Add(TokensOf(response.Usage));
+        spend?.Add(response.Usage.TotalTokens());
         if (!ReferenceEquals(sent, options))
             foreach (var message in response.Messages)
                 MarkCallsNotToRun(message.Contents);
@@ -86,7 +92,7 @@ public sealed class TurnTokenCeilingMiddleware : DelegatingChatClient
             // Usage arrives as its own content item, usually in the last update; counted as it arrives so a
             // consumer that stops reading early still leaves the total right.
             foreach (var usage in update.Contents.OfType<UsageContent>())
-                spend?.Add(TokensOf(usage.Details));
+                spend?.Add(usage.Details.TotalTokens());
             if (!ReferenceEquals(sent, options))
                 MarkCallsNotToRun(update.Contents);
             yield return update;
@@ -107,13 +113,6 @@ public sealed class TurnTokenCeilingMiddleware : DelegatingChatClient
         foreach (var call in contents.OfType<FunctionCallContent>())
             call.InformationalOnly = true;
     }
-
-    private static long TokensOf(UsageDetails? usage) =>
-        usage is null
-            ? 0
-            : usage.InputTokenCount is null && usage.OutputTokenCount is null
-                ? usage.TotalTokenCount ?? 0
-                : (usage.InputTokenCount ?? 0) + (usage.OutputTokenCount ?? 0);
 
     /// <summary>The options to send: unchanged below the ceiling, a copy without function tools at or above it.</summary>
     private ChatOptions? WithinCeiling(TurnTokenSpend? spend, ChatOptions? options)

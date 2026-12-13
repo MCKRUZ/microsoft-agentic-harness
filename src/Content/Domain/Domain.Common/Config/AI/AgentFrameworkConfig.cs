@@ -79,7 +79,7 @@ public class AgentFrameworkConfig
     /// Gets or sets the conversation-lifetime token budget — the cumulative input+output token ceiling
     /// across <em>all</em> turns of a single conversation. When a conversation reaches this ceiling, the
     /// next turn is refused gracefully (the loop breaks / the live turn is declined with a message)
-    /// rather than throwing. Distinct from <see cref="DefaultTokenBudget"/>, which is checked before a single turn.
+    /// rather than throwing. Distinct from <see cref="DefaultTokenBudget"/>, which bounds a single turn.
     /// </summary>
     /// <remarks>
     /// <para>
