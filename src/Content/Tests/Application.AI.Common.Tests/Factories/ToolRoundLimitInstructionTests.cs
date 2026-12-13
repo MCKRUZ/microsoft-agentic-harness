@@ -58,6 +58,16 @@ public sealed class ToolRoundLimitInstructionTests
     }
 
     [Fact]
+    public void AddTo_InstructionStatesADifferentLimit_DoesNotStateASecondOne()
+    {
+        // The context factory states the limit before AgentFactory reads it again; a configuration reload between
+        // the two must not leave the agent with two different numbers.
+        var stated = ToolRoundLimitInstruction.AddTo("Be helpful.", hasTools: true, maxToolRounds: 40);
+
+        ToolRoundLimitInstruction.AddTo(stated, hasTools: true, maxToolRounds: 12).Should().Be(stated);
+    }
+
+    [Fact]
     public void For_Limit_SaysWhatHappensOnTheLastRound()
     {
         ToolRoundLimitInstruction.For(5).Should()

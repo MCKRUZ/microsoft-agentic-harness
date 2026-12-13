@@ -4,6 +4,7 @@ using Application.AI.Common.Interfaces.Skills;
 using Application.AI.Common.Services.Skills;
 using Application.AI.Common.Tests.Fakes;
 using Domain.AI.Agents;
+using Domain.AI.Caching;
 using Domain.Common.Config;
 using Domain.Common.Config.AI;
 using FluentAssertions;
@@ -67,6 +68,28 @@ public sealed class AgentFactoryToolRoundLimitTests
 
         inner.OptionsHistory.Should().ContainSingle().Which!.Instructions
             .Should().Be("You are a test agent.\n\n" + ToolRoundLimitInstruction.For(6));
+    }
+
+    [Fact]
+    public async Task CreateAgentAsync_ContextAlreadyStatesTheLimit_SendsItsInstructionUnchanged()
+    {
+        // AgentExecutionContextFactory states the limit and budgets exactly that text; PerTurnBudgetContextProvider
+        // treats any difference from it as a provider rewriting the instructions. So what the factory sends must be
+        // the context's instruction, byte for byte, marker included.
+        var stated = ToolRoundLimitInstruction.AddTo(
+            "You are a test agent." + PromptCacheConventions.CacheBoundaryMarker, hasTools: true, maxToolRounds: 6);
+        var inner = new FakeChatClient().WithDefaultResponse("done");
+        var agent = await CreateFactory(inner, maxToolRounds: 6).CreateAgentAsync(new AgentExecutionContext
+        {
+            Name = "context-factory-agent",
+            Instruction = stated,
+            AIAgentFrameworkType = AIAgentFrameworkClientType.AzureOpenAI,
+            Tools = new List<AITool> { AIFunctionFactory.Create(() => "ok", "my_tool", "does a thing") }
+        });
+
+        await agent.RunAsync("hello");
+
+        inner.OptionsHistory.Should().ContainSingle().Which!.Instructions.Should().Be(stated);
     }
 
     [Fact]

@@ -105,8 +105,12 @@ public class AgentFrameworkConfig
     /// prompt, so it can plan its work to fit.
     /// </para>
     /// <para>
-    /// This is a runaway guard, not a cost control: <see cref="DefaultTokenBudget"/> already caps what one
-    /// turn can spend. Set via <c>AppConfig:AI:AgentFramework:MaxToolRoundsPerRequest</c>; must be positive.
+    /// This is a runaway guard, and also the only count-based bound inside one turn: nothing counts tokens
+    /// while a turn runs. <see cref="DefaultTokenBudget"/> is checked against an estimate before the turn
+    /// starts, and <see cref="ConversationTokenBudget"/> between turns, so the model calls of the turn in flight
+    /// are bounded only by this limit, the turn timeout and, when enabled, ProgressGuard. Lowering it lowers the
+    /// most one turn can spend. Set via <c>AppConfig:AI:AgentFramework:MaxToolRoundsPerRequest</c>; must be
+    /// positive.
     /// </para>
     /// </remarks>
     public int MaxToolRoundsPerRequest { get; set; } = 40;
