@@ -156,9 +156,7 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
 
         // The limits the instruction already states, else the configured ones, read once: the tool loop enforces the
         // same numbers the agent is told, so a configuration reload can never tell it a limit other than the one it gets.
-        var limits = new TurnLimits(
-            agentContext.MaxToolRounds ?? ConfiguredMaxToolRounds,
-            agentContext.MaxTurnTokens ?? ConfiguredMaxTurnTokens);
+        var limits = agentContext.TurnLimits ?? new TurnLimits(ConfiguredMaxToolRounds, ConfiguredMaxTurnTokens);
         var agentOptions = CreateAgentOptions(agentContext, limits);
 
         // The Foundry Responses provider yields an AIAgent directly (no IChatClient surface), so it
@@ -209,14 +207,9 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
     /// <summary>The configured tokens one message may spend (see <see cref="TurnLimitInstruction"/>).</summary>
     private int ConfiguredMaxTurnTokens => _appConfig.CurrentValue.AI.AgentFramework.DefaultTokenBudget;
 
-    /// <summary>The two limits on one message that an agent is told and held to, read once per agent.</summary>
-    /// <param name="MaxToolRounds">The rounds of tool calls allowed.</param>
-    /// <param name="MaxTurnTokens">The tokens the message may spend.</param>
-    private readonly record struct TurnLimits(int MaxToolRounds, int MaxTurnTokens);
-
     /// <summary>
     /// The context's instruction, with its turn limits stated when the context does not already state them
-    /// (<see cref="AgentExecutionContext.MaxToolRounds"/> is <see langword="null"/>, as for a context built by hand)
+    /// (<see cref="AgentExecutionContext.TurnLimits"/> is <see langword="null"/>, as for a context built by hand)
     /// and the agent can call a tool. The skills provider counts, because it gives the agent a tool to load skills.
     /// </summary>
     private static string? InstructionStatingTheTurnLimits(AgentExecutionContext agentContext, TurnLimits limits)
@@ -224,8 +217,8 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
         var hasTools = agentContext.Tools?.Count > 0
             || agentContext.AIContextProviders?.Any(p => p is AgentSkillsProvider) == true;
 
-        return agentContext.MaxToolRounds is null && hasTools
-            ? TurnLimitInstruction.AddTo(agentContext.Instruction, limits.MaxToolRounds, limits.MaxTurnTokens)
+        return agentContext.TurnLimits is null && hasTools
+            ? TurnLimitInstruction.AddTo(agentContext.Instruction, limits)
             : agentContext.Instruction;
     }
 
@@ -299,8 +292,7 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
             Name = agentContext.Name,
             Description = agentContext.Description,
             Instruction = agentContext.Instruction,
-            MaxToolRounds = agentContext.MaxToolRounds,
-            MaxTurnTokens = agentContext.MaxTurnTokens,
+            TurnLimits = agentContext.TurnLimits,
             DeploymentName = agentContext.DeploymentName,
             Tools = agentContext.Tools,
             AIContextProviders = agentContext.AIContextProviders,

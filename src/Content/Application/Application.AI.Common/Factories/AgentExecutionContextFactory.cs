@@ -184,13 +184,11 @@ public partial class AgentExecutionContextFactory
         // Tell the agent its limits on one message, tool rounds and tokens (see TurnLimitInstruction). Skills served on
         // demand count as tools: the framework provider gives the agent a tool to load them. Stated here, before the
         // static budget below, so that budget and PerTurnBudgetContextProvider's baseline are the text the model is
-        // sent. The context records both numbers (MaxToolRounds, MaxTurnTokens), which AgentFactory then enforces and
-        // does not state again.
+        // sent. The context records the limits (TurnLimits), which AgentFactory then enforces and does not state again.
         var hasTools = tools.Count > 0 || disclosableSkills.Count > 0;
-        int? statedMaxToolRounds = hasTools ? ConfiguredMaxToolRounds : null;
-        int? statedMaxTurnTokens = hasTools ? ConfiguredMaxTurnTokens : null;
-        if (statedMaxToolRounds is { } maxToolRounds && statedMaxTurnTokens is { } maxTurnTokens)
-            instruction = TurnLimitInstruction.AddTo(instruction, maxToolRounds, maxTurnTokens);
+        var statedLimits = hasTools ? new TurnLimits(ConfiguredMaxToolRounds, ConfiguredMaxTurnTokens) : null;
+        if (statedLimits is not null)
+            instruction = TurnLimitInstruction.AddTo(instruction, statedLimits);
 
         // Mark where the stable instruction ends, so a connection that caches can keep it separate from
         // CallerTurnContextProvider's per-turn addition that follows it. See
@@ -240,8 +238,7 @@ public partial class AgentExecutionContextFactory
             Name = agentName,
             Description = primarySkill.Description,
             Instruction = instruction,
-            MaxToolRounds = statedMaxToolRounds,
-            MaxTurnTokens = statedMaxTurnTokens,
+            TurnLimits = statedLimits,
             DeploymentName = deploymentName,
             AgentId = options.AgentId ?? primarySkill.AgentId,
             AIAgentFrameworkType = frameworkType,

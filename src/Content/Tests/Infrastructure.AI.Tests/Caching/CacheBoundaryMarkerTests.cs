@@ -430,8 +430,8 @@ public sealed class CacheBoundaryMarkerTests
     private static readonly string StableInstruction =
         TurnLimitInstruction.AddTo(
             CapturedConnection.Stable,
-            new AgentFrameworkConfig().MaxToolRoundsPerRequest,
-            new AgentFrameworkConfig().DefaultTokenBudget);
+            new Domain.AI.Agents.TurnLimits(
+                new AgentFrameworkConfig().MaxToolRoundsPerRequest, new AgentFrameworkConfig().DefaultTokenBudget));
 
     private static void AssertOpenAICachesOnlyTheFixedText(string body, string stableText = CapturedConnection.Stable) =>
         Blocks(JsonNode.Parse(body)!["messages"]![0]!["content"]).Should().SatisfyRespectively(

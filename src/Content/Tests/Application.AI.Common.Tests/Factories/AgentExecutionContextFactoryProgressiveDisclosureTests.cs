@@ -9,6 +9,7 @@ using Application.AI.Common.Services.Context;
 using Application.AI.Common.Services.Skills;
 using Application.AI.Common.Services.Tools;
 using Application.AI.Common.Tests.Helpers;
+using Domain.AI.Agents;
 using Domain.AI.Skills;
 using Domain.AI.Telemetry.Conventions;
 using Domain.Common.Config;
@@ -192,10 +193,9 @@ public sealed class AgentExecutionContextFactoryProgressiveDisclosureTests : IDi
         var context = await CreateFactory().MapToAgentContextAsync([MakeSkill()], new SkillAgentOptions());
 
         var configured = new AgentFrameworkConfig();
-        context.Instruction.Should().EndWith(
-            TurnLimitInstruction.For(configured.MaxToolRoundsPerRequest, configured.DefaultTokenBudget));
-        context.MaxToolRounds.Should().Be(configured.MaxToolRoundsPerRequest, "AgentFactory enforces the number the instruction states");
-        context.MaxTurnTokens.Should().Be(configured.DefaultTokenBudget, "AgentFactory enforces the number the instruction states");
+        var limits = new TurnLimits(configured.MaxToolRoundsPerRequest, configured.DefaultTokenBudget);
+        context.Instruction.Should().EndWith(TurnLimitInstruction.For(limits));
+        context.TurnLimits.Should().Be(limits, "AgentFactory enforces the limits the instruction states");
     }
 
     [Fact]
