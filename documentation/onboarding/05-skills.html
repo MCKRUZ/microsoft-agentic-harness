@@ -302,7 +302,7 @@ tools:
                         </li>
                         <li class="step">
                             <div class="step-title">Selection and assembly per turn</div>
-                            <p>When <code>ExecuteAgentTurnCommandHandler</code> runs, it looks up the agent's skill references. For a single-skill agent, one skill is selected. For a <strong>multi-skill agent</strong>, <code>AgentExecutionContextFactory</code> merges instructions and combines tool lists from all referenced skills into one unified <code>AgentExecutionContext</code>. If any skill has <strong>prerequisites</strong>, <code>SkillPrerequisiteMiddleware</code> withholds that skill's tools from each model call until the prerequisite skill's <code>CompletionTool</code> has been called.</p>
+                            <p>When <code>ExecuteAgentTurnCommandHandler</code> runs, it looks up the agent's skill references. For a single-skill agent, one skill is selected. For a <strong>multi-skill agent</strong>, <code>AgentExecutionContextFactory</code> merges instructions and combines tool lists from all referenced skills into one unified <code>AgentExecutionContext</code>. If any skill has <strong>prerequisites</strong>, <code>SkillPrerequisiteMiddleware</code> withholds that skill's tools from each model call until the prerequisite skill's <code>CompletionTool</code> has run. A call the model makes to a withheld tool anyway is not run.</p>
                         </li>
                         <li class="step">
                             <div class="step-title">Tier-2 promotion</div>
@@ -351,7 +351,7 @@ tools:
                     </p>
                     <ul>
                         <li><strong><code>Prerequisites</code></strong> — a list of skill IDs that must complete before this skill's tools are offered to the model.</li>
-                        <li><strong><code>CompletionTool</code></strong> — the tool name whose invocation marks this skill as complete. When the agent calls this tool, the harness records the skill as done, and dependent skills' tools are offered from the next model call. A skill with no <code>completion_tool</code> counts as complete from the start.</li>
+                        <li><strong><code>CompletionTool</code></strong> — the tool name whose run marks this skill as complete. When this tool has run and its result has gone back to the model, the harness records the skill as done, and dependent skills' tools are offered from the next model call. Asking for the tool is not enough: a call the tool loop does not run (on its last round, or after the token budget is spent) does not complete the skill. A skill with no <code>completion_tool</code> counts as complete from the start.</li>
                     </ul>
                     <div class="code-block">
                         <div class="code-block-header"><span class="code-block-lang">markdown · SKILL.md frontmatter</span></div>
@@ -370,7 +370,7 @@ allowed-tools:
                             <div class="callout-title">Ordering is skill-level, not step-level</div>
                             <p style="margin: 0">
                                 Prerequisites hold back a dependent skill's <em>tools</em> until the prerequisite's
-                                completion tool has been called — they don't hide its instructions, and they don't
+                                completion tool has run — they don't hide its instructions, and they don't
                                 control the order of tool calls within a skill. The agent still decides how to use
                                 its tools on each turn. For fine-grained step control, use the DAG plan executor instead.
                             </p>

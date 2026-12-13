@@ -68,19 +68,117 @@ public sealed class SkillPrerequisiteMiddlewareTests
     }
 
     [Fact]
-    public async Task DetectsCompletionToolInResponse()
+    public async Task GetResponseAsync_HistoryHoldsTheCompletionToolsResult_MarksTheSkillComplete()
     {
+        // Arrange: the completion tool ran, so the conversation sent to the model holds its result.
         var map = CreateMap(
             CreateEntry("validate", [], "run_validation", ["run_validation"]));
         var tracker = new InMemorySkillCompletionTracker();
+        var middleware = CreateMiddleware(map, tracker, "conv1");
+        ChatMessage[] history =
+        [
+            new(ChatRole.Assistant, [new FunctionCallContent("call-1", "run_validation")]),
+            new(ChatRole.Tool, [new FunctionResultContent("call-1", "passed")])
+        ];
 
-        var responseWithToolCall = CreateResponseWithToolCall("run_validation");
-        var middleware = CreateMiddleware(map, tracker, "conv1", responseWithToolCall);
+        // Act
+        await middleware.GetResponseAsync(history, new ChatOptions { Tools = [CreateTool("run_validation")] });
 
-        var options = new ChatOptions { Tools = [CreateTool("run_validation")] };
-        await middleware.GetResponseAsync([], options);
-
+        // Assert
         Assert.True(tracker.IsCompleted("conv1", "validate"));
+    }
+
+    [Fact]
+    public async Task GetResponseAsync_HistoryHoldsTheCompletionCallWithoutAResult_DoesNotMarkTheSkillComplete()
+    {
+        // Arrange: the next message's history holds a completion call the loop never ran (no result), next to
+        // another tool that did run.
+        var map = CreateMap(
+            CreateEntry("validate", [], "run_validation", ["read_docs", "run_validation"]));
+        var tracker = new InMemorySkillCompletionTracker();
+        var middleware = CreateMiddleware(map, tracker, "conv1");
+        ChatMessage[] history =
+        [
+            new(ChatRole.Assistant, [new FunctionCallContent("call-1", "read_docs")]),
+            new(ChatRole.Tool, [new FunctionResultContent("call-1", "docs")]),
+            new(ChatRole.Assistant, [new FunctionCallContent("call-2", "run_validation")])
+        ];
+
+        // Act
+        await middleware.GetResponseAsync(history, new ChatOptions { Tools = [CreateTool("run_validation")] });
+
+        // Assert
+        Assert.False(tracker.IsCompleted("conv1", "validate"));
+    }
+
+    [Fact]
+    public async Task GetResponseAsync_ResponseOnlyAsksForTheCompletionTool_DoesNotMarkTheSkillComplete()
+    {
+        // Arrange: asking for the tool is not running it; the tool loop may decline to run the call.
+        var map = CreateMap(
+            CreateEntry("validate", [], "run_validation", ["run_validation"]));
+        var tracker = new InMemorySkillCompletionTracker();
+        var middleware = CreateMiddleware(map, tracker, "conv1", CreateResponseWithToolCall("run_validation"));
+
+        // Act
+        await middleware.GetResponseAsync([], new ChatOptions { Tools = [CreateTool("run_validation")] });
+
+        // Assert
+        Assert.False(tracker.IsCompleted("conv1", "validate"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetResponseAsync_ModelCallsAToolWithheldForAnUnmetPrerequisite_TheToolIsNotRun(bool streaming)
+    {
+        // Arrange: "deploy" waits on "validate", so deploy_exec is withheld. The model asks for it anyway, by a name
+        // it could have seen earlier. The tool loop matches calls against its own tool list, which still has it.
+        var runs = new List<string>();
+        var model = new ScriptedModel("deploy_exec");
+        var client = ToolLoop(model, ValidateThenDeploy(), new InMemorySkillCompletionTracker());
+
+        // Act
+        await RunAsync(client, streaming, OptionsWith(runs, "check", "deploy_exec"));
+
+        // Assert
+        Assert.DoesNotContain("deploy_exec", runs);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetResponseAsync_CompletionToolRuns_UnlocksTheDependentSkillInTheSameTurn(bool streaming)
+    {
+        // Arrange
+        var runs = new List<string>();
+        var model = new ScriptedModel("check", "deploy_exec");
+        var client = ToolLoop(model, ValidateThenDeploy(), new InMemorySkillCompletionTracker());
+
+        // Act
+        await RunAsync(client, streaming, OptionsWith(runs, "check", "deploy_exec"));
+
+        // Assert
+        Assert.Equal(["check", "deploy_exec"], runs);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetResponseAsync_CompletionToolCalledButNotRun_DoesNotMarkTheSkillComplete(bool streaming)
+    {
+        // Arrange: one round of tools, so the loop's last call goes out without tools and it does not run what the
+        // model asks for then. The model asks for the completion tool on that call.
+        var runs = new List<string>();
+        var tracker = new InMemorySkillCompletionTracker();
+        var model = new ScriptedModel("read_docs", "check");
+        var client = ToolLoop(model, ValidateThenDeploy(), tracker, maxRounds: 1);
+
+        // Act
+        await RunAsync(client, streaming, OptionsWith(runs, "read_docs", "check", "deploy_exec"));
+
+        // Assert
+        Assert.False(tracker.IsCompleted("conv1", "validate"));
     }
 
     [Fact]
@@ -173,6 +271,44 @@ public sealed class SkillPrerequisiteMiddlewareTests
 
     // --- Helpers ---
 
+    private static SkillPrerequisiteMap ValidateThenDeploy() => CreateMap(
+        CreateEntry("validate", [], "check", ["read_docs", "check"]),
+        CreateEntry("deploy", ["validate"], null, ["deploy_exec"]));
+
+    private static ChatOptions OptionsWith(List<string> runs, params string[] toolNames) => new()
+    {
+        Tools = [.. toolNames.Select(name => (AITool)AIFunctionFactory.Create(
+            () => { lock (runs) runs.Add(name); return "ok"; }, name))],
+        ToolMode = ChatToolMode.Auto
+    };
+
+    /// <summary>The library's tool loop above the middleware, as the agent factory composes them.</summary>
+    private static IChatClient ToolLoop(
+        IChatClient model, SkillPrerequisiteMap map, ISkillCompletionTracker tracker, int maxRounds = 40) =>
+        model.AsBuilder()
+            .UseFunctionInvocation(configure: c =>
+            {
+                c.MaximumIterationsPerRequest = maxRounds;
+                c.TerminateOnUnknownCalls = true;
+            })
+            .Use(inner => new SkillPrerequisiteMiddleware(
+                inner, tracker, map, "conv1", NullLogger<SkillPrerequisiteMiddleware>.Instance))
+            .Build();
+
+    private static async Task RunAsync(IChatClient client, bool streaming, ChatOptions options)
+    {
+        ChatMessage[] messages = [new(ChatRole.User, "go")];
+        if (!streaming)
+        {
+            await client.GetResponseAsync(messages, options);
+            return;
+        }
+
+        await foreach (var _ in client.GetStreamingResponseAsync(messages, options))
+        {
+        }
+    }
+
     private static SkillPrerequisiteMap CreateMap(params SkillPrerequisiteEntry[] entries)
     {
         var dict = entries.ToDictionary(
@@ -210,6 +346,37 @@ public sealed class SkillPrerequisiteMiddlewareTests
             new FunctionCallContent(Guid.NewGuid().ToString(), toolName)
         ]);
         return new ChatResponse([message]);
+    }
+
+    /// <summary>
+    /// A model that asks for the named tools in order, one per call, whether or not it was offered them, then answers.
+    /// </summary>
+    private sealed class ScriptedModel(params string[] toolCalls) : IChatClient
+    {
+        private int _next;
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            AIContent content = _next < toolCalls.Length
+                ? new FunctionCallContent($"call-{_next}", toolCalls[_next++])
+                : new TextContent("done");
+            return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, [content])));
+        }
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            var response = await GetResponseAsync(messages, options, cancellationToken);
+            foreach (var update in response.ToChatResponseUpdates())
+                yield return update;
+        }
+
+        public void Dispose() { }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
     }
 
     /// <summary>

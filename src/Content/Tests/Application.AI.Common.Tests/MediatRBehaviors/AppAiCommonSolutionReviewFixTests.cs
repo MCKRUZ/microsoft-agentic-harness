@@ -71,9 +71,10 @@ public sealed class AppAiCommonSolutionReviewFixTests
     // ---------------------------------------------------------------------
 
     [Fact]
-    public async Task StreamingResponse_CompletionToolInvoked_MarksSkillComplete()
+    public async Task StreamingRequest_CompletionToolHasRun_MarksSkillComplete()
     {
-        // Arrange — "validate" completes when its completion tool "run_validation" is called.
+        // Arrange — "validate" completes once its completion tool "run_validation" has run: the conversation sent
+        // to the model holds that call's result.
         var map = new SkillPrerequisiteMap
         {
             Skills = new Dictionary<string, SkillPrerequisiteEntry>(StringComparer.OrdinalIgnoreCase)
@@ -96,8 +97,14 @@ public sealed class AppAiCommonSolutionReviewFixTests
 
         var options = new ChatOptions { Tools = [AIFunctionFactory.Create(() => "ok", "run_validation")] };
 
+        ChatMessage[] history =
+        [
+            new(ChatRole.Assistant, [new FunctionCallContent("call-1", "run_validation")]),
+            new(ChatRole.Tool, [new FunctionResultContent("call-1", "ok")])
+        ];
+
         // Act — drain the streaming response.
-        await foreach (var _ in middleware.GetStreamingResponseAsync([], options))
+        await foreach (var _ in middleware.GetStreamingResponseAsync(history, options))
         {
         }
 

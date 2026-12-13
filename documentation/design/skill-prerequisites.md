@@ -109,12 +109,14 @@ ChatClientAgent
 
 On each LLM call:
 1. Read `SkillPrerequisiteMap` from context
-2. For each skill with prerequisites, check if all prerequisites are completed via `ISkillCompletionTracker`
-3. Build a set of blocked tool names (tools belonging to skills whose prerequisites aren't met)
-4. Clone `ChatOptions`, filter `Tools` to exclude blocked tools
-5. Forward to inner client
-6. After response, scan `FunctionCallContent` in response messages for completion tool matches
-7. If a completion tool was invoked, mark the skill as completed
+2. Mark complete each skill whose completion tool has run: a `FunctionCallContent` in the conversation with a matching `FunctionResultContent`
+3. For each skill with prerequisites, check if all prerequisites are completed via `ISkillCompletionTracker`
+4. Build a set of blocked tool names (tools belonging to skills whose prerequisites aren't met)
+5. Clone `ChatOptions`, filter `Tools` to exclude blocked tools
+6. Forward to inner client
+7. Mark any call in the response to a blocked tool `InformationalOnly`, so the tool loop above (which matches calls against its own, unfiltered tool list) does not run it
+
+A completion tool counts only once it has run. Asking for it is not enough: the tool loop does not run calls made on its last round, after the token budget is spent, or to a withheld tool.
 
 ### Why not a MediatR behavior?
 
