@@ -1,4 +1,5 @@
 using Application.AI.Common.Factories;
+using Domain.AI.Caching;
 using FluentAssertions;
 using Xunit;
 
@@ -10,33 +11,56 @@ namespace Application.AI.Common.Tests.Factories;
 /// </summary>
 public sealed class ToolRoundLimitInstructionTests
 {
-    [Fact]
-    public void AppendTo_AgentWithTools_AddsTheLimit()
-    {
-        var result = ToolRoundLimitInstruction.AppendTo("Be helpful.", hasTools: true, maxToolRounds: 12);
+    private const string Marker = PromptCacheConventions.CacheBoundaryMarker;
 
-        result.Should().StartWith("Be helpful.").And.Contain("up to 12 rounds of tool calls");
+    [Fact]
+    public void AddTo_AgentWithTools_AddsTheLimitAsTheLastParagraph()
+    {
+        var result = ToolRoundLimitInstruction.AddTo("Be helpful.", hasTools: true, maxToolRounds: 12);
+
+        result.Should().Be("Be helpful.\n\n" + ToolRoundLimitInstruction.For(12));
     }
 
     [Fact]
-    public void AppendTo_AgentWithoutTools_LeavesTheInstructionUnchanged()
+    public void AddTo_AgentWithoutTools_LeavesTheInstructionUnchanged()
     {
-        var result = ToolRoundLimitInstruction.AppendTo("Be helpful.", hasTools: false, maxToolRounds: 12);
+        var result = ToolRoundLimitInstruction.AddTo("Be helpful.", hasTools: false, maxToolRounds: 12);
 
         result.Should().Be("Be helpful.");
     }
 
-    [Fact]
-    public void AppendTo_NoInstruction_StillStatesTheLimit()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void AddTo_NoInstruction_IsJustTheSentence(string? instruction)
     {
-        var result = ToolRoundLimitInstruction.AppendTo(null, hasTools: true, maxToolRounds: 3);
+        var result = ToolRoundLimitInstruction.AddTo(instruction, hasTools: true, maxToolRounds: 3);
 
-        result.Should().Contain("up to 3 rounds of tool calls");
+        result.Should().Be(ToolRoundLimitInstruction.For(3));
     }
 
     [Fact]
-    public void For_SaysWhatHappensOnTheLastRound()
+    public void AddTo_InstructionEndsWithTheCacheMarker_PutsTheSentenceBeforeTheMarker()
     {
-        ToolRoundLimitInstruction.For(5).Should().Contain("last round your tools are removed");
+        // Everything before the marker is cached; the sentence is fixed text, so it belongs in that part.
+        var result = ToolRoundLimitInstruction.AddTo("Be helpful." + Marker, hasTools: true, maxToolRounds: 4);
+
+        result.Should().Be("Be helpful.\n\n" + ToolRoundLimitInstruction.For(4) + Marker);
+    }
+
+    [Fact]
+    public void AddTo_InstructionAlreadyStatesTheLimit_DoesNotAddItTwice()
+    {
+        // An evaluation candidate's prompt snapshot may have been captured from instructions that already had it.
+        var once = ToolRoundLimitInstruction.AddTo("Be helpful.", hasTools: true, maxToolRounds: 9);
+
+        ToolRoundLimitInstruction.AddTo(once, hasTools: true, maxToolRounds: 9).Should().Be(once);
+    }
+
+    [Fact]
+    public void For_Limit_SaysWhatHappensOnTheLastRound()
+    {
+        ToolRoundLimitInstruction.For(5).Should()
+            .Contain("up to 5 rounds of tool calls").And.Contain("last round your tools are removed");
     }
 }

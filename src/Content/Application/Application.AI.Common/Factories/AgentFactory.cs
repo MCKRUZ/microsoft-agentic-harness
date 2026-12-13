@@ -154,16 +154,21 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
                 agentContext.Name, agentContext.Tools.Count);
         }
 
-        var agentOptions = CreateAgentOptions(agentContext);
+        // Read once: the same number is enforced by the tool loop and stated to the agent, so a configuration
+        // reload between the two can never tell the agent a limit other than the one it gets.
+        var maxToolRounds = ConfiguredMaxToolRounds;
+        var agentOptions = CreateAgentOptions(agentContext, maxToolRounds);
 
         // The Foundry Responses provider yields an AIAgent directly (no IChatClient surface), so it
         // is built via IFoundryAgentProvider with the harness middleware injected through the
         // client-factory hook. Every other provider returns an IChatClient we wrap into a
         // ChatClientAgent. Both paths share the agent-level OpenTelemetry wrap below.
         var agent = clientType == AIAgentFrameworkClientType.FoundryResponses
-            ? await CreateFoundryResponsesAgentAsync(agentContext, deploymentOrAgentId, agentOptions, cancellationToken)
+            ? await CreateFoundryResponsesAgentAsync(
+                agentContext, deploymentOrAgentId, agentOptions, maxToolRounds, cancellationToken)
             : await CreateChatClientAgentAsync(
-                agentContext, resilientClient, clientType, deploymentOrAgentId, agentOptions, cancellationToken);
+                agentContext, resilientClient, clientType, deploymentOrAgentId, agentOptions, maxToolRounds,
+                cancellationToken);
 
         // Wrap with agent-level OpenTelemetry. Sensitive-data capture is gated by the
         // configured content-capture policy (default off) — never hardcoded on.
@@ -196,17 +201,26 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
             "user-secrets, or environment variables. For Azure AI Foundry with Claude/Anthropic, use ClientType=Anthropic.");
     }
 
+    /// <summary>The configured rounds of tool calls an agent may make per message (see <see cref="ToolRoundLimitInstruction"/>).</summary>
+    private int ConfiguredMaxToolRounds => _appConfig.CurrentValue.AI.AgentFramework.MaxToolRoundsPerRequest;
+
     /// <summary>
     /// Builds the agent options every provider path shares, including any context providers for progressive
-    /// skill disclosure.
+    /// skill disclosure. An agent that can call tools is told its tool-round limit in its instructions (see
+    /// <see cref="ToolRoundLimitInstruction"/>); the skills provider counts, because it gives the agent a tool
+    /// to load skills.
     /// </summary>
-    private static ChatClientAgentOptions CreateAgentOptions(AgentExecutionContext agentContext) => new()
+    private static ChatClientAgentOptions CreateAgentOptions(AgentExecutionContext agentContext, int maxToolRounds) => new()
     {
         Name = agentContext.Name,
         Description = agentContext.Description,
         ChatOptions = new ChatOptions
         {
-            Instructions = agentContext.Instruction,
+            Instructions = ToolRoundLimitInstruction.AddTo(
+                agentContext.Instruction,
+                hasTools: agentContext.Tools?.Count > 0
+                    || agentContext.AIContextProviders?.Any(p => p is AgentSkillsProvider) == true,
+                maxToolRounds),
             Tools = agentContext.Tools,
             Temperature = agentContext.Temperature
         },

@@ -181,15 +181,31 @@ public sealed class AnthropicClientWireTests : IDisposable
     public async Task MaxTokens_WhenUnset_IsLargeEnoughForAnAgentTurn(
         AIAgentFrameworkClientType clientType, bool streaming)
     {
-        // Claude requires max_tokens, so the client supplies it when the agent does not. A smaller
-        // default cuts answers short with no error.
+        // Claude requires max_tokens, so the client supplies the configured default when the agent does not.
+        // Thinking counts toward it, so a small default cuts answers short with no error.
         using var server = new AnthropicStubServer(AnthropicStubReply.Text("hello back"));
         var chat = await CreateAsync(clientType, server);
 
         await SendAsync(chat, streaming, [new ChatMessage(ChatRole.User, "hi")]);
 
         var body = server.Requests.Should().ContainSingle().Subject.Body;
-        ((int?)body["max_tokens"]).Should().Be(4096);
+        ((int?)body["max_tokens"]).Should().Be(new AgentFrameworkConfig().ClaudeMaxOutputTokens)
+            .And.BeGreaterThanOrEqualTo(16_000);
+    }
+
+    [Theory]
+    [MemberData(nameof(EveryPath))]
+    public async Task FinishReason_ReplyStoppedAtMaxTokens_IsLength(
+        AIAgentFrameworkClientType clientType, bool streaming)
+    {
+        // ObservabilityMiddleware warns about a cut-off reply only when it sees ChatFinishReason.Length, so Claude's
+        // max_tokens stop must arrive as that on every path, or a cut-off Claude reply would pass unnoticed.
+        using var server = new AnthropicStubServer(AnthropicStubReply.TextCutOff("half an ans"));
+        var chat = await CreateAsync(clientType, server);
+
+        var response = await SendAsync(chat, streaming, [new ChatMessage(ChatRole.User, "hi")]);
+
+        response.FinishReason.Should().Be(ChatFinishReason.Length);
     }
 
     /// <summary>

@@ -49,7 +49,7 @@ public sealed class ClaudeOutputLimitTests
     }
 
     [Fact]
-    public void ClaudeMaxOutputTokens_Default_IsLargeEnoughForThinkingAndAReply()
+    public void ClaudeMaxOutputTokens_Default_IsTheDocumented16000()
     {
         new AgentFrameworkConfig().ClaudeMaxOutputTokens.Should().Be(16_000);
     }

@@ -28,7 +28,7 @@ public sealed class AgentFactoryToolRoundLimitTests
     [Theory]
     [InlineData(2)]
     [InlineData(7)]
-    public async Task AgentThatAlwaysCallsATool_StopsAtTheConfiguredLimit(int limit)
+    public async Task CreateAgentAsync_AgentAlwaysCallsATool_StopsAtTheConfiguredLimit(int limit)
     {
         var invocations = 0;
         var tool = AIFunctionFactory.Create(() => { invocations++; return "ok"; }, "my_tool", "does a thing");
@@ -47,6 +47,42 @@ public sealed class AgentFactoryToolRoundLimitTests
         await agent.RunAsync("keep using the tool");
 
         invocations.Should().Be(limit);
+    }
+
+    [Fact]
+    public async Task CreateAgentAsync_HandBuiltContextWithTools_TellsTheAgentTheEnforcedLimit()
+    {
+        // A context built by hand, as the evaluation service builds one, still reaches this factory: the agent
+        // must be told the same limit the tool loop enforces.
+        var inner = new FakeChatClient().WithDefaultResponse("done");
+        var agent = await CreateFactory(inner, maxToolRounds: 6).CreateAgentAsync(new AgentExecutionContext
+        {
+            Name = "hand-built-agent",
+            Instruction = "You are a test agent.",
+            AIAgentFrameworkType = AIAgentFrameworkClientType.AzureOpenAI,
+            Tools = new List<AITool> { AIFunctionFactory.Create(() => "ok", "my_tool", "does a thing") }
+        });
+
+        await agent.RunAsync("hello");
+
+        inner.OptionsHistory.Should().ContainSingle().Which!.Instructions
+            .Should().Be("You are a test agent.\n\n" + ToolRoundLimitInstruction.For(6));
+    }
+
+    [Fact]
+    public async Task CreateAgentAsync_ContextWithoutTools_LeavesTheInstructionUnchanged()
+    {
+        var inner = new FakeChatClient().WithDefaultResponse("done");
+        var agent = await CreateFactory(inner, maxToolRounds: 6).CreateAgentAsync(new AgentExecutionContext
+        {
+            Name = "no-tool-agent",
+            Instruction = "You are a test agent.",
+            AIAgentFrameworkType = AIAgentFrameworkClientType.AzureOpenAI
+        });
+
+        await agent.RunAsync("hello");
+
+        inner.OptionsHistory.Should().ContainSingle().Which!.Instructions.Should().Be("You are a test agent.");
     }
 
     [Fact]

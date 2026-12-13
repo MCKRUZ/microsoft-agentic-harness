@@ -128,6 +128,12 @@ public class AgentFrameworkConfig
     /// is logged as a warning by the chat pipeline. Set via
     /// <c>AppConfig:AI:AgentFramework:ClaudeMaxOutputTokens</c>; must be positive.
     /// </para>
+    /// <para>
+    /// It is read when a Claude client is created. <see cref="AIAgentFrameworkClientType.AnthropicDirect"/>
+    /// clients are cached per model, so after a configuration reload one already in use keeps the old value
+    /// until it goes unused for an hour; <see cref="AIAgentFrameworkClientType.Anthropic"/> picks up the new
+    /// value with the next client.
+    /// </para>
     /// </remarks>
     public int ClaudeMaxOutputTokens { get; set; } = 16_000;
 

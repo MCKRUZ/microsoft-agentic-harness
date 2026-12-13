@@ -1,8 +1,10 @@
+using Domain.AI.Caching;
+
 namespace Application.AI.Common.Factories;
 
 /// <summary>
 /// The sentence that tells an agent how many rounds of tool calls it may make while answering one message,
-/// added to the end of its instructions.
+/// added to its instructions by <see cref="AgentFactory"/>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -12,28 +14,48 @@ namespace Application.AI.Common.Factories;
 /// that knows can plan its work to fit.
 /// </para>
 /// <para>
-/// The text is fixed for a given limit, so it belongs with the stable instructions, before the prompt-cache
-/// boundary marker, and changes nothing about what is cached from one turn to the next.
+/// <see cref="AgentFactory"/> adds it, because that is where the limit is enforced: every agent built there, however
+/// its context was made, is both limited and told. The text is fixed for a given limit, so it goes with the stable
+/// instructions, before <see cref="PromptCacheConventions.CacheBoundaryMarker"/> when the instructions end with it,
+/// and changes nothing about what is cached from one turn to the next.
 /// </para>
 /// </remarks>
 public static class ToolRoundLimitInstruction
 {
+    private const string ParagraphBreak = "\n\n";
+
     /// <summary>Builds the sentence for the given limit.</summary>
     /// <param name="maxToolRounds">The configured rounds of tool calls allowed per message.</param>
-    /// <returns>The sentence, starting on a new paragraph.</returns>
+    /// <returns>The sentence, with no leading or trailing whitespace.</returns>
     public static string For(int maxToolRounds) =>
-        $"\n\nYou can make up to {maxToolRounds} rounds of tool calls while answering one message. " +
+        $"You can make up to {maxToolRounds} rounds of tool calls while answering one message. " +
         "On the last round your tools are removed and you must give your final answer, " +
         "so plan your work to finish within that.";
 
     /// <summary>
-    /// Appends the sentence to <paramref name="instruction"/> when the agent has tools to call; returns the
-    /// instruction unchanged otherwise.
+    /// Adds the sentence to <paramref name="instruction"/> as its last paragraph when the agent has tools to call.
     /// </summary>
-    /// <param name="instruction">The agent's instructions; may be <see langword="null"/>.</param>
+    /// <param name="instruction">The agent's instructions; may be <see langword="null"/> or empty.</param>
     /// <param name="hasTools">Whether the agent can call any tool.</param>
     /// <param name="maxToolRounds">The configured rounds of tool calls allowed per message.</param>
-    /// <returns>The instructions with the sentence added, or unchanged.</returns>
-    public static string? AppendTo(string? instruction, bool hasTools, int maxToolRounds) =>
-        hasTools ? (instruction ?? string.Empty) + For(maxToolRounds) : instruction;
+    /// <returns>
+    /// The instructions with the sentence added; just the sentence when there were no instructions; or the
+    /// instructions unchanged when the agent has no tools or they already contain the sentence.
+    /// </returns>
+    public static string? AddTo(string? instruction, bool hasTools, int maxToolRounds)
+    {
+        if (!hasTools)
+            return instruction;
+
+        var sentence = For(maxToolRounds);
+        if (string.IsNullOrEmpty(instruction))
+            return sentence;
+        if (instruction.Contains(sentence, StringComparison.Ordinal))
+            return instruction;
+
+        const string marker = PromptCacheConventions.CacheBoundaryMarker;
+        return instruction.EndsWith(marker, StringComparison.Ordinal)
+            ? instruction[..^marker.Length] + ParagraphBreak + sentence + marker
+            : instruction + ParagraphBreak + sentence;
+    }
 }

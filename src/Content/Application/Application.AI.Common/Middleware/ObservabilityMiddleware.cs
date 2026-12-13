@@ -35,6 +35,7 @@ public sealed class ObservabilityMiddleware : DelegatingChatClient
 {
     private readonly ILogger _logger;
     private readonly ILlmUsageCapture? _usageCapture;
+    private readonly string? _agentName;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ObservabilityMiddleware"/> class.
@@ -42,15 +43,18 @@ public sealed class ObservabilityMiddleware : DelegatingChatClient
     /// <param name="innerClient">The inner chat client to wrap with observability.</param>
     /// <param name="logger">Logger for recording chat interaction events.</param>
     /// <param name="usageCapture">Optional scoped capture for accumulating token usage across calls.</param>
+    /// <param name="agentName">Optional name of the agent this client serves, named in the cut-off warning.</param>
     public ObservabilityMiddleware(
         IChatClient innerClient,
         ILogger<ObservabilityMiddleware> logger,
-        ILlmUsageCapture? usageCapture = null)
+        ILlmUsageCapture? usageCapture = null,
+        string? agentName = null)
         : base(innerClient)
     {
         ArgumentNullException.ThrowIfNull(logger);
         _logger = logger;
         _usageCapture = usageCapture;
+        _agentName = agentName;
     }
 
     /// <inheritdoc />
@@ -136,12 +140,16 @@ public sealed class ObservabilityMiddleware : DelegatingChatClient
             return;
 
         var model = response.ModelId ?? options?.ModelId;
+        // A request with no limit of its own gets the client's: for Claude that is
+        // AgentFramework:ClaudeMaxOutputTokens, which this layer cannot see, so the warning names the setting.
         _logger.LogWarning(
-            "Model {Model} stopped at its output-token limit after {OutputTokens} output tokens (request limit: {MaxOutputTokens}); "
-            + "the reply is cut off. Raise the limit if this recurs.",
+            "Agent {AgentName}: model {Model} stopped at its output-token limit after {OutputTokens} output tokens "
+            + "(limit: {MaxOutputTokens}); the reply is cut off. Raise the limit if this recurs.",
+            _agentName ?? "unknown",
             model ?? "unknown",
             response.Usage?.OutputTokenCount,
-            options?.MaxOutputTokens?.ToString() ?? "client default");
+            options?.MaxOutputTokens?.ToString()
+                ?? "the client's default; for Claude, AgentFramework:ClaudeMaxOutputTokens");
 
         TokenUsageMetrics.OutputLimitReached.Add(1, new TagList { { TokenConventions.Model, model ?? "unknown" } });
     }

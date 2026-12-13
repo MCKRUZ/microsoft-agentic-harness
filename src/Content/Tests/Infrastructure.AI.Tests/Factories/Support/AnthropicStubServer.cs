@@ -140,6 +140,10 @@ internal sealed class AnthropicStubReply
     public static AnthropicStubReply Text(string text) =>
         new(HttpStatusCode.OK, $$"""[{"type":"text","text":"{{text}}"}]""");
 
+    /// <summary>A text reply that stopped because it reached its <c>max_tokens</c> limit.</summary>
+    public static AnthropicStubReply TextCutOff(string text) =>
+        new(HttpStatusCode.OK, $$"""[{"type":"text","text":"{{text}}"}]""", "max_tokens");
+
     public static AnthropicStubReply ToolUse(string id, string name, string inputJson) =>
         new(HttpStatusCode.OK,
             $$"""[{"type":"tool_use","id":"{{id}}","name":"{{name}}","input":{{inputJson}}}]""",
