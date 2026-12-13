@@ -57,6 +57,8 @@ public class AgentFrameworkConfig
     /// <remarks>
     /// Defaults to 200,000 tokens — a conservative ceiling that accommodates multi-step
     /// tool-call chains on large-context models while still guarding against runaway loops.
+    /// The check is made once, against an estimate, before the turn starts; nothing enforces it while the
+    /// turn runs (see <see cref="MaxToolRoundsPerRequest"/> for what bounds a turn in flight).
     /// Tune per deployment via <c>AppConfig:AI:AgentFramework:DefaultTokenBudget</c>.
     /// </remarks>
     public int DefaultTokenBudget { get; set; } = 200_000;
@@ -65,7 +67,7 @@ public class AgentFrameworkConfig
     /// Gets or sets the conversation-lifetime token budget — the cumulative input+output token ceiling
     /// across <em>all</em> turns of a single conversation. When a conversation reaches this ceiling, the
     /// next turn is refused gracefully (the loop breaks / the live turn is declined with a message)
-    /// rather than throwing. Distinct from <see cref="DefaultTokenBudget"/>, which caps a single turn.
+    /// rather than throwing. Distinct from <see cref="DefaultTokenBudget"/>, which is checked before a single turn.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -88,7 +90,7 @@ public class AgentFrameworkConfig
     /// </para>
     /// <para>
     /// Enforced by <c>IConversationBudgetTracker</c> between turns, never mid-turn — a turn already in
-    /// flight always finishes, and its own cost is bounded by <see cref="DefaultTokenBudget"/>.
+    /// flight always finishes, and its own cost is bounded as <see cref="MaxToolRoundsPerRequest"/> describes.
     /// </para>
     /// </remarks>
     public int ConversationTokenBudget { get; set; } = 1_000_000;
@@ -105,8 +107,8 @@ public class AgentFrameworkConfig
     /// prompt, so it can plan its work to fit.
     /// </para>
     /// <para>
-    /// This is a runaway guard, and also the only count-based bound inside one turn: nothing counts tokens
-    /// while a turn runs. <see cref="DefaultTokenBudget"/> is checked against an estimate before the turn
+    /// This is a runaway guard, and also the only count-based bound inside one turn: usage is recorded while a
+    /// turn runs, but no token limit is enforced then. <see cref="DefaultTokenBudget"/> is checked against an estimate before the turn
     /// starts, and <see cref="ConversationTokenBudget"/> between turns, so the model calls of the turn in flight
     /// are bounded only by this limit, the turn timeout and, when enabled, ProgressGuard. Lowering it lowers the
     /// most one turn can spend. Set via <c>AppConfig:AI:AgentFramework:MaxToolRoundsPerRequest</c>; must be
