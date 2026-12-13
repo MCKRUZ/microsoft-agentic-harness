@@ -64,11 +64,25 @@ public class RunOrchestratedTaskCommandHandler : IRequestHandler<RunOrchestrated
 		try
 		{
 			ArmRequestScope(request);
+			await ReportProgress(request, "running", request.OrchestratorName, "Working on the task...");
 
-			// Opened before the orchestrator is built, so not even its first tool round can delegate outside
-			// the list, and closed when this run ends, so nothing after it is held to the list.
-			using var run = DelegationRoster.Begin(request.AvailableAgents);
-			return await RunOrchestratorAsync(request, run, cancellationToken);
+			var (response, outcomes) = await RunRestrictedAsync(request, cancellationToken);
+
+			var subAgentResults = await ReportDelegationsAsync(request, outcomes);
+			var toolCalls = CountToolCalls(response);
+
+			_logger.LogInformation(
+				"Orchestration completed: {DelegationCount} delegations, {ToolCount} orchestrator tool calls",
+				subAgentResults.Count, toolCalls);
+			await ReportProgress(request, "complete", request.OrchestratorName, "Completed");
+
+			return new OrchestratedTaskResult
+			{
+				Success = true,
+				FinalSynthesis = response.Text ?? string.Empty,
+				SubAgentResults = subAgentResults,
+				TotalToolInvocations = toolCalls
+			};
 		}
 		catch (Exception ex)
 		{
@@ -99,41 +113,34 @@ public class RunOrchestratedTaskCommandHandler : IRequestHandler<RunOrchestrated
 			request.OrchestratorName, request.ConversationId, 1, callOnceScopeId: request.ConversationId);
 	}
 
-	private async Task<OrchestratedTaskResult> RunOrchestratorAsync(
-		RunOrchestratedTaskCommand request, DelegationRun run, CancellationToken cancellationToken)
+	/// <summary>
+	/// Builds and runs the orchestrator inside a delegation run limited to the command's agents, and returns
+	/// its reply with the delegations the run recorded.
+	/// </summary>
+	/// <remarks>
+	/// The run is opened before the orchestrator is built, so not even its first tool round can delegate
+	/// outside the list. It is opened here, not in <see cref="Handle"/>, so it covers the orchestrator only:
+	/// the progress callbacks the handler raises afterwards run outside it.
+	/// </remarks>
+	private async Task<(AgentResponse Response, IReadOnlyList<DelegationOutcome> Outcomes)> RunRestrictedAsync(
+		RunOrchestratedTaskCommand request, CancellationToken cancellationToken)
 	{
+		using var run = DelegationRoster.Begin(request.AvailableAgents);
+
 		var orchestrator = await _agentFactory.CreateAgentFromSkillAsync(
 			request.OrchestratorName,
 			new SkillAgentOptions { AdditionalContext = BuildDelegationContext(request.AvailableAgents) },
 			cancellationToken);
 
-		await ReportProgress(request, "running", request.OrchestratorName, "Working on the task...");
-
 		// Exposes this scope's admission chain to the governed tool wrappers for the orchestrator's own
 		// calls. A delegated agent arms its own chain in a child scope, so it is unaffected. The task is the
 		// user message, not part of the system prompt: it is the caller's text.
-		AgentResponse response;
 		using (ToolAdmissionAccessor.Begin(_admissionPipeline))
 		{
-			response = await orchestrator.RunAsync(
+			var response = await orchestrator.RunAsync(
 				[new ChatMessage(ChatRole.User, request.TaskDescription)], cancellationToken: cancellationToken);
+			return (response, run.Outcomes);
 		}
-
-		var subAgentResults = await ReportDelegationsAsync(request, run.Outcomes);
-		var toolCalls = CountToolCalls(response);
-
-		_logger.LogInformation(
-			"Orchestration completed: {DelegationCount} delegations, {ToolCount} orchestrator tool calls",
-			subAgentResults.Count, toolCalls);
-		await ReportProgress(request, "complete", request.OrchestratorName, "Completed");
-
-		return new OrchestratedTaskResult
-		{
-			Success = true,
-			FinalSynthesis = response.Text ?? string.Empty,
-			SubAgentResults = subAgentResults,
-			TotalToolInvocations = toolCalls
-		};
 	}
 
 	/// <summary>

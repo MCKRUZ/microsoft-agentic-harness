@@ -112,10 +112,11 @@ public class RunOrchestratedTaskCommandHandlerTests
     }
 
     [Fact]
-    public async Task Handle_AfterTheRun_EndsTheRestriction()
+    public async Task Handle_AfterTheRun_LeavesTheCallerUnrestricted()
     {
         // A request can run several orchestrated tasks (the harness optimizer proposes once per iteration);
-        // a restriction that outlived its run would block the next run and hold later work to its list.
+        // a restriction that reached back into the caller would block the next run and hold later work to
+        // its list. Opening it inside the handler's own async flow is what keeps it from doing so.
         SetupOrchestrator(_ => Reply("done"));
 
         await _handler.Handle(CreateCommand(), CancellationToken.None);
@@ -124,13 +125,36 @@ public class RunOrchestratedTaskCommandHandlerTests
     }
 
     [Fact]
-    public async Task Handle_RunThrows_StillEndsTheRestriction()
+    public async Task Handle_RunThrows_LeavesTheCallerUnrestricted()
     {
         SetupOrchestrator(_ => throw new InvalidOperationException("provider down"));
 
         await _handler.Handle(CreateCommand(), CancellationToken.None);
 
         DelegationRoster.Current.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Handle_ProgressCallbacks_RunOutsideTheRestriction()
+    {
+        // The restriction is for the orchestrator's delegations only. A caller's progress callback is the
+        // caller's own code, and must not find itself held to the run's list.
+        var restrictedDuringCallbacks = new List<bool>();
+        SetupOrchestrator(_ =>
+        {
+            DelegationRoster.Current!.Record(new DelegationOutcome("AgentA", "t", "out", Success: true));
+            return Reply("done");
+        });
+
+        await _handler.Handle(
+            CreateCommand(onProgress: _ =>
+            {
+                restrictedDuringCallbacks.Add(DelegationRoster.Current is not null);
+                return Task.CompletedTask;
+            }),
+            CancellationToken.None);
+
+        restrictedDuringCallbacks.Should().HaveCount(3).And.AllSatisfy(r => r.Should().BeFalse());
     }
 
     [Fact]
