@@ -7,7 +7,7 @@ namespace Application.AI.Common.Middleware;
 /// Stops the tool loop from running a call to a function the model was not offered on that call. With its
 /// <see cref="InvokeFunctionAsync"/> set as the loop's <see cref="FunctionInvokingChatClient.FunctionInvoker"/>, such a
 /// call is answered "not available" instead of being run, so the model can carry on. When the model was offered no
-/// function at all, every call is marked informational and the loop ends.
+/// function at all, every call is answered the same way and the loop ends there.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -21,15 +21,19 @@ namespace Application.AI.Common.Middleware;
 /// <para>
 /// A tagged call is answered, not dropped. The loop writes no result for a call it skips, so skipping one call while
 /// running the others would send the model a call with no result next round, which providers reject. Answering it
-/// gives every call a result, and the model learns the tool is not available yet. The tag is kept beside the call
-/// (by reference), never on it, so it is not serialized or sent to the provider; a cached reply is tagged afresh. The
-/// informational mark below is a property of the call, so a streamed reply can be saved to the response cache with it.
+/// gives every call a result, and the model learns the tool is not available. The tag is kept beside the call (by
+/// reference), never on it, so the guard changes no object the response cache saves or the provider is sent; a cached
+/// reply is tagged afresh.
 /// </para>
 /// <para>
-/// When no function is offered at all (past the token ceiling, or the loop's own last round), answering would let the
-/// loop go round again and keep spending, so every call is marked informational instead and the loop ends, as it does
-/// on its last round. A name the loop does not know at all never reaches the invoker:
-/// <see cref="FunctionInvokingChatClient.TerminateOnUnknownCalls"/> decides what happens to it.
+/// When no function is offered at all (past the token ceiling), letting the loop go round again would keep spending,
+/// so the invoker also ends the loop (<see cref="FunctionInvocationContext.Terminate"/>) after answering. On the loop's
+/// own last round it runs no call, so nothing reaches the invoker. A name the loop does not know at all never reaches
+/// it either: <see cref="FunctionInvokingChatClient.TerminateOnUnknownCalls"/> decides what happens to it.
+/// </para>
+/// <para>
+/// The invoker is required: a pipeline that adds this guard without setting <see cref="InvokeFunctionAsync"/> on its
+/// tool loop runs tagged calls like any other.
 /// </para>
 /// <para>
 /// Only functions are guarded (<see cref="AIFunctionDeclaration"/>): a tool the provider runs itself does not come back
@@ -40,7 +44,11 @@ namespace Application.AI.Common.Middleware;
 public sealed class OfferedToolsGuardMiddleware : DelegatingChatClient
 {
     private static readonly ConditionalWeakTable<FunctionCallContent, object> Withheld = new();
-    private static readonly object Tag = new();
+
+    // Why a call was tagged: its function was not offered while others were (answer, carry on), or no function was
+    // offered at all (answer, then end the loop).
+    private static readonly object NotOffered = new();
+    private static readonly object NoneOffered = new();
 
     /// <summary>Initializes a new instance of the <see cref="OfferedToolsGuardMiddleware"/> class.</summary>
     /// <param name="innerClient">The client to wrap.</param>
@@ -60,11 +68,12 @@ public sealed class OfferedToolsGuardMiddleware : DelegatingChatClient
     /// <param name="toolName">The function the model asked for.</param>
     /// <returns>The text returned as the call's result.</returns>
     public static string NotAvailable(string toolName) =>
-        $"Error: tool '{toolName}' is not available yet. Use the tools offered to you now; it may become available once earlier steps are done.";
+        $"Error: tool '{toolName}' is not available for this step and did not run. Use only the tools offered to you now.";
 
     /// <summary>
     /// The tool loop's invoker for a pipeline that includes this guard: answers a withheld call with
-    /// <see cref="NotAvailable"/>, and invokes every other call as the loop would.
+    /// <see cref="NotAvailable"/>, ending the loop as well when the model was offered no function, and invokes every
+    /// other call as the loop would.
     /// </summary>
     /// <param name="context">The invocation the tool loop is about to make.</param>
     /// <param name="cancellationToken">Cancels the invocation.</param>
@@ -73,9 +82,12 @@ public sealed class OfferedToolsGuardMiddleware : DelegatingChatClient
         FunctionInvocationContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return IsWithheld(context.CallContent)
-            ? new ValueTask<object?>(NotAvailable(context.Function.Name))
-            : context.Function.InvokeAsync(context.Arguments, cancellationToken);
+        if (!Withheld.TryGetValue(context.CallContent, out var reason))
+            return context.Function.InvokeAsync(context.Arguments, cancellationToken);
+
+        if (ReferenceEquals(reason, NoneOffered))
+            context.Terminate = true;
+        return new ValueTask<object?>(NotAvailable(context.Function.Name));
     }
 
     /// <inheritdoc />
@@ -115,9 +127,9 @@ public sealed class OfferedToolsGuardMiddleware : DelegatingChatClient
         foreach (var call in contents.OfType<FunctionCallContent>())
         {
             if (offered.Count == 0)
-                call.InformationalOnly = true;
+                Withheld.AddOrUpdate(call, NoneOffered);
             else if (!offered.Contains(call.Name))
-                Withheld.AddOrUpdate(call, Tag);
+                Withheld.AddOrUpdate(call, NotOffered);
         }
     }
 }

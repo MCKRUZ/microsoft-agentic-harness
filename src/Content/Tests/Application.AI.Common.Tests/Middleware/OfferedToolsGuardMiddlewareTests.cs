@@ -10,7 +10,7 @@ namespace Application.AI.Common.Tests.Middleware;
 /// The tool loop runs any call that names a tool in its own list, even one a middleware below it withheld from that
 /// model call. The guard sits at the bottom of the pipeline and sees the tools the model was actually offered. It tags
 /// a call to any other tool, and its invoker on the loop answers that call "not available" instead of running it, so
-/// the model can carry on. When no tool was offered at all, it marks every call informational and the loop ends.
+/// the model can carry on. When no tool was offered at all, every call is answered the same way and the loop ends.
 /// </summary>
 public sealed class OfferedToolsGuardMiddlewareTests
 {
@@ -51,18 +51,23 @@ public sealed class OfferedToolsGuardMiddlewareTests
             .Match<FunctionCallContent>(c => !c.InformationalOnly && !OfferedToolsGuardMiddleware.IsWithheld(c));
     }
 
-    [Fact]
-    public async Task GetResponseAsync_NoToolsOffered_MarksEveryCallInformational()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetResponseAsync_NoToolsOffered_TagsEveryCallWithoutMarkingTheCallItself(bool streaming)
     {
-        // Arrange: the call went out with no tools at all, as on the tool loop's last round or past the token ceiling.
+        // Arrange: the call went out with no tools at all, as past the token ceiling. The reply's objects are the ones
+        // the response cache saves, so the guard must not change them: a mark saved there would replay into a later
+        // message that does offer tools.
         var guard = new OfferedToolsGuardMiddleware(
             new FakeChatClient().EnqueueResponseWithToolCall(Offered, "call-1"));
 
         // Act
-        var calls = await CallsAsync(guard, streaming: false, options: null);
+        var calls = await CallsAsync(guard, streaming, options: null);
 
         // Assert
-        calls.Should().ContainSingle().Which.InformationalOnly.Should().BeTrue();
+        calls.Should().ContainSingle().Which.Should()
+            .Match<FunctionCallContent>(c => !c.InformationalOnly && OfferedToolsGuardMiddleware.IsWithheld(c));
     }
 
     [Theory]
@@ -144,6 +149,30 @@ public sealed class OfferedToolsGuardMiddlewareTests
         model.RequestHistory.Should().ContainSingle();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetResponseAsync_ModelCallsAToolWhenNoneWereOffered_TheCallIsAnsweredNotAvailable(bool streaming)
+    {
+        // Arrange: ending the loop must still leave every call with a result, so the conversation stays well formed.
+        var model = new FakeChatClient()
+            .EnqueueResponseWithToolCall(Offered, "call-1")
+            .WithDefaultResponse("done");
+        var client = model.AsBuilder()
+            .UseFunctionInvocation(configure: c => c.FunctionInvoker = OfferedToolsGuardMiddleware.InvokeFunctionAsync)
+            .Use(inner => new WithholdingClient(inner, Offered))
+            .Use(inner => new OfferedToolsGuardMiddleware(inner))
+            .Build();
+        var options = new ChatOptions { Tools = [AIFunctionFactory.Create(() => "ok", Offered)] };
+
+        // Act
+        var results = await ResultsAsync(client, streaming, options);
+
+        // Assert
+        results.Should().ContainSingle(r => r.CallId == "call-1")
+            .Which.Result.Should().Be(OfferedToolsGuardMiddleware.NotAvailable(Offered));
+    }
+
     [Fact]
     public async Task GetStreamingResponseAsync_TextFollowsACall_KeepsTheUpdatesInTheOrderTheyCame()
     {
@@ -192,6 +221,22 @@ public sealed class OfferedToolsGuardMiddlewareTests
     {
         Tools = [AIFunctionFactory.Create(() => "ok", toolName)]
     };
+
+    private static async Task<List<FunctionResultContent>> ResultsAsync(
+        IChatClient client, bool streaming, ChatOptions options)
+    {
+        ChatMessage[] messages = [new(ChatRole.User, "go")];
+        if (!streaming)
+        {
+            var response = await client.GetResponseAsync(messages, options);
+            return [.. response.Messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>()];
+        }
+
+        var results = new List<FunctionResultContent>();
+        await foreach (var update in client.GetStreamingResponseAsync(messages, options))
+            results.AddRange(update.Contents.OfType<FunctionResultContent>());
+        return results;
+    }
 
     private static async Task<List<FunctionCallContent>> CallsAsync(
         IChatClient client, bool streaming, ChatOptions? options)

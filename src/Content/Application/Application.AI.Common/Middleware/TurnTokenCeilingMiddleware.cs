@@ -19,8 +19,8 @@ namespace Application.AI.Common.Middleware;
 /// what that client itself does on its last round (<c>PrepareOptionsForLastIteration</c>): it drops every
 /// <see cref="AIFunctionDeclaration"/>, keeps tools the provider runs itself, and clears the tool mode when nothing is
 /// left. The loop then ends the ordinary way, with an answer and no error. A tool call the model makes anyway is not
-/// run: <see cref="OfferedToolsGuardMiddleware"/> marks it. The caller's <see cref="ChatOptions"/> is never changed;
-/// a copy is sent.
+/// run: <see cref="OfferedToolsGuardMiddleware"/> answers it "not available" and ends the loop. The caller's
+/// <see cref="ChatOptions"/> is never changed; a copy is sent.
 /// </para>
 /// <para>
 /// A call counts the tokens <see cref="UsageDetailsExtensions.TotalTokens"/> reads from its reported usage: the
