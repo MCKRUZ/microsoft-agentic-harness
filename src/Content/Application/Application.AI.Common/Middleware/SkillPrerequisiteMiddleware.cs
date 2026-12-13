@@ -1,5 +1,6 @@
 using Application.AI.Common.Interfaces.Skills;
 using Application.AI.Common.Models;
+using System.Collections.Concurrent;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using System.Runtime.CompilerServices;
@@ -21,9 +22,12 @@ namespace Application.AI.Common.Middleware;
 /// A skill is considered complete when:
 /// <list type="bullet">
 ///   <item>It has no <c>CompletionTool</c> declared (always complete), or</item>
-///   <item>Its <c>CompletionTool</c> has run: the conversation sent to the model holds that call's result (tracked
-///   via <see cref="ISkillCompletionTracker"/>). Asking for the tool is not enough, because the tool loop does not
-///   run every call the model asks for: not on its last round, not after the token ceiling, not a withheld tool.</item>
+///   <item>Its <c>CompletionTool</c> has been run by the tool loop (tracked via <see cref="ISkillCompletionTracker"/>):
+///   the model asked for it in its last reply, and the loop's next call to the model ends with that call's result.
+///   The result counts whatever it says, including an error or a refusal. Asking is not enough, because the loop does
+///   not run every call the model asks for: not on its last round, not after the token ceiling, not a withheld tool.
+///   Nor is a result found anywhere else in the history: a saved conversation replays an unrun call with a placeholder
+///   result, and a caller could supply one.</item>
 /// </list>
 /// </para>
 /// <para>
@@ -38,6 +42,10 @@ public sealed class SkillPrerequisiteMiddleware : DelegatingChatClient
     private readonly SkillPrerequisiteMap _map;
     private readonly string _conversationId;
     private readonly ILogger _logger;
+
+    // The completion-tool calls in the model's last reply through this middleware, by call id: the loop's next call
+    // carries their results if it ran them.
+    private readonly ConcurrentDictionary<string, string> _pendingCompletionCalls = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SkillPrerequisiteMiddleware"/> class.
@@ -77,7 +85,7 @@ public sealed class SkillPrerequisiteMiddleware : DelegatingChatClient
         var response = await base.GetResponseAsync(history, options, cancellationToken);
 
         foreach (var message in response.Messages)
-            MarkCallsNotToRun(message.Contents, blockedTools);
+            ObserveReply(message.Contents, blockedTools);
 
         return response;
     }
@@ -95,23 +103,29 @@ public sealed class SkillPrerequisiteMiddleware : DelegatingChatClient
 
         await foreach (var chunk in base.GetStreamingResponseAsync(history, options, cancellationToken))
         {
-            MarkCallsNotToRun(chunk.Contents, blockedTools);
+            ObserveReply(chunk.Contents, blockedTools);
             yield return chunk;
         }
     }
 
-    /// <summary>Marks the calls a reply makes to withheld tools as informational, so the tool loop does not run them.</summary>
-    private static void MarkCallsNotToRun(IList<AIContent> contents, HashSet<string> blockedTools)
+    /// <summary>
+    /// Marks the calls a reply makes to withheld tools as informational, so the tool loop does not run them, and
+    /// remembers the completion-tool calls it may run.
+    /// </summary>
+    private void ObserveReply(IList<AIContent> contents, HashSet<string> blockedTools)
     {
-        if (blockedTools.Count == 0)
-            return;
-
         foreach (var call in contents.OfType<FunctionCallContent>())
         {
             if (blockedTools.Contains(call.Name))
                 call.InformationalOnly = true;
+            else if (!string.IsNullOrEmpty(call.CallId) && IsCompletionTool(call.Name))
+                _pendingCompletionCalls[call.CallId] = call.Name;
         }
     }
+
+    private bool IsCompletionTool(string toolName) =>
+        _map.Skills.Values.Any(entry =>
+            string.Equals(entry.CompletionTool, toolName, StringComparison.OrdinalIgnoreCase));
 
     private ChatOptions? FilterBlockedTools(ChatOptions? options, HashSet<string> blockedTools)
     {
@@ -162,21 +176,26 @@ public sealed class SkillPrerequisiteMiddleware : DelegatingChatClient
     }
 
     /// <summary>
-    /// Marks complete each skill whose completion tool has run: a call in the conversation with a result for it.
+    /// Marks complete each skill whose completion tool the loop has just run: a completion call from the model's last
+    /// reply whose result is among the tool results that end this call's messages, where the loop appends them.
     /// </summary>
     private void DetectCompletions(IList<ChatMessage> history)
     {
-        var contents = history.SelectMany(m => m.Contents).ToList();
-        var resultCallIds = contents.OfType<FunctionResultContent>().Select(r => r.CallId).ToHashSet(StringComparer.Ordinal);
-        if (resultCallIds.Count == 0)
+        if (_pendingCompletionCalls.IsEmpty)
             return;
 
-        var toolsRun = contents
-            .OfType<FunctionCallContent>()
-            .Where(call => resultCallIds.Contains(call.CallId) && !string.IsNullOrEmpty(call.Name))
-            .Select(call => call.Name)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var toolsRun = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = history.Count - 1; i >= 0 && history[i].Role == ChatRole.Tool; i--)
+        {
+            foreach (var result in history[i].Contents.OfType<FunctionResultContent>())
+            {
+                if (_pendingCompletionCalls.TryGetValue(result.CallId, out var toolName))
+                    toolsRun.Add(toolName);
+            }
+        }
 
+        // Only the last reply's calls can be run by this call's loop; a call left out has not run and never will.
+        _pendingCompletionCalls.Clear();
         MarkCompletedSkills(toolsRun);
     }
 

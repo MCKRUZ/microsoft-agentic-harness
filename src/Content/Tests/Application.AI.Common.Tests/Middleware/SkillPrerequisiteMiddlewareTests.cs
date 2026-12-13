@@ -68,44 +68,78 @@ public sealed class SkillPrerequisiteMiddlewareTests
     }
 
     [Fact]
-    public async Task GetResponseAsync_HistoryHoldsTheCompletionToolsResult_MarksTheSkillComplete()
+    public async Task GetResponseAsync_NextCallCarriesTheResultOfTheModelsCompletionCall_MarksTheSkillComplete()
     {
-        // Arrange: the completion tool ran, so the conversation sent to the model holds its result.
+        // Arrange: the model asks for the completion tool; the loop runs it and sends its result on the next call.
         var map = CreateMap(
             CreateEntry("validate", [], "run_validation", ["run_validation"]));
         var tracker = new InMemorySkillCompletionTracker();
-        var middleware = CreateMiddleware(map, tracker, "conv1");
-        ChatMessage[] history =
-        [
-            new(ChatRole.Assistant, [new FunctionCallContent("call-1", "run_validation")]),
-            new(ChatRole.Tool, [new FunctionResultContent("call-1", "passed")])
-        ];
+        var reply = CreateResponseWithToolCall("run_validation");
+        var middleware = CreateMiddleware(map, tracker, "conv1", reply);
+        var options = new ChatOptions { Tools = [CreateTool("run_validation")] };
+        await middleware.GetResponseAsync([], options);
 
         // Act
-        await middleware.GetResponseAsync(history, new ChatOptions { Tools = [CreateTool("run_validation")] });
+        await middleware.GetResponseAsync(WithResultFor(reply), options);
 
         // Assert
         Assert.True(tracker.IsCompleted("conv1", "validate"));
     }
 
     [Fact]
-    public async Task GetResponseAsync_HistoryHoldsTheCompletionCallWithoutAResult_DoesNotMarkTheSkillComplete()
+    public async Task GetResponseAsync_HistoryHoldsAResultForACallTheModelNeverMadeHere_DoesNotMarkTheSkillComplete()
     {
-        // Arrange: the next message's history holds a completion call the loop never ran (no result), next to
-        // another tool that did run.
+        // Arrange: a caller-supplied history claims the completion tool ran. Only a call the model made through this
+        // middleware counts, so history alone cannot unlock the skills that wait on it.
+        var map = CreateMap(
+            CreateEntry("validate", [], "run_validation", ["run_validation"]));
+        var tracker = new InMemorySkillCompletionTracker();
+        var middleware = CreateMiddleware(map, tracker, "conv1");
+
+        // Act
+        await middleware.GetResponseAsync(
+            WithResultFor(CreateResponseWithToolCall("run_validation")),
+            new ChatOptions { Tools = [CreateTool("run_validation")] });
+
+        // Assert
+        Assert.False(tracker.IsCompleted("conv1", "validate"));
+    }
+
+    [Fact]
+    public async Task GetResponseAsync_NextMessageReplaysAnUnrunCompletionCallWithAPlaceholder_DoesNotMarkTheSkillComplete()
+    {
+        // Arrange: the model asked for the completion tool on a call whose loop did not run it (its last round, or
+        // after the token ceiling). A saved conversation replays that call with a placeholder result, and the user's
+        // next message follows it.
+        var map = CreateMap(
+            CreateEntry("validate", [], "run_validation", ["run_validation"]));
+        var tracker = new InMemorySkillCompletionTracker();
+        var reply = CreateResponseWithToolCall("run_validation");
+        var middleware = CreateMiddleware(map, tracker, "conv1", reply);
+        var options = new ChatOptions { Tools = [CreateTool("run_validation")] };
+        await middleware.GetResponseAsync([], options);
+        ChatMessage[] nextMessage = [.. WithResultFor(reply), new(ChatRole.User, "carry on")];
+
+        // Act
+        await middleware.GetResponseAsync(nextMessage, options);
+
+        // Assert
+        Assert.False(tracker.IsCompleted("conv1", "validate"));
+    }
+
+    [Fact]
+    public async Task GetResponseAsync_NextCallCarriesNoResultForTheCompletionCall_DoesNotMarkTheSkillComplete()
+    {
+        // Arrange: the model asks for the completion tool, but the next call carries only another tool's result.
         var map = CreateMap(
             CreateEntry("validate", [], "run_validation", ["read_docs", "run_validation"]));
         var tracker = new InMemorySkillCompletionTracker();
-        var middleware = CreateMiddleware(map, tracker, "conv1");
-        ChatMessage[] history =
-        [
-            new(ChatRole.Assistant, [new FunctionCallContent("call-1", "read_docs")]),
-            new(ChatRole.Tool, [new FunctionResultContent("call-1", "docs")]),
-            new(ChatRole.Assistant, [new FunctionCallContent("call-2", "run_validation")])
-        ];
+        var middleware = CreateMiddleware(map, tracker, "conv1", CreateResponseWithToolCall("run_validation"));
+        var options = new ChatOptions { Tools = [CreateTool("read_docs"), CreateTool("run_validation")] };
+        await middleware.GetResponseAsync([], options);
 
         // Act
-        await middleware.GetResponseAsync(history, new ChatOptions { Tools = [CreateTool("run_validation")] });
+        await middleware.GetResponseAsync(WithResultFor(CreateResponseWithToolCall("read_docs")), options);
 
         // Assert
         Assert.False(tracker.IsCompleted("conv1", "validate"));
@@ -271,6 +305,17 @@ public sealed class SkillPrerequisiteMiddlewareTests
 
     // --- Helpers ---
 
+    /// <summary>The conversation after the loop ran the reply's tool call: the call, then its result.</summary>
+    private static ChatMessage[] WithResultFor(ChatResponse reply)
+    {
+        var call = reply.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>().Single();
+        return
+        [
+            new ChatMessage(ChatRole.Assistant, [call]),
+            new ChatMessage(ChatRole.Tool, [new FunctionResultContent(call.CallId, "ok")])
+        ];
+    }
+
     private static SkillPrerequisiteMap ValidateThenDeploy() => CreateMap(
         CreateEntry("validate", [], "check", ["read_docs", "check"]),
         CreateEntry("deploy", ["validate"], null, ["deploy_exec"]));
@@ -282,7 +327,10 @@ public sealed class SkillPrerequisiteMiddlewareTests
         ToolMode = ChatToolMode.Auto
     };
 
-    /// <summary>The library's tool loop above the middleware, as the agent factory composes them.</summary>
+    /// <summary>
+    /// The library's tool loop above the middleware. The agent factory puts other middlewares between them; none of
+    /// them changes tools or calls.
+    /// </summary>
     private static IChatClient ToolLoop(
         IChatClient model, SkillPrerequisiteMap map, ISkillCompletionTracker tracker, int maxRounds = 40) =>
         model.AsBuilder()
