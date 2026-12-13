@@ -8,8 +8,9 @@ namespace Application.AI.Common.Tests.Middleware;
 
 /// <summary>
 /// The tool loop runs any call that names a tool in its own list, even one a middleware below it withheld from that
-/// model call. The guard sits at the bottom of the pipeline, sees the tools the model was actually offered, and marks
-/// every other call informational so the loop does not run it.
+/// model call. The guard sits at the bottom of the pipeline and sees the tools the model was actually offered. It tags
+/// a call to any other tool, and its invoker on the loop answers that call "not available" instead of running it, so
+/// the model can carry on. When no tool was offered at all, it marks every call informational and the loop ends.
 /// </summary>
 public sealed class OfferedToolsGuardMiddlewareTests
 {
@@ -19,7 +20,7 @@ public sealed class OfferedToolsGuardMiddlewareTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task GetResponseAsync_ModelCallsAToolItWasNotOffered_MarksTheCallInformational(bool streaming)
+    public async Task GetResponseAsync_ModelCallsAToolItWasNotOffered_TagsTheCallWithheldForTheLoopToAnswer(bool streaming)
     {
         // Arrange
         var guard = new OfferedToolsGuardMiddleware(
@@ -28,8 +29,9 @@ public sealed class OfferedToolsGuardMiddlewareTests
         // Act
         var calls = await CallsAsync(guard, streaming, OptionsOffering(Offered));
 
-        // Assert
-        calls.Should().ContainSingle().Which.InformationalOnly.Should().BeTrue();
+        // Assert: left for the loop to answer (not informational), and tagged so its invoker refuses it.
+        calls.Should().ContainSingle().Which.Should()
+            .Match<FunctionCallContent>(c => !c.InformationalOnly && OfferedToolsGuardMiddleware.IsWithheld(c));
     }
 
     [Theory]
@@ -45,7 +47,8 @@ public sealed class OfferedToolsGuardMiddlewareTests
         var calls = await CallsAsync(guard, streaming, OptionsOffering(Offered));
 
         // Assert
-        calls.Should().ContainSingle().Which.InformationalOnly.Should().BeFalse();
+        calls.Should().ContainSingle().Which.Should()
+            .Match<FunctionCallContent>(c => !c.InformationalOnly && !OfferedToolsGuardMiddleware.IsWithheld(c));
     }
 
     [Fact]
@@ -62,30 +65,19 @@ public sealed class OfferedToolsGuardMiddlewareTests
         calls.Should().ContainSingle().Which.InformationalOnly.Should().BeTrue();
     }
 
-    [Fact]
-    public async Task GetResponseAsync_ModelCallsAWithheldTool_TheToolLoopDoesNotRunIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetResponseAsync_ModelCallsAWithheldTool_TheToolLoopDoesNotRunIt(bool streaming)
     {
         // Arrange: the loop holds both tools; the middleware below it offers the model only one.
         var runs = new List<string>();
         var model = new FakeChatClient()
             .EnqueueResponseWithToolCall(Withheld, "call-1")
             .WithDefaultResponse("done");
-        var client = model.AsBuilder()
-            .UseFunctionInvocation()
-            .Use(inner => new WithholdingClient(inner, Withheld))
-            .Use(inner => new OfferedToolsGuardMiddleware(inner))
-            .Build();
-        var options = new ChatOptions
-        {
-            Tools =
-            [
-                AIFunctionFactory.Create(() => { runs.Add(Offered); return "ok"; }, Offered),
-                AIFunctionFactory.Create(() => { runs.Add(Withheld); return "ok"; }, Withheld)
-            ]
-        };
 
         // Act
-        await client.GetResponseAsync([new ChatMessage(ChatRole.User, "go")], options);
+        await CallsAsync(ToolLoop(model), streaming, OptionsWith(runs));
 
         // Assert
         runs.Should().BeEmpty();
@@ -94,31 +86,62 @@ public sealed class OfferedToolsGuardMiddlewareTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task GetResponseAsync_OneReplyCallsAnOfferedAndAWithheldTool_RunsNeitherAndSendsNoUnansweredCall(
-        bool streaming)
+    public async Task GetResponseAsync_ModelCallsAWithheldTool_TheModelIsToldItIsNotAvailableAndAnswers(bool streaming)
     {
-        // Arrange: running only the offered call would send the model a call with no result, which providers reject.
-        var runs = new List<string>();
-        var model = new StrictModel(Offered, Withheld);
-        var client = model.AsBuilder()
-            .UseFunctionInvocation()
-            .Use(inner => new WithholdingClient(inner, Withheld))
-            .Use(inner => new OfferedToolsGuardMiddleware(inner))
-            .Build();
-        var options = new ChatOptions
-        {
-            Tools =
-            [
-                AIFunctionFactory.Create(() => { runs.Add(Offered); return "ok"; }, Offered),
-                AIFunctionFactory.Create(() => { runs.Add(Withheld); return "ok"; }, Withheld)
-            ]
-        };
+        // Arrange
+        var model = new FakeChatClient()
+            .EnqueueResponseWithToolCall(Withheld, "call-1")
+            .WithDefaultResponse("done");
 
         // Act
-        await CallsAsync(client, streaming, options);
+        await CallsAsync(ToolLoop(model), streaming, OptionsWith([]));
+
+        // Assert: the loop went round again, and the model's next request carries the refusal as the call's result.
+        model.RequestHistory.Should().HaveCount(2);
+        model.RequestHistory[1].SelectMany(m => m.Contents).OfType<FunctionResultContent>()
+            .Should().ContainSingle(r => r.CallId == "call-1")
+            .Which.Result.Should().Be(OfferedToolsGuardMiddleware.NotAvailable(Withheld));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetResponseAsync_OneReplyCallsAnOfferedAndAWithheldTool_RunsOnlyTheOfferedOne(bool streaming)
+    {
+        // Arrange: StrictModel refuses a request holding a call with no result, as providers do, so both calls must
+        // come back answered.
+        var runs = new List<string>();
+        var model = new StrictModel(Offered, Withheld);
+
+        // Act
+        await CallsAsync(ToolLoop(model), streaming, OptionsWith(runs));
 
         // Assert
-        runs.Should().BeEmpty();
+        runs.Should().Equal(Offered);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetResponseAsync_ModelCallsAToolWhenNoneWereOffered_TheLoopEndsWithoutAnotherModelCall(
+        bool streaming)
+    {
+        // Arrange: no tools offered, as past the token ceiling. Answering the call would let the loop go round again
+        // and keep spending, so the loop must end instead.
+        var model = new FakeChatClient()
+            .EnqueueResponseWithToolCall(Offered, "call-1")
+            .WithDefaultResponse("done");
+        var client = model.AsBuilder()
+            .UseFunctionInvocation(configure: c => c.FunctionInvoker = OfferedToolsGuardMiddleware.InvokeFunctionAsync)
+            .Use(inner => new WithholdingClient(inner, Offered))
+            .Use(inner => new OfferedToolsGuardMiddleware(inner))
+            .Build();
+
+        // Act
+        await CallsAsync(client, streaming, new ChatOptions { Tools = [AIFunctionFactory.Create(() => "ok", Offered)] });
+
+        // Assert
+        model.RequestHistory.Should().ContainSingle();
     }
 
     [Fact]
@@ -142,6 +165,28 @@ public sealed class OfferedToolsGuardMiddlewareTests
         // Assert
         received.Should().Equal(streamed);
     }
+
+    /// <summary>The library's tool loop with the guard's invoker, over a middleware that withholds one tool.</summary>
+    private static IChatClient ToolLoop(IChatClient model) =>
+        model.AsBuilder()
+            .UseFunctionInvocation(configure: c =>
+            {
+                c.TerminateOnUnknownCalls = true;
+                c.FunctionInvoker = OfferedToolsGuardMiddleware.InvokeFunctionAsync;
+            })
+            .Use(inner => new WithholdingClient(inner, Withheld))
+            .Use(inner => new OfferedToolsGuardMiddleware(inner))
+            .Build();
+
+    /// <summary>Both tools, as the tool loop holds them; each records its name when it runs.</summary>
+    private static ChatOptions OptionsWith(List<string> runs) => new()
+    {
+        Tools =
+        [
+            AIFunctionFactory.Create(() => { lock (runs) runs.Add(Offered); return "ok"; }, Offered),
+            AIFunctionFactory.Create(() => { lock (runs) runs.Add(Withheld); return "ok"; }, Withheld)
+        ]
+    };
 
     private static ChatOptions OptionsOffering(string toolName) => new()
     {

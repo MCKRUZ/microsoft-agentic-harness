@@ -112,7 +112,7 @@ Two factories handle the complex construction of agent instances:
 **AgentFactory** creates fully-configured `AIAgent` instances from the Microsoft.Agents.AI framework. It:
 1. Validates the requested AI provider is configured
 2. Creates a chat client via `IChatClientFactory`
-3. Builds the chat-client pipeline, in builder order: `TurnTokenScopeMiddleware` → `UseFunctionInvocation` → `TurnTokenCeilingMiddleware` → `ToolCallEvidenceObserver` → `UseOpenTelemetry` → `ObservabilityMiddleware` → `ToolDiagnosticsMiddleware` → the optional `ContextCompactionMiddleware` / `CacheStatsEnrichingChatClient` / `SkillPrerequisiteMiddleware` wrappers (the last enforces multi-skill prerequisites) → `OfferedToolsGuardMiddleware` (runs none of a reply's calls when any names a tool the model was not offered) → `UseDistributedCache` last
+3. Builds the chat-client pipeline, in builder order: `TurnTokenScopeMiddleware` → `UseFunctionInvocation` → `TurnTokenCeilingMiddleware` → `ToolCallEvidenceObserver` → `UseOpenTelemetry` → `ObservabilityMiddleware` → `ToolDiagnosticsMiddleware` → the optional `ContextCompactionMiddleware` / `CacheStatsEnrichingChatClient` / `SkillPrerequisiteMiddleware` wrappers (the last enforces multi-skill prerequisites) → `OfferedToolsGuardMiddleware` (a call to a tool the model was not offered is answered "not available" by the tool loop's invoker instead of run) → `UseDistributedCache` last
 4. Wires tools and context providers
 5. Returns a ready-to-use agent
 

@@ -183,6 +183,8 @@ public partial class AgentFactory
                 c.MaximumConsecutiveErrorsPerRequest = 3;
                 c.MaximumIterationsPerRequest = limits.MaxToolRounds;
                 c.TerminateOnUnknownCalls = true;
+                // Answers "not available" to a call the guard below tagged as withheld, instead of running it.
+                c.FunctionInvoker = Middleware.OfferedToolsGuardMiddleware.InvokeFunctionAsync;
             })
             // Directly under the tool loop, so it sees every model call: once this message has spent its token
             // ceiling, the next call goes out without function tools and the loop ends with an answer.
@@ -194,7 +196,8 @@ public partial class AgentFactory
             // Under the tool loop (only the ceiling, which changes no messages, sits between), so a scored turn that
             // fails partway still shows every call the model asked for and every result it was sent. It passes
             // everything on unchanged, including the service lookup above. It keeps the call objects themselves, so a
-            // call the guard below marks informational (not run) is recorded with that mark.
+            // call the guard below marks informational (not run) is recorded with that mark, and a call it tags as
+            // withheld is followed by the "not available" result the loop sends back.
             .Use(inner => new Middleware.ToolCallEvidenceObserver(inner))
             .UseOpenTelemetry(configure: c => c.EnableSensitiveData = captureSensitive)
             .Use(inner => new Middleware.ObservabilityMiddleware(
@@ -256,9 +259,11 @@ public partial class AgentFactory
                     _loggerFactory.CreateLogger<Middleware.SkillPrerequisiteMiddleware>()));
         }
 
-        // Last before the cache, so it sees the tools that actually go to the model: a call to a function the model was
-        // not offered on this call (withheld by the ceiling or by unmet prerequisites above) is marked informational,
-        // and the tool loop, which matches calls against its own full tool list, does not run it.
+        // Last before the cache, so it sees the tools that actually go to the model. The tool loop matches calls against
+        // its own full tool list, so a call to a function the model was not offered on this call (withheld by unmet
+        // prerequisites above) is tagged here and answered "not available" by the loop's invoker set above; when no
+        // function was offered at all (the token ceiling, the loop's last round), every call is marked informational and
+        // the loop ends.
         chatClientBuilder = chatClientBuilder.Use(inner => new Middleware.OfferedToolsGuardMiddleware(inner));
 
         // Every cached response expires (#901): the caching client sets no expiry of its own. And every cached response

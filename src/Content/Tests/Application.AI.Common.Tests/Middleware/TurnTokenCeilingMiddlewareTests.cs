@@ -280,7 +280,11 @@ public sealed class TurnTokenCeilingMiddlewareTests
         IChatClient inner, int ceiling, string agentName, ILogger<TurnTokenCeilingMiddleware>? logger = null) =>
         inner.AsBuilder()
             .Use(client => new TurnTokenScopeMiddleware(client))
-            .UseFunctionInvocation(configure: c => c.MaximumIterationsPerRequest = 40)
+            .UseFunctionInvocation(configure: c =>
+            {
+                c.MaximumIterationsPerRequest = 40;
+                c.FunctionInvoker = OfferedToolsGuardMiddleware.InvokeFunctionAsync;
+            })
             .Use(client => new TurnTokenCeilingMiddleware(
                 client, ceiling, logger ?? new CapturingLogger<TurnTokenCeilingMiddleware>(), agentName))
             .Use(client => new OfferedToolsGuardMiddleware(client))

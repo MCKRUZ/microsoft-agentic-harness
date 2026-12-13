@@ -23,8 +23,10 @@ namespace Application.AI.Common.Middleware;
 ///   <item>It has no <c>CompletionTool</c> declared (always complete), or</item>
 ///   <item>Its <c>CompletionTool</c> has been run by the tool loop (tracked via <see cref="ISkillCompletionTracker"/>):
 ///   the model asked for it in its last reply, and the loop's next call to the model ends with that call's result.
-///   The result counts whatever it says, including an error or a refusal. Asking is not enough, because the loop does
-///   not run every call the model asks for: not on its last round, not after the token ceiling, not a withheld tool.
+///   The result counts whatever it says, including an error or a refusal, except the "not available" answer a withheld
+///   tool gets (<see cref="OfferedToolsGuardMiddleware"/>), since that tool did not run. Asking is not enough, because
+///   the loop does not run every call the model asks for: not on its last round, not after the token ceiling, not a
+///   withheld tool.
 ///   Nor is a result found anywhere else in the history: a saved conversation replays an unrun call with a placeholder
 ///   result, and a caller could supply one. So a completion tool that runs with no model call after it in that turn
 ///   (a tool that ends the loop, the loop stopping on repeated errors, the turn being cancelled) is not counted, and the
@@ -34,8 +36,8 @@ namespace Application.AI.Common.Middleware;
 /// <para>
 /// This middleware sits below the tool loop, which matches each call against its own tool list, not against the
 /// tools sent here. A call to a withheld tool, which the model can name because it saw it earlier, is therefore
-/// stopped further down, by <see cref="OfferedToolsGuardMiddleware"/>; such a call gets no result, so it never
-/// completes a skill here.
+/// stopped further down, by <see cref="OfferedToolsGuardMiddleware"/>, which tags it before the reply reaches this
+/// middleware; a tagged call is never remembered here, so its "not available" answer never completes a skill.
 /// </para>
 /// <para>
 /// The calls waiting for a result are kept per user message (<see cref="TurnTokenSpend"/>), not on this instance. The
@@ -129,7 +131,9 @@ public sealed class SkillPrerequisiteMiddleware : DelegatingChatClient
     {
         foreach (var call in contents.OfType<FunctionCallContent>())
         {
-            if (!string.IsNullOrEmpty(call.CallId) && _completionTools.Contains(call.Name))
+            if (!string.IsNullOrEmpty(call.CallId)
+                && _completionTools.Contains(call.Name)
+                && !OfferedToolsGuardMiddleware.IsWithheld(call))
                 PendingCompletionCalls()[call.CallId] = call.Name;
         }
     }

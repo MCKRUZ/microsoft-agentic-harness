@@ -183,7 +183,7 @@ public sealed class AgentFactoryTurnLimitTests
     }
 
     /// <summary>Runs one message through the agent, streamed or not, as a host would.</summary>
-    private static async Task RunAsync(Microsoft.Agents.AI.AIAgent agent, string message, bool streaming)
+    internal static async Task RunAsync(Microsoft.Agents.AI.AIAgent agent, string message, bool streaming)
     {
         if (!streaming)
         {
@@ -194,7 +194,7 @@ public sealed class AgentFactoryTurnLimitTests
         await foreach (var _ in agent.RunStreamingAsync(message)) { }
     }
 
-    private static AgentFactory CreateFactory(FakeChatClient innerClient, int maxToolRounds, int? turnTokenBudget = null)
+    internal static AgentFactory CreateFactory(FakeChatClient innerClient, int maxToolRounds, int? turnTokenBudget = null)
     {
         var chatClientFactory = new Mock<IChatClientFactory>();
         chatClientFactory

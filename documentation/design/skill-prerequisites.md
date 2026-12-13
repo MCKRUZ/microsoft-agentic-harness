@@ -116,7 +116,7 @@ On each LLM call:
 6. Forward to inner client
 7. Mark any call in the response to a blocked tool `InformationalOnly`, so the tool loop above (which matches calls against its own, unfiltered tool list) does not run it, and remember the response's other completion-tool calls for step 2
 
-A completion tool counts only once the loop has run it; its result counts whatever it says, an error or a refusal included. Asking for it is not enough: the tool loop does not run calls made on its last round, after the token budget is spent, or to a withheld tool. Nor is a result elsewhere in the history: a saved conversation replays an unrun call with a placeholder result, and a caller could supply one.
+A completion tool counts only once the loop has run it; its result counts whatever it says, an error or a refusal included, except the "not available" answer a withheld tool gets in place of running. Asking for it is not enough: the tool loop does not run calls made on its last round, after the token budget is spent, or to a withheld tool. Nor is a result elsewhere in the history: a saved conversation replays an unrun call with a placeholder result, and a caller could supply one.
 
 ### Why not a MediatR behavior?
 

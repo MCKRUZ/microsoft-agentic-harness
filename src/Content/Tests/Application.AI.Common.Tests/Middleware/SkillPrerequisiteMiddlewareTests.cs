@@ -210,6 +210,29 @@ public sealed class SkillPrerequisiteMiddlewareTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task GetResponseAsync_ModelCallsAWithheldCompletionTool_DoesNotMarkItsSkillComplete(bool streaming)
+    {
+        // Arrange: "deploy" waits on "validate", so its completion tool deploy_done is withheld. The model asks for it
+        // anyway and is told it is not available. That reply is a result, but the tool did not run, so "deploy" must
+        // stay incomplete and "release", which waits on it, must stay locked.
+        var runs = new List<string>();
+        var tracker = new InMemorySkillCompletionTracker();
+        var map = CreateMap(
+            CreateEntry("validate", [], "check", ["check"]),
+            CreateEntry("deploy", ["validate"], "deploy_done", ["deploy_done"]),
+            CreateEntry("release", ["deploy"], null, ["release_exec"]));
+        var client = ToolLoop(ModelCalling("deploy_done"), map, tracker);
+
+        // Act
+        await RunAsync(client, streaming, OptionsWith(runs, "check", "deploy_done", "release_exec"));
+
+        // Assert
+        Assert.False(tracker.IsCompleted("conv1", "deploy"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task GetResponseAsync_CompletionToolRuns_UnlocksTheDependentSkillInTheSameTurn(bool streaming)
     {
         // Arrange
@@ -365,8 +388,9 @@ public sealed class SkillPrerequisiteMiddlewareTests
     };
 
     /// <summary>
-    /// The library's tool loop above the middleware and the guard below it, as the agent factory composes them. The
-    /// factory puts other middlewares between them; none of them changes tools or calls.
+    /// The library's tool loop above the middleware and the guard below it, with the guard's invoker on the loop, as the
+    /// agent factory composes them. The factory puts other middlewares between them; none of them changes tools or
+    /// calls.
     /// </summary>
     private static IChatClient ToolLoop(
         IChatClient model, SkillPrerequisiteMap map, ISkillCompletionTracker tracker, int maxRounds = 40) =>
@@ -375,6 +399,7 @@ public sealed class SkillPrerequisiteMiddlewareTests
             {
                 c.MaximumIterationsPerRequest = maxRounds;
                 c.TerminateOnUnknownCalls = true;
+                c.FunctionInvoker = OfferedToolsGuardMiddleware.InvokeFunctionAsync;
             })
             .Use(inner => new SkillPrerequisiteMiddleware(
                 inner, tracker, map, "conv1", NullLogger<SkillPrerequisiteMiddleware>.Instance))
