@@ -121,6 +121,28 @@ public sealed class OfferedToolsGuardMiddlewareTests
         runs.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task GetStreamingResponseAsync_TextFollowsACall_KeepsTheUpdatesInTheOrderTheyCame()
+    {
+        // Arrange: a reply whose call arrives before more text and a usage update, as a provider may stream it.
+        ChatResponseUpdate[] streamed =
+        [
+            new(ChatRole.Assistant, "before"),
+            new(ChatRole.Assistant, [new FunctionCallContent("call-1", Offered)]),
+            new(ChatRole.Assistant, "after"),
+            new(ChatRole.Assistant, [new UsageContent(new UsageDetails { InputTokenCount = 1 })])
+        ];
+        var guard = new OfferedToolsGuardMiddleware(new StreamingModel(streamed));
+
+        // Act
+        var received = new List<ChatResponseUpdate>();
+        await foreach (var update in guard.GetStreamingResponseAsync([new(ChatRole.User, "go")], OptionsOffering(Offered)))
+            received.Add(update);
+
+        // Assert
+        received.Should().Equal(streamed);
+    }
+
     private static ChatOptions OptionsOffering(string toolName) => new()
     {
         Tools = [AIFunctionFactory.Create(() => "ok", toolName)]
@@ -162,6 +184,30 @@ public sealed class OfferedToolsGuardMiddlewareTests
                 sent.Tools = [.. sent.Tools.Where(t => t.Name != withheld)];
             return base.GetStreamingResponseAsync(messages, sent, cancellationToken);
         }
+    }
+
+    /// <summary>A model that streams the given updates.</summary>
+    private sealed class StreamingModel(IReadOnlyList<ChatResponseUpdate> updates) : IChatClient
+    {
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(updates.ToChatResponse());
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            foreach (var update in updates)
+            {
+                await Task.Yield();
+                yield return update;
+            }
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose() { }
     }
 
     /// <summary>

@@ -88,6 +88,33 @@ public sealed class SkillPrerequisiteMiddlewareTests
     }
 
     [Fact]
+    public async Task GetResponseAsync_AnotherMessageCallsTheModelBetweenTheCallAndItsResult_StillMarksTheSkillComplete()
+    {
+        // Arrange: the pipeline is built once per agent and reused, so a second message can call the model through
+        // this middleware while the first message's tool loop is running its completion tool.
+        var map = CreateMap(
+            CreateEntry("validate", [], "run_validation", ["run_validation"]));
+        var tracker = new InMemorySkillCompletionTracker();
+        var middleware = new SkillPrerequisiteMiddleware(
+            new FakeChatClient().EnqueueResponseWithToolCall("run_validation", "call-a").WithDefaultResponse("done"),
+            tracker, map, "conv1", NullLogger<SkillPrerequisiteMiddleware>.Instance);
+        var options = new ChatOptions { Tools = [CreateTool("run_validation")] };
+        var first = new TurnTokenSpend();
+        ChatResponse reply;
+        using (TurnTokenSpend.Begin(first))
+            reply = await middleware.GetResponseAsync([new ChatMessage(ChatRole.User, "validate")], options);
+        using (TurnTokenSpend.Begin(new TurnTokenSpend()))
+            await middleware.GetResponseAsync([new ChatMessage(ChatRole.User, "something else")], options);
+
+        // Act
+        using (TurnTokenSpend.Begin(first))
+            await middleware.GetResponseAsync(WithResultFor(reply), options);
+
+        // Assert
+        Assert.True(tracker.IsCompleted("conv1", "validate"));
+    }
+
+    [Fact]
     public async Task GetResponseAsync_HistoryHoldsAResultForACallTheModelNeverMadeHere_DoesNotMarkTheSkillComplete()
     {
         // Arrange: a caller-supplied history claims the completion tool ran. Only a call the model made through this

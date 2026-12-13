@@ -20,8 +20,9 @@ namespace Application.AI.Common.Middleware;
 /// It marks the whole reply, not only the bad call. The loop never writes a result for an informational call, so if it
 /// ran the other calls and went round again, the next request would carry a call with no result, which providers
 /// reject. Marking every call ends the loop instead, as the loop's own handling of an unknown function did. When the
-/// reply streams, the updates that carry calls are held back until the reply is complete, so the decision covers every
-/// call before the loop sees any of them.
+/// reply streams, every update from the first one that carries a call is held back until the reply is complete, so the
+/// decision covers every call before the loop sees any of them; the loop takes each call as its update arrives. Held
+/// updates go on in the order they came, which the loop's own hold-back already imposed on everything above it.
 /// </para>
 /// <para>
 /// Only functions are guarded (<see cref="AIFunctionDeclaration"/>): a tool the provider runs itself does not come back
@@ -60,7 +61,7 @@ public sealed class OfferedToolsGuardMiddleware : DelegatingChatClient
         var heldBack = new List<ChatResponseUpdate>();
         await foreach (var update in base.GetStreamingResponseAsync(messages, options, cancellationToken))
         {
-            if (update.Contents.OfType<FunctionCallContent>().Any())
+            if (heldBack.Count > 0 || update.Contents.OfType<FunctionCallContent>().Any())
                 heldBack.Add(update);
             else
                 yield return update;

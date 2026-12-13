@@ -37,6 +37,12 @@ namespace Application.AI.Common.Middleware;
 /// stopped further down, by <see cref="OfferedToolsGuardMiddleware"/>; such a call gets no result, so it never
 /// completes a skill here.
 /// </para>
+/// <para>
+/// The calls waiting for a result are kept per user message (<see cref="TurnTokenSpend"/>), not on this instance. The
+/// pipeline is built once per agent and reused, so another message calling the model between a call and its result
+/// would otherwise discard the call, and the skill would never count as complete. Outside a message scope (a pipeline
+/// built without <see cref="TurnTokenScopeMiddleware"/>) they are kept on this instance.
+/// </para>
 /// </remarks>
 public sealed class SkillPrerequisiteMiddleware : DelegatingChatClient
 {
@@ -45,9 +51,10 @@ public sealed class SkillPrerequisiteMiddleware : DelegatingChatClient
     private readonly string _conversationId;
     private readonly ILogger _logger;
 
-    // The completion-tool calls in the model's last reply through this middleware, by call id: the loop's next call
-    // carries their results if it ran them.
-    private readonly ConcurrentDictionary<string, string> _pendingCompletionCalls = new(StringComparer.Ordinal);
+    // The completion-tool calls in the model's last reply for each message, by call id: the loop's next call carries
+    // their results if it ran them.
+    private readonly ConditionalWeakTable<TurnTokenSpend, ConcurrentDictionary<string, string>> _pendingByMessage = new();
+    private readonly ConcurrentDictionary<string, string> _pendingOutsideMessage = new(StringComparer.Ordinal);
     private readonly HashSet<string> _completionTools;
 
     /// <summary>
@@ -123,9 +130,14 @@ public sealed class SkillPrerequisiteMiddleware : DelegatingChatClient
         foreach (var call in contents.OfType<FunctionCallContent>())
         {
             if (!string.IsNullOrEmpty(call.CallId) && _completionTools.Contains(call.Name))
-                _pendingCompletionCalls[call.CallId] = call.Name;
+                PendingCompletionCalls()[call.CallId] = call.Name;
         }
     }
+
+    private ConcurrentDictionary<string, string> PendingCompletionCalls() =>
+        TurnTokenSpend.Current is { } message
+            ? _pendingByMessage.GetValue(message, _ => new ConcurrentDictionary<string, string>(StringComparer.Ordinal))
+            : _pendingOutsideMessage;
 
     private ChatOptions? FilterBlockedTools(ChatOptions? options)
     {
@@ -185,7 +197,8 @@ public sealed class SkillPrerequisiteMiddleware : DelegatingChatClient
     /// </summary>
     private void DetectCompletions(IList<ChatMessage> history)
     {
-        if (_pendingCompletionCalls.IsEmpty)
+        var pending = PendingCompletionCalls();
+        if (pending.IsEmpty)
             return;
 
         var toolsRun = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -193,13 +206,13 @@ public sealed class SkillPrerequisiteMiddleware : DelegatingChatClient
         {
             foreach (var result in history[i].Contents.OfType<FunctionResultContent>())
             {
-                if (_pendingCompletionCalls.TryGetValue(result.CallId, out var toolName))
+                if (pending.TryGetValue(result.CallId, out var toolName))
                     toolsRun.Add(toolName);
             }
         }
 
         // Only the last reply's calls can be run by this call's loop; a call left out has not run and never will.
-        _pendingCompletionCalls.Clear();
+        pending.Clear();
         MarkCompletedSkills(toolsRun);
     }
 
