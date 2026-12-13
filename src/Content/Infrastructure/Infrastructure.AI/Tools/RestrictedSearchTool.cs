@@ -17,9 +17,9 @@ namespace Infrastructure.AI.Tools;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Only surfaced to the proposer's tool set when <see cref="MetaHarnessConfig.EnableShellTool"/>
-/// is <c>true</c>. The tool is always registered in DI; the flag is evaluated at tool-set
-/// assembly time (section 11 proposer), not here.
+/// The tool is always registered in DI. An agent reaches it only when one of its skills lists
+/// <c>restricted_search</c> in <c>allowed-tools</c>; the shipped harness-proposer skill does not, and
+/// reads its evidence through <c>evidence_reader</c> instead.
 /// </para>
 /// <para>
 /// Security pipeline (fail-fast, evaluated in order):
@@ -88,7 +88,7 @@ public sealed class RestrictedSearchTool : ITool
     /// <inheritdoc />
     public string Description =>
         "Executes read-only shell commands (grep, rg, cat, find, ls, head, tail, jq, wc) " +
-        "sandboxed to the trace root directory. Only available when EnableShellTool is true.";
+        "sandboxed to the trace root directory.";
 
     /// <inheritdoc />
     public IReadOnlyList<string> SupportedOperations { get; } = ["execute"];

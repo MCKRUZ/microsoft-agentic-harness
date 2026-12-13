@@ -47,8 +47,6 @@ public static class DelegationRoster
         if (s_current.Value is not null)
             throw new InvalidOperationException("A delegation run is already open on this flow.");
 
-        var run = new DelegationRun([.. allowedAgents]);
-        run.SetRestore(AmbientScope.Begin(s_current, run));
-        return run;
+        return new DelegationRun([.. allowedAgents], s_current);
     }
 }

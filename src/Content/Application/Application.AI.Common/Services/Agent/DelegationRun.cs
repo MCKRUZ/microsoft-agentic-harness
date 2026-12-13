@@ -9,10 +9,15 @@ namespace Application.AI.Common.Services.Agent;
 /// </summary>
 public sealed class DelegationRun : IDisposable
 {
+    private readonly IDisposable _restore;
     private ImmutableList<DelegationOutcome> _outcomes = [];
-    private IDisposable? _restore;
 
-    internal DelegationRun(ImmutableArray<string> allowedAgents) => AllowedAgents = allowedAgents;
+    /// <summary>Opens the run by publishing it to <paramref name="slot"/> for the current flow.</summary>
+    internal DelegationRun(ImmutableArray<string> allowedAgents, AsyncLocal<DelegationRun?> slot)
+    {
+        AllowedAgents = allowedAgents;
+        _restore = AmbientScope.Begin(slot, this);
+    }
 
     /// <summary>The agents this run may delegate to; empty when it may delegate to none.</summary>
     public IReadOnlyList<string> AllowedAgents { get; }
@@ -42,8 +47,6 @@ public sealed class DelegationRun : IDisposable
         ImmutableInterlocked.Update(ref _outcomes, list => list.Add(outcome));
     }
 
-    /// <summary>Ends the restriction for the flow that opened it.</summary>
-    public void Dispose() => Interlocked.Exchange(ref _restore, null)?.Dispose();
-
-    internal void SetRestore(IDisposable restore) => _restore = restore;
+    /// <summary>Ends the restriction for the flow that opened it. Safe to call more than once.</summary>
+    public void Dispose() => _restore.Dispose();
 }

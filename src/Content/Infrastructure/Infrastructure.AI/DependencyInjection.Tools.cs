@@ -93,8 +93,8 @@ public static partial class DependencyInjection
                 sp.GetRequiredService<IOptionsMonitor<AppConfig>>(),
                 sp.GetRequiredService<ILogger<Verification.Readers.ConfigSnapshotLocatedArtifactReader>>()));
 
-        // Restricted search tool — sandboxed read-only shell commands for the proposer.
-        // Always registered; surfaced to the proposer only when EnableShellTool is true.
+        // Restricted search tool — sandboxed read-only shell commands. Always registered; an agent gets it
+        // only if its skill lists restricted_search in allowed-tools (the shipped proposer skill does not).
         services.AddKeyedSingleton<ITool>(RestrictedSearchTool.ToolName, (sp, _) =>
             new RestrictedSearchTool(
                 sp.GetRequiredService<IOptionsMonitor<MetaHarnessConfig>>(),

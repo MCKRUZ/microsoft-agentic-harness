@@ -157,26 +157,28 @@ public sealed class DelegateToSubagentTool : ITool
         // The run flows to every depth, so a helper that carries this tool is held to the same list. The
         // supervisor refuses unlisted targets too; this check gives the model a refusal it can act on.
         var run = DelegationRoster.Current;
-        if (run is not null)
+        if (run is null)
         {
-            var listed = run.Match(targetAgent);
-            if (listed is null)
-                return ToolResult.Fail(RosterRefusal(run.AllowedAgents));
-            targetAgent = listed;
+            return await DelegateAsync(
+                task,
+                targetAgent,
+                ParseCapabilities(GetString(parameters, "capabilities")),
+                ParseTier(GetString(parameters, "minimum_tier")),
+                depth,
+                cancellationToken);
         }
 
-        var result = await DelegateAsync(
-            task,
-            targetAgent,
-            ParseCapabilities(GetString(parameters, "capabilities")),
-            ParseTier(GetString(parameters, "minimum_tier")),
-            depth,
-            cancellationToken);
+        var listed = run.Match(targetAgent);
+        if (listed is null)
+            return ToolResult.Fail(RosterRefusal(run.AllowedAgents));
+
+        // A listed target is a named delegation, so capabilities and tier play no part.
+        var result = await DelegateAsync(task, listed, [], DefaultMinimumTier, depth, cancellationToken);
 
         // Only the run's own delegations are its results; a helper's nested delegations are not.
-        if (depth == 0 && run is not null)
+        if (depth == 0)
             run.Record(new DelegationOutcome(
-                targetAgent!, task, (result.Success ? result.Output : result.Error) ?? string.Empty, result.Success));
+                listed, task, (result.Success ? result.Output : result.Error) ?? string.Empty, result.Success));
 
         return result;
     }
