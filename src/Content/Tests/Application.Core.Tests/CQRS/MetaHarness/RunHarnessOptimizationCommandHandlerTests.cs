@@ -301,6 +301,72 @@ public sealed class RunHarnessOptimizationCommandHandlerTests : IDisposable
         Assert.Equal(3, result.IterationCount);
     }
 
+    private const string ScreenerDetail = "screener detail that must not reach the learnings";
+
+    /// <summary>Every refusal the screening pipeline throws for a request: blocked, injection, screener down.</summary>
+    public static TheoryData<string> ScreeningRefusals => new() { "blocked", "injection", "unavailable" };
+
+    private static Exception BuildRefusal(string kind) => kind switch
+    {
+        "blocked" => new ContentSafetyException(ScreenerDetail, "violence"),
+        "injection" => new PromptInjectionBlockedException(ScreenerDetail),
+        "unavailable" => new ContentSafetyUnavailableException(ScreenerDetail),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
+    };
+
+    /// <summary>
+    /// The proposer's task is screened, so the screening pipeline can refuse it. A refusal is one failed
+    /// candidate, like any other proposer failure, not the end of the run. Its recorded reason is the
+    /// fixed client message: the reason is written to the learnings file, which feeds the next proposer
+    /// prompt, so it must not carry the screener's own detail.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ScreeningRefusals))]
+    public async Task Handle_ProposerTaskRefusedByScreening_RecordsFailedCandidatesAndContinues(string kind)
+    {
+        // Arrange
+        var runId = Guid.NewGuid();
+        CreateEvalTaskFile();
+        SetupSeedCandidate(runId);
+
+        var savedCandidates = new List<HarnessCandidate>();
+        _repository
+            .Setup(x => x.SaveAsync(It.IsAny<HarnessCandidate>(), It.IsAny<CancellationToken>()))
+            .Callback<HarnessCandidate, CancellationToken>((c, _) => savedCandidates.Add(c))
+            .Returns(Task.CompletedTask);
+        _repository
+            .Setup(x => x.GetBestAsync(runId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((HarnessCandidate?)null);
+        _repository
+            .Setup(x => x.ListAsync(runId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+
+        var refusal = BuildRefusal(kind);
+        _proposer
+            .Setup(x => x.ProposeAsync(It.IsAny<HarnessProposerContext>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(refusal);
+        // Only the seed is ever evaluated: every proposal is refused before evaluation.
+        _evaluator
+            .Setup(x => x.EvaluateAsync(It.IsAny<HarnessCandidate>(), It.IsAny<IReadOnlyList<EvalTask>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((HarnessCandidate c, IReadOnlyList<EvalTask> _, CancellationToken _) =>
+                new EvaluationResult(c.CandidateId, 0.5, 100, []));
+
+        // Act
+        var result = await BuildHandler().Handle(BuildCommand(runId, maxIterations: 2), default);
+
+        // Assert: both iterations ran, each refusal is a failed candidate carrying only the client message,
+        // and the learnings the next prompt reads never quote the screener.
+        var clientMessage = ((IScreeningRefusal)refusal).ClientMessage;
+        var learnings = await File.ReadAllTextAsync(
+            Path.Combine(_tempDir, "optimizations", runId.ToString(), "learnings.md"));
+        Assert.Equal(2, result.IterationCount);
+        Assert.Equal(
+            [clientMessage, clientMessage],
+            savedCandidates.Where(c => c.Status == HarnessCandidateStatus.Failed).Select(c => c.FailureReason));
+        Assert.DoesNotContain(ScreenerDetail, learnings);
+        Assert.Contains(clientMessage, learnings);
+    }
+
     [Fact]
     public async Task Handle_ScoreBelowThreshold_DoesNotUpdateBest()
     {

@@ -58,7 +58,7 @@ Four commands drive everything:
 
 - **ExecuteAgentTurn** handles a single turn — one round of messages in, tool calls out, results back.
 - **RunConversation** wraps the full loop — calling ExecuteAgentTurn repeatedly until the agent says it's done.
-- **RunOrchestratedTask** is where it gets interesting — an orchestrator agent decomposes a complex task into subtasks, spins up sub-agents for each one, runs their conversations one after another, and synthesizes the results.
+- **RunOrchestratedTask** is where it gets interesting — one run of an orchestrator agent that does small pieces of the work itself and hands self-contained pieces to the agents it was given, through the `delegate_task` tool, then writes the final answer from its own work and their results.
 - **RunHarnessOptimization** runs the meta-harness outer loop — proposing changes to skill files, evaluating them against a benchmark, and persisting the best candidates.
 
 ### Skills: Teaching Agents What They Know
@@ -73,7 +73,7 @@ Skills use a three-tier progressive disclosure model:
 
 **Tier 3 — The Filing Cabinet (unbounded).** Scripts, reference documents, templates, examples, fetched on demand through the `read_skill_resource` tool. This is the heavy context that would blow the budget if loaded eagerly. Note that the shipped skill loader does not populate Tier-3 resource lists yet, so out of the box no skill advertises anything at this tier.
 
-Skills are declared in `SKILL.md` files — plain Markdown that humans can read and edit without touching code. An orchestrator agent's skill file describes how to decompose tasks. A research agent's describes how to find and analyze information. Drop a new `SKILL.md` into the skills directory and the agent picks it up at runtime.
+Skills are declared in `SKILL.md` files — plain Markdown that humans can read and edit without touching code. An orchestrator agent's skill file describes when to do work itself and when to delegate it. A research agent's describes how to find and analyze information. Drop a new `SKILL.md` into the skills directory and the agent picks it up at runtime.
 
 The `IContextBudgetTracker` watches over all of this, tracking how many tokens are allocated to the system prompt, loaded skills, tool schemas, and conversation history. Progressive skill loading itself is handled by the Agent Framework's `AgentSkillsProvider`, which advertises each skill up front and exposes `load_skill` / `read_skill_resource` tools the model calls on demand.
 
@@ -185,7 +185,7 @@ Operational invariants worth knowing:
 
 ### Planner: DAG-Based Task Decomposition
 
-The orchestrator can decompose a task into sub-agents, but those sub-agents still work in a flat loop. The planner adds structure: it turns a high-level goal into a directed acyclic graph (DAG) where each node is an executable step with explicit dependencies, and the executor runs them with bounded concurrency while respecting those edges.
+The orchestrator can hand pieces of a task to sub-agents, but it decides as it goes, with no explicit structure. The planner adds structure: it turns a high-level goal into a directed acyclic graph (DAG) where each node is an executable step with explicit dependencies, and the executor runs them with bounded concurrency while respecting those edges.
 
 Six step types cover the common patterns:
 
@@ -559,7 +559,7 @@ The ConsoleUI launches an interactive [Spectre.Console](https://spectreconsole.n
 
 **Start here:** The **Research Agent** runs a standalone conversation — one agent, a few tools, a question to answer. It shows the basic loop: user message in, tool calls out, synthesized answer back.
 
-**Then try:** The **Orchestrator Agent** adds multi-agent coordination. Give it a complex task and watch it decompose the work, spin up sub-agents, and merge their results into a coherent output.
+**Then try:** The **Orchestrator Agent** adds multi-agent coordination. Give it a complex task and watch it decide which pieces to hand to the research agent and combine their results into one answer.
 
 **Go deeper:** **MCP Tools Discovery** connects to external MCP servers and pulls in remote tools at runtime. **Tool Converter Demo** shows the `ITool` to `AITool` bridge that makes keyed DI tools visible to the LLM. **Persistent Agent** creates a long-running agent on Azure AI Foundry with threads that survive across sessions. **A2A Agent-to-Agent** demonstrates the full discovery-and-delegation protocol between distributed agents.
 

@@ -1,3 +1,4 @@
+using DelegationRoster = Application.AI.Common.Services.Agent.DelegationRoster;
 using Application.AI.Common.Factories;
 using Application.AI.Common.Interfaces;
 using Application.AI.Common.Interfaces.Agent;
@@ -1067,4 +1068,50 @@ public sealed class CapabilityMatchSupervisorTests : IDisposable
         DelegationDepth = 0,
         StartedAt = DateTimeOffset.UtcNow
     };
+
+    // ── An open orchestrated run: delegation limited to its listed agents ────────
+
+    [Fact]
+    public async Task DelegateToNamedAgentAsync_OpenRunNotListingTheTarget_RefusesWithoutBuildingAnAgent()
+    {
+        // The supervisor is where every delegation ends up, so the run's list holds here whatever the caller.
+        _agentRegistryMock.Setup(r => r.TryGet("peer-agent")).Returns(
+            new AgentDefinition { Id = "peer-agent", Name = "Peer Agent", Description = "d" });
+        using var run = DelegationRoster.Begin(["research-agent"]);
+
+        var result = await _supervisor.DelegateToNamedAgentAsync("peer-agent", "test task", "caller-agent");
+
+        result.IsSuccess.Should().BeFalse();
+        _agentFactoryMock.Verify(f => f.CreateAgentWithContextFromSkillsAsync(
+            It.IsAny<IReadOnlyList<string>>(), It.IsAny<SkillAgentOptions>(), It.IsAny<CancellationToken>()), Times.Never());
+    }
+
+    [Fact]
+    public async Task DelegateToNamedAgentAsync_OpenRunListingTheTarget_StillDelegates()
+    {
+        // The other direction: the list must not refuse the agents it names.
+        _agentRegistryMock.Setup(r => r.TryGet("peer-agent")).Returns(
+            new AgentDefinition { Id = "peer-agent", Name = "Peer Agent", Description = "d" });
+        _agentFactoryMock
+            .Setup(f => f.CreateAgentWithContextFromSkillsAsync(
+                It.IsAny<IReadOnlyList<string>>(), It.IsAny<SkillAgentOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AgentBuildResult(new TestableAIAgent("NAMED_OUTPUT"), new AgentExecutionContext()));
+        using var run = DelegationRoster.Begin(["Peer-Agent"]);
+
+        var result = await _supervisor.DelegateToNamedAgentAsync("peer-agent", "test task", "caller-agent");
+
+        result.IsSuccess.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task DelegateAsync_WhileARunIsOpen_RefusesTheCapabilityPickWithoutSelecting()
+    {
+        // A capability pick chooses its own agent, which a run limited to named agents cannot allow.
+        using var run = DelegationRoster.Begin(["research-agent"]);
+
+        var result = await _supervisor.DelegateAsync("test task", ["tool_a"], AutonomyLevel.Supervised);
+
+        result.IsSuccess.Should().BeFalse();
+        _strategyMock.Verify(st => st.SelectAgent(It.IsAny<SupervisorDecisionContext>()), Times.Never());
+    }
 }

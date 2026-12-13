@@ -24,7 +24,7 @@ Code↔English of the turn handler — the single most important piece of code.
 Code↔English of the conversation loop — how turns chain together.
 
 ### Screen 5: RunOrchestratedTask — Going Multi-Agent + Quiz
-Brief explanation of how the orchestrator decomposes tasks and runs sub-agents in parallel, then quiz.
+Brief explanation of how the orchestrator handles a task in one governed run: it does small or tightly connected work itself and hands self-contained pieces to the agents listed for the task by calling `delegate_task` (any other target is refused; an empty list means it does everything itself). The run is bounded like any agent's turn, by the tool-round limit (`AgentFramework:MaxToolRoundsPerRequest`, 40 by default) and the command's 10-minute timeout. Then the quiz.
 
 ## Code Snippets
 
@@ -83,23 +83,29 @@ while (turnCount < request.MaxTurns)
 }
 ```
 
-### Snippet 3: RunOrchestratedTask decomposition
+### Snippet 3: RunOrchestratedTask, one governed run
 ```csharp
-// Phase 1: Create orchestrator and get task decomposition
-var agentCatalog = BuildAgentCatalog(request.AvailableAgents);
+// Opened before the run (so not even its first tool round can delegate outside the list) and closed after it
+using var run = DelegationRoster.Begin(request.AvailableAgents);
 
-var orchestratorContext = await _contextFactory.CreateAsync(
-    request.OrchestratorName, cancellationToken);
-var orchestrator = _agentFactory.CreateAgent(orchestratorContext.Definition);
+var orchestrator = await _agentFactory.CreateAgentFromSkillAsync(
+    request.OrchestratorName,
+    new SkillAgentOptions { AdditionalContext = BuildDelegationContext(request.AvailableAgents) },
+    cancellationToken);
 
-// Phase 2: Decompose and delegate
-var decomposition = await GetTaskDecomposition(
-    orchestrator, request.Task, agentCatalog, cancellationToken);
+// One run, governed by the request's admission chain; the orchestrator calls delegate_task as it decides
+var response = await orchestrator.RunAsync(
+    [new ChatMessage(ChatRole.User, request.TaskDescription)], cancellationToken: cancellationToken);
 
-// Phase 3: Run sub-agent conversations in parallel
-var subtaskResults = await Task.WhenAll(
-    decomposition.Subtasks.Select(subtask =>
-        RunSubagentConversation(subtask, cancellationToken)));
+// Each delegation the run recorded becomes a sub-agent result
+var subAgentResults = await ReportDelegationsAsync(request, run.Outcomes);
+```
+
+Inside `delegate_task` (`DelegateToSubagentTool.ExecuteAsync`), an open run refuses any target not on its list, including a blank `target_agent` (a capability-based pick); the supervisor refuses them again before any helper is built:
+```csharp
+var listed = run.Match(targetAgent);
+if (listed is null)
+    return ToolResult.Fail(RosterRefusal(run.AllowedAgents));
 ```
 
 ## Interactive Elements
@@ -108,7 +114,7 @@ var subtaskResults = await Task.WhenAll(
 - [x] **Numbered step cards** — 6 pipeline behaviors in execution order
 - [x] **Code↔English translation** — ExecuteAgentTurnCommand handler (single turn) and RunConversation loop
 - [x] **Quiz** — 4 questions: (1) What determines if the conversation loop keeps going? (2) Scenario: the agent makes 15 tool calls but never finishes — what config would you check? (3) Which pipeline behavior runs first? (4) What is the difference between RunConversation and RunOrchestratedTask?
-- [x] **Glossary tooltips** — CQRS, pipeline behavior, handler, turn, tool call, FunctionCallContent, span (tracing), activity, cancellation token, Task.WhenAll, MediatR, orchestrator, decomposition
+- [x] **Glossary tooltips** — CQRS, pipeline behavior, handler, turn, tool call, FunctionCallContent, span (tracing), activity, cancellation token, MediatR, orchestrator, sub-agent, roster
 
 ## Reference Files to Read
 - `references/content-philosophy.md` → all sections

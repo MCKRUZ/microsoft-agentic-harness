@@ -162,8 +162,7 @@ public class ValidatorIntegrationTests
         {
             OrchestratorName = "orchestrator",
             TaskDescription = "Build a web application",
-            AvailableAgents = ["planner", "coder", "reviewer"],
-            MaxTotalTurns = 20
+            AvailableAgents = ["planner", "coder", "reviewer"]
         };
 
         var result = validator.Validate(command);
@@ -223,7 +222,7 @@ public class ValidatorIntegrationTests
     }
 
     [Fact]
-    public void RunOrchestratedTaskValidator_EmptyAgentsList_Fails()
+    public void RunOrchestratedTaskValidator_EmptyAgentsList_PassesSoTheOrchestratorWorksAlone()
     {
         var validator = new RunOrchestratedTaskCommandValidator();
         var command = new RunOrchestratedTaskCommand
@@ -235,30 +234,7 @@ public class ValidatorIntegrationTests
 
         var result = validator.Validate(command);
 
-        result.IsValid.Should().BeFalse();
-        result.Errors.Should().Contain(e => e.ErrorMessage.Contains("available agent"));
-    }
-
-    [Theory]
-    [InlineData(0, false)]
-    [InlineData(1, true)]
-    [InlineData(100, true)]
-    [InlineData(200, true)]
-    [InlineData(201, false)]
-    public void RunOrchestratedTaskValidator_MaxTurnsBoundary_ValidatesCorrectly(int maxTurns, bool expectedValid)
-    {
-        var validator = new RunOrchestratedTaskCommandValidator();
-        var command = new RunOrchestratedTaskCommand
-        {
-            OrchestratorName = "orch",
-            TaskDescription = "Task",
-            AvailableAgents = ["agent"],
-            MaxTotalTurns = maxTurns
-        };
-
-        var result = validator.Validate(command);
-
-        result.IsValid.Should().Be(expectedValid);
+        result.IsValid.Should().BeTrue();
     }
 
     // ── Multiple validation errors ──
@@ -287,8 +263,7 @@ public class ValidatorIntegrationTests
         {
             OrchestratorName = "",
             TaskDescription = "",
-            AvailableAgents = [],
-            MaxTotalTurns = -1
+            AvailableAgents = [" "]
         };
 
         var result = validator.Validate(command);

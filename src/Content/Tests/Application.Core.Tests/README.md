@@ -22,8 +22,7 @@ Files are organized by domain area: `CQRS/` (handlers, validators, commands, wit
 | `RunConversationCommandTests` | Conversation command record shape | Unit |
 | `RunConversationCommandValidatorTests` | Validator for conversation commands | Unit |
 | `RunConversationCommandValidatorTests_Extended` | Edge-case conversation validation | Unit |
-| `RunOrchestratedTaskCommandHandlerTests` | Task orchestration handler logic | Unit |
-| `RunOrchestratedTaskCommandHandler_EdgeCaseTests` (`RunOrchestratedTaskCommandHandler_ExtractContentTests.cs`) | Edge cases: plan validation, subtask limits, progress callback behavior | Unit |
+| `RunOrchestratedTaskCommandHandlerTests` | One governed orchestrator run: delegation restricted to the listed agents, recorded delegations as results, stable failure code | Unit |
 | `RunOrchestratedTaskCommandTests` | Orchestrated task command shape | Unit |
 | `RunOrchestratedTaskCommandValidatorTests` | Validation rules for task commands | Unit |
 | `RunOrchestratedTaskCommandValidatorTests_Extended` | Edge-case task validation | Unit |

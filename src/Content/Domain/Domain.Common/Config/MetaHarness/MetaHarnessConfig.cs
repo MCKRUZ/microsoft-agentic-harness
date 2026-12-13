@@ -179,14 +179,6 @@ public class MetaHarnessConfig
     public int MaxRunsToKeep { get; set; } = 20;
 
     /// <summary>
-    /// Gets or sets whether the proposer agent is permitted to execute restricted shell commands
-    /// via the <c>RestrictedSearchTool</c>. Disabled by default as an opt-in security boundary.
-    /// Enable only in controlled environments where the proposer is trusted.
-    /// </summary>
-    /// <value>Default: <c>false</c>.</value>
-    public bool EnableShellTool { get; set; } = false;
-
-    /// <summary>
     /// Gets or sets whether completed trace runs are exposed as MCP resources at the
     /// <c>trace://</c> URI scheme, allowing MCP clients to browse execution artifacts.
     /// </summary>

@@ -408,64 +408,83 @@
        ============================================================ -->
   <div class="screen" id="screen-3-5">
     <h2 class="screen-title">Going Multi-Agent: The Orchestrator</h2>
-    <p>One agent running a conversation loop is powerful. But what if the task is too big for one agent? The <span class="term" data-definition="An orchestrator is a special agent that does not do the work itself &mdash; it breaks a big task into smaller pieces and assigns each piece to a specialist sub-agent. Think of it as a project manager who delegates to the right people.">orchestrator</span> breaks it into subtasks, hands each one to a specialist <span class="term" data-definition="A sub-agent is an agent that works under the orchestrator. Each sub-agent gets its own conversation loop and handles one piece of the bigger task.">sub-agent</span>, runs them one after another, then synthesizes their results into a final answer.</p>
+    <p>One agent running a conversation loop is powerful. But some tasks have pieces that another specialist would handle better. The <span class="term" data-definition="An orchestrator is an agent that coordinates a bigger task. It does small or tightly connected work itself and hands self-contained pieces to specialist sub-agents. Think of a project lead who does part of the job and delegates the rest to the right people.">orchestrator</span> works through the task itself, and when a piece is self-contained and one of the listed agents suits it better, it hands that piece to a <span class="term" data-definition="A sub-agent is an agent the orchestrator hands a piece of work to. It works in its own run and sees only the task text the orchestrator wrote for it &mdash; none of the surrounding conversation &mdash; so that text has to carry everything it needs.">sub-agent</span> by calling the <code>delegate_task</code> tool.</p>
+    <p>All of this happens in <strong>one</strong> run of the orchestrator. There is no fixed plan and no separate summing-up step: the orchestrator decides what to do itself, what to hand off, and in what order, then writes the final answer from its own work and the sub-agents&apos; results.</p>
 
     <div class="translation-block animate-in">
       <div class="translation-code">
         <span class="translation-label">CODE</span>
         <pre><code>
-<span class="code-line"><span class="code-comment">// Phase 1: Build the orchestrator and ask it to plan</span></span>
+<span class="code-line"><span class="code-comment">// Opened before the run (so not even its first tool round can delegate outside the list) and closed after it</span></span>
+<span class="code-line"><span class="code-keyword">using var</span> run = DelegationRoster.<span class="code-function">Begin</span>(request.AvailableAgents);</span>
+<span class="code-line"></span>
+<span class="code-line"><span class="code-comment">// Build the orchestrator and tell it which agents it may hand work to</span></span>
 <span class="code-line"><span class="code-keyword">var</span> orchestrator = <span class="code-keyword">await</span> _agentFactory.<span class="code-function">CreateAgentFromSkillAsync</span>(</span>
 <span class="code-line">    request.OrchestratorName,</span>
-<span class="code-line">    <span class="code-keyword">new</span> SkillAgentOptions { AdditionalContext = <span class="code-function">BuildAgentCatalog</span>(request.AvailableAgents) },</span>
+<span class="code-line">    <span class="code-keyword">new</span> SkillAgentOptions { AdditionalContext = <span class="code-function">BuildDelegationContext</span>(request.AvailableAgents) },</span>
 <span class="code-line">    cancellationToken);</span>
 <span class="code-line"></span>
-<span class="code-line"><span class="code-keyword">var</span> plan = <span class="code-keyword">await</span> <span class="code-function">PlanAsync</span>(orchestrator, planMessages, request.AvailableAgents, cancellationToken);</span>
-<span class="code-line"><span class="code-keyword">var</span> subtasks = plan.Subtasks; <span class="code-comment">// plan.Error set =&gt; task fails with a stable code</span></span>
+<span class="code-line"><span class="code-comment">// One run, governed by the request&apos;s admission chain; the task is the user message, not the system prompt</span></span>
+<span class="code-line"><span class="code-keyword">var</span> response = <span class="code-keyword">await</span> orchestrator.<span class="code-function">RunAsync</span>(</span>
+<span class="code-line">    [<span class="code-keyword">new</span> ChatMessage(ChatRole.User, request.TaskDescription)], cancellationToken: cancellationToken);</span>
 <span class="code-line"></span>
-<span class="code-line"><span class="code-comment">// Phase 2: Run sub-agents sequentially, sharing one budget</span></span>
-<span class="code-line"><span class="code-keyword">foreach</span> (<span class="code-keyword">var</span> (agentName, subtask) <span class="code-keyword">in</span> subtasks)</span>
+<span class="code-line"><span class="code-comment">// Meanwhile, inside the delegate_task tool (DelegateToSubagentTool.cs), every hand-off is checked</span></span>
+<span class="code-line"><span class="code-keyword">var</span> listed = run.<span class="code-function">Match</span>(targetAgent);</span>
+<span class="code-line"><span class="code-keyword">if</span> (listed <span class="code-keyword">is null</span>)</span>
+<span class="code-line">    <span class="code-keyword">return</span> ToolResult.<span class="code-function">Fail</span>(<span class="code-function">RosterRefusal</span>(run.AllowedAgents));</span>
+<span class="code-line"></span>
+<span class="code-line"><span class="code-comment">// After the run: each delegation the run recorded becomes a sub-agent result</span></span>
+<span class="code-line"><span class="code-keyword">var</span> subAgentResults = <span class="code-keyword">await</span> <span class="code-function">ReportDelegationsAsync</span>(request, run.Outcomes);</span>
+<span class="code-line"></span>
+<span class="code-line"><span class="code-keyword">return new</span> OrchestratedTaskResult</span>
 <span class="code-line">{</span>
-<span class="code-line">    <span class="code-keyword">await using var</span> scope = _scopeFactory.<span class="code-function">CreateAsyncScope</span>();</span>
-<span class="code-line">    <span class="code-keyword">var</span> mediator = scope.ServiceProvider.<span class="code-function">GetRequiredService</span>&lt;IMediator&gt;();</span>
-<span class="code-line"></span>
-<span class="code-line">    <span class="code-keyword">var</span> conversationResult = <span class="code-keyword">await</span> mediator.<span class="code-function">Send</span>(<span class="code-keyword">new</span> RunConversationCommand</span>
-<span class="code-line">    {</span>
-<span class="code-line">        AgentName = agentName, UserMessages = [subtask],</span>
-<span class="code-line">        MaxTurns = Math.<span class="code-function">Min</span>(5, request.MaxTotalTurns - totalTurns)</span>
-<span class="code-line">    }, cancellationToken);</span>
-<span class="code-line"></span>
-<span class="code-line">    subAgentResults.<span class="code-function">Add</span>(<span class="code-keyword">new</span> SubAgentResult(agentName, subtask, conversationResult.Response));</span>
-<span class="code-line">}</span>
-<span class="code-line"></span>
-<span class="code-line"><span class="code-comment">// Phase 3: Synthesize &mdash; orchestrator reads all sub-agent answers and writes the final response</span></span>
-<span class="code-line"><span class="code-keyword">var</span> synthesis = <span class="code-keyword">await</span> orchestrator.<span class="code-function">RunAsync</span>(<span class="code-function">BuildSynthesisPrompt</span>(request.TaskDescription, subAgentResults), cancellationToken: cancellationToken);</span>
+<span class="code-line">    Success = <span class="code-keyword">true</span>,</span>
+<span class="code-line">    FinalSynthesis = <span class="code-function">ExtractContent</span>(response),</span>
+<span class="code-line">    SubAgentResults = subAgentResults,</span>
+<span class="code-line">    <span class="code-comment">// ...plus the count of the orchestrator&apos;s own tool calls</span></span>
+<span class="code-line">};</span>
         </code></pre>
       </div>
       <div class="translation-english">
         <span class="translation-label">PLAIN ENGLISH</span>
         <div class="translation-lines">
-          <p class="tl">Phase 1: Build the orchestrator agent. Pass an &ldquo;agent catalog&rdquo; into its additional context so it knows which specialists are available.</p>
+          <p class="tl">First, limit who can receive work. The <span class="term" data-definition="The delegation roster holds the agents this one run of the orchestrator may hand work to. Hand-offs to anyone else are refused, twice: by the delegate_task tool and again by the supervisor that starts helper agents. It keeps a record of each hand-off, and it ends when the run ends.">roster</span> for this run is opened with the command&apos;s <code>AvailableAgents</code> list before anything runs, and closed when the run ends.</p>
+          <p class="tl">&nbsp;</p>
+          <p class="tl">&nbsp;</p>
+          <p class="tl">Build the orchestrator agent from its skill. Its extra context lists the agents it may use &mdash; or, if the list is empty, tells it to do all the work itself.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Ask the orchestrator for its plan as typed JSON: a list of (agent, subtask) pairs. An unreadable, empty, or unknown-agent plan fails the task.</p>
+          <p class="tl">&nbsp;</p>
+          <p class="tl">Run the orchestrator <strong>once</strong>, with the user&apos;s task as its message. Inside this run it thinks, answers what it can, and calls <code>delegate_task</code> whenever it wants to hand a piece off.</p>
+          <p class="tl">The run is bounded like any agent&apos;s turn: at most 40 tool rounds by default (and the orchestrator is told that number), plus the command&apos;s 10-minute timeout.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Phase 2: Run each sub-agent <strong>sequentially</strong>, not in parallel.</p>
-          <p class="tl">For each subtask, create a fresh DI scope.</p>
-          <p class="tl">Resolve a scoped <span class="term" data-definition="MediatR is the in-process message broker. Each sub-agent gets its own scope so behaviors, telemetry, and per-request services do not leak across sub-agents.">MediatR</span> instance so the pipeline behaviors get clean per-sub-agent state.</p>
+          <p class="tl">Each time the orchestrator calls <code>delegate_task</code>, the tool looks up the requested agent on the roster.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Dispatch RunConversationCommand for the sub-agent, capping at 5 turns and respecting the overall budget.</p>
+          <p class="tl">An agent that is not on the list is refused &mdash; and so is a hand-off that names no agent and asks for one by skill instead.</p>
+          <p class="tl">The refusal goes back to the orchestrator as a failed tool call, so it can pick a listed agent or do that piece itself.</p>
+          <p class="tl">&nbsp;</p>
+          <p class="tl">When the run ends, turn each recorded hand-off into a sub-agent result: which agent, what task, what came back, and whether it worked.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">&nbsp;</p>
+          <p class="tl">Return the result.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Collect the sub-agent&apos;s answer.</p>
           <p class="tl">&nbsp;</p>
-          <p class="tl">Phase 3: Hand all the sub-agent answers back to the orchestrator. It reads them and writes the user&apos;s final response.</p>
+          <p class="tl">The orchestrator&apos;s own final reply is the answer the user gets.</p>
+          <p class="tl">Alongside it, the list of hand-offs, so you can see who contributed what.</p>
+          <p class="tl">&nbsp;</p>
           <p class="tl">&nbsp;</p>
         </div>
+      </div>
+    </div>
+
+    <div class="callout callout-info">
+      <div class="callout-icon">&#x1F4A1;</div>
+      <div class="callout-content">
+        <strong class="callout-title">Deciding As It Goes</strong>
+        <p>The orchestrator decides as it goes: it can do a small task alone, wait for one result before writing the next hand-off, or skip delegating entirely. Handing work off is not free &mdash; each sub-agent starts with no context &mdash; so the orchestrator&apos;s instructions tell it to keep small or tightly connected work for itself. If the run fails, the caller gets a stable error code (<code>RunFailed</code>) rather than raw error text.</p>
       </div>
     </div>
 
@@ -545,8 +564,8 @@
       <!-- Question 4 -->
       <div class="quiz-question-block"
            data-correct="option-4b"
-           data-explanation-right="Exactly. RunConversation is one agent looping over user messages. RunOrchestratedTask runs three phases: plan (orchestrator decomposes), execute (sub-agents run one at a time via RunConversation in fresh DI scopes), synthesize (orchestrator combines the results)."
-           data-explanation-wrong="Not quite. Sub-agents now run sequentially, not in parallel &mdash; each in its own DI scope so behaviors and telemetry stay clean. After all sub-agents finish, the orchestrator does a synthesis pass.">
+           data-explanation-right="Exactly. RunConversation is one agent looping over user messages. RunOrchestratedTask is a single run of the orchestrator agent: it does what it can itself and calls delegate_task to hand self-contained pieces to the agents listed for the task. Any other agent is refused. Each hand-off is recorded as a sub-agent result, and the orchestrator&apos;s own final reply is the answer."
+           data-explanation-wrong="Not quite. There is no fixed plan and no separate summing-up call. RunOrchestratedTask runs the orchestrator once; inside that run it decides what to do itself and what to hand to a listed agent with delegate_task, and its final reply is the answer.">
         <h3 class="quiz-question">4. What is the key difference between RunConversation and RunOrchestratedTask?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="option-4a" onclick="selectOption(this)">
@@ -555,11 +574,11 @@
           </button>
           <button class="quiz-option" data-value="option-4b" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
-            <span>RunConversation is one agent looping; RunOrchestratedTask plans, runs sub-agents sequentially in their own DI scopes, then synthesizes</span>
+            <span>RunConversation loops one agent over a list of user messages; RunOrchestratedTask is one run of the orchestrator, which decides for itself what to do and what to hand to a listed agent with <code>delegate_task</code></span>
           </button>
           <button class="quiz-option" data-value="option-4c" onclick="selectOption(this)">
             <div class="quiz-option-radio"></div>
-            <span>RunConversation is for chat; RunOrchestratedTask is for batch processing files</span>
+            <span>RunOrchestratedTask asks the orchestrator for a fixed plan, runs each sub-agent in turn, then makes a second call to combine the answers</span>
           </button>
         </div>
         <div class="quiz-feedback"></div>

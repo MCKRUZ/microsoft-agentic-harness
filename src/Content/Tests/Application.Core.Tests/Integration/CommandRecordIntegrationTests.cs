@@ -172,7 +172,6 @@ public class CommandRecordIntegrationTests
             AvailableAgents = ["planner", "coder"]
         };
 
-        command.MaxTotalTurns.Should().Be(20);
         command.OnProgress.Should().BeNull();
         command.Timeout.Should().Be(TimeSpan.FromMinutes(10));
         command.ConversationId.Should().NotBeNullOrWhiteSpace();
@@ -192,28 +191,22 @@ public class CommandRecordIntegrationTests
                     AgentName = "coder",
                     Subtask = "Implement login",
                     Result = "Login implemented",
-                    Success = true,
-                    TurnsUsed = 3,
-                    ToolsInvoked = ["file_write", "code_analysis"]
+                    Success = true
                 },
                 new SubAgentResult
                 {
                     AgentName = "reviewer",
                     Subtask = "Review login code",
                     Result = "LGTM",
-                    Success = true,
-                    TurnsUsed = 1
+                    Success = true
                 }
             ],
-            TotalTurns = 4,
             TotalToolInvocations = 2
         };
 
         result.Success.Should().BeTrue();
         result.SubAgentResults.Should().HaveCount(2);
-        result.SubAgentResults[0].ToolsInvoked.Should().HaveCount(2);
-        result.SubAgentResults[1].ToolsInvoked.Should().BeEmpty();
-        result.TotalTurns.Should().Be(4);
+        result.TotalToolInvocations.Should().Be(2);
     }
 
     [Fact]
@@ -262,17 +255,4 @@ public class CommandRecordIntegrationTests
         cmd1.Should().Be(cmd2);
     }
 
-    [Fact]
-    public void SubAgentResult_DefaultToolsInvoked_IsEmpty()
-    {
-        var result = new SubAgentResult
-        {
-            AgentName = "coder",
-            Subtask = "Code",
-            Result = "Done",
-            Success = true
-        };
-
-        result.ToolsInvoked.Should().BeEmpty();
-    }
 }

@@ -31,8 +31,8 @@ namespace Application.Core.CQRS.MetaHarness;
 /// </list>
 /// </para>
 /// <para>
-/// Recoverable failures (proposer parse errors, evaluation exceptions) are caught per-iteration,
-/// recorded as <see cref="HarnessCandidateStatus.Failed"/> candidates, and do not abort the run.
+/// Recoverable failures (proposer parse errors, a screening refusal of the proposer's task, evaluation
+/// exceptions) are caught per-iteration, recorded as <see cref="HarnessCandidateStatus.Failed"/> candidates, and do not abort the run.
 /// <see cref="OperationCanceledException"/> always propagates to the caller.
 /// </para>
 /// </remarks>
@@ -186,8 +186,12 @@ public sealed partial class RunHarnessOptimizationCommandHandler
                 };
                 proposal = await _proposer.ProposeAsync(proposerCtx, cancellationToken);
             }
-            catch (HarnessProposalParsingException ex)
+            // The proposer's task is screened, so a refusal (blocked, injection, screener down) is a proposer failure too.
+            catch (Exception ex) when (ex is HarnessProposalParsingException or IScreeningRefusal)
             {
+                // The reason reaches the learnings file and so the next proposer prompt: a refusal
+                // records the fixed client message, never the screener's own detail.
+                var reason = ex is IScreeningRefusal refusal ? refusal.ClientMessage : ex.Message;
                 var failed = new HarnessCandidate
                 {
                     CandidateId = Guid.NewGuid(),
@@ -197,15 +201,15 @@ public sealed partial class RunHarnessOptimizationCommandHandler
                     CreatedAt = DateTimeOffset.UtcNow,
                     Snapshot = currentCandidate.Snapshot,
                     Status = HarnessCandidateStatus.Failed,
-                    FailureReason = ex.Message,
+                    FailureReason = reason,
                 };
                 await _candidateRepository.SaveAsync(failed, cancellationToken);
                 priorCandidateIds.Add(failed.CandidateId);
                 _logger.LogWarning(
-                    "Iteration {Iteration}: proposer parsing failure — {Message}", i, ex.Message);
+                    "Iteration {Iteration}: proposer failure — {Message}", i, reason);
                 UpdateRunManifest(runDir, manifest, i, currentBestCandidate?.CandidateId,
                     seed.CandidateId, workingCandidateId: currentCandidate.CandidateId);
-                await AppendLearningsAsync(runDir, BuildFailedLearningsEntry(i, ex.Message));
+                await AppendLearningsAsync(runDir, BuildFailedLearningsEntry(i, reason));
                 priorLearnings = await ReadLearningsFileAsync(runDir);
                 consecutiveNoImprovement++;
                 if (noImprovementLimit > 0 && consecutiveNoImprovement >= noImprovementLimit)

@@ -37,7 +37,6 @@ public class MetaHarnessConfigTests
             "Key", "Secret", "Token", "Password", "ConnectionString");
         config.MaxFullPayloadKB.Should().Be(512);
         config.MaxRunsToKeep.Should().Be(20);
-        config.EnableShellTool.Should().BeFalse();
         config.EnableMcpTraceResources.Should().BeTrue();
     }
 
@@ -64,14 +63,6 @@ public class MetaHarnessConfigTests
         var config = ResolveDefaults();
         config.SecretsRedactionPatterns.Should().ContainInOrder(
             "Key", "Secret", "Token", "Password", "ConnectionString");
-    }
-
-    /// <summary>EnableShellTool defaults to false.</summary>
-    [Fact]
-    public void EnableShellTool_NotConfigured_DefaultsToFalse()
-    {
-        var config = ResolveDefaults();
-        config.EnableShellTool.Should().BeFalse();
     }
 
     /// <summary>MaxEvalParallelism defaults to 1.</summary>

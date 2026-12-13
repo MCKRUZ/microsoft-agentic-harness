@@ -3,11 +3,9 @@ using Application.AI.Common.Exceptions;
 using Application.AI.Common.Interfaces.MetaHarness;
 using Application.AI.Common.Services.Tools;
 using Application.Core.CQRS.Agents.RunOrchestratedTask;
-using Domain.Common.Config.MetaHarness;
 using Domain.Common.MetaHarness;
 using MediatR;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace Infrastructure.AI.MetaHarness;
 
@@ -31,7 +29,6 @@ namespace Infrastructure.AI.MetaHarness;
 public sealed class OrchestratedHarnessProposer : IHarnessProposer
 {
     private readonly IMediator _mediator;
-    private readonly IOptionsMonitor<MetaHarnessConfig> _config;
     private readonly ILogger<OrchestratedHarnessProposer> _logger;
 
     /// <summary>
@@ -39,11 +36,9 @@ public sealed class OrchestratedHarnessProposer : IHarnessProposer
     /// </summary>
     public OrchestratedHarnessProposer(
         IMediator mediator,
-        IOptionsMonitor<MetaHarnessConfig> config,
         ILogger<OrchestratedHarnessProposer> logger)
     {
         _mediator = mediator;
-        _config = config;
         _logger = logger;
     }
 
@@ -56,7 +51,8 @@ public sealed class OrchestratedHarnessProposer : IHarnessProposer
         {
             OrchestratorName = "harness-proposer",
             TaskDescription = BuildTaskPrompt(context),
-            AvailableAgents = BuildAgentList(_config.CurrentValue)
+            // The proposer does its own work with the read-only evidence tool, so it may delegate to no one.
+            AvailableAgents = []
         };
 
         // The session reads this run's directory through the read-only evidence tool and nothing else.
@@ -107,16 +103,6 @@ public sealed class OrchestratedHarnessProposer : IHarnessProposer
             failed, and patterns you noticed this iteration. This will be saved as cross-iteration
             memory for future iterations.
             """;
-    }
-
-    private static IReadOnlyList<string> BuildAgentList(MetaHarnessConfig cfg)
-    {
-        var agents = new List<string> { "file_system", "read_history" };
-
-        if (cfg.EnableShellTool)
-            agents.Add("restricted_search");
-
-        return agents;
     }
 
     private HarnessProposal ParseProposal(string rawOutput)

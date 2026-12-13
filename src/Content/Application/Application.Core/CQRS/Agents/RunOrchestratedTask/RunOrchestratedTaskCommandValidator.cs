@@ -17,11 +17,12 @@ public class RunOrchestratedTaskCommandValidator : AbstractValidator<RunOrchestr
 			.NotEmpty().WithMessage("Task description is required.")
 			.MaximumLength(50_000).WithMessage("Task description exceeds maximum length.");
 
+		// Empty is allowed: the orchestrator then does all the work itself, and every delegation is refused.
 		RuleFor(x => x.AvailableAgents)
-			.NotEmpty().WithMessage("At least one available agent is required.");
+			.NotNull().WithMessage("Available agents must be a list, empty when none may be delegated to.");
 
-		RuleFor(x => x.MaxTotalTurns)
-			.InclusiveBetween(1, 200).WithMessage("Max total turns must be between 1 and 200.");
+		RuleForEach(x => x.AvailableAgents)
+			.NotEmpty().WithMessage("An available agent id must not be blank.");
 
 		// #560: this command handler passes ConversationId straight through as both the durable
 		// conversation id AND the tool-result retrieval scope (RunOrchestratedTaskCommandHandler ->
