@@ -114,7 +114,7 @@ On each LLM call:
 4. Build a set of blocked tool names (tools belonging to skills whose prerequisites aren't met)
 5. Clone `ChatOptions`, filter `Tools` to exclude blocked tools
 6. Forward to inner client
-7. Mark any call in the response to a blocked tool `InformationalOnly`, so the tool loop above (which matches calls against its own, unfiltered tool list) does not run it, and remember the response's other completion-tool calls for step 2
+7. Remember the response's completion-tool calls for step 2, skipping any call to a withheld tool. Such a call is tagged by `OfferedToolsGuardMiddleware` below this middleware and answered "not available" by the tool loop's invoker instead of being run, because the tool loop above matches calls against its own, unfiltered tool list
 
 A completion tool counts only once the loop has run it; its result counts whatever it says, an error or a refusal included, except the "not available" answer a withheld tool gets in place of running. Asking for it is not enough: the tool loop does not run calls made on its last round, after the token budget is spent, or to a withheld tool. Nor is a result elsewhere in the history: a saved conversation replays an unrun call with a placeholder result, and a caller could supply one.
 

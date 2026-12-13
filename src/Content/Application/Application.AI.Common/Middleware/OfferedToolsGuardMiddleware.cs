@@ -23,17 +23,21 @@ namespace Application.AI.Common.Middleware;
 /// running the others would send the model a call with no result next round, which providers reject. Answering it
 /// gives every call a result, and the model learns the tool is not available. The tag is kept beside the call (by
 /// reference), never on it, so the guard changes no object the response cache saves or the provider is sent; a cached
-/// reply is tagged afresh.
+/// reply is tagged afresh. (The loop itself marks each call it has processed informational, after the cache has saved
+/// the reply.)
 /// </para>
 /// <para>
 /// When no function is offered at all (past the token ceiling), letting the loop go round again would keep spending,
 /// so the invoker also ends the loop (<see cref="FunctionInvocationContext.Terminate"/>) after answering. On the loop's
-/// own last round it runs no call, so nothing reaches the invoker. A name the loop does not know at all never reaches
-/// it either: <see cref="FunctionInvokingChatClient.TerminateOnUnknownCalls"/> decides what happens to it.
+/// own last round it runs no call, so nothing reaches the invoker and those calls are left without a result, as the
+/// loop always leaves them. A name the loop does not know at all never reaches the invoker either:
+/// <see cref="FunctionInvokingChatClient.TerminateOnUnknownCalls"/> decides what happens to it.
 /// </para>
 /// <para>
 /// The invoker is required: a pipeline that adds this guard without setting <see cref="InvokeFunctionAsync"/> on its
-/// tool loop runs tagged calls like any other.
+/// tool loop runs tagged calls like any other. Run calls concurrently
+/// (<see cref="FunctionInvokingChatClient.AllowConcurrentInvocation"/>), as the agent factory does: when calls run one
+/// at a time, the loop stops at the first call that ends it, so later calls in the same reply get no result.
 /// </para>
 /// <para>
 /// Only functions are guarded (<see cref="AIFunctionDeclaration"/>): a tool the provider runs itself does not come back
