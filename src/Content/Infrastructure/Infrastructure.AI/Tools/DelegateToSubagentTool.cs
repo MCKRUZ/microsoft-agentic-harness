@@ -2,6 +2,7 @@ using Application.AI.Common.Interfaces;
 using Application.AI.Common.Interfaces.Agent;
 using Application.AI.Common.Interfaces.Agents;
 using Application.AI.Common.Interfaces.Tools;
+using Application.AI.Common.Services.Agent;
 using Application.AI.Common.Services.Governance;
 using Application.AI.Common.Services.Tools;
 using Domain.Common.Helpers;
@@ -64,7 +65,8 @@ public sealed class DelegateToSubagentTool : ITool
     /// <param name="supervisor">Runs the delegation, either capability-matched or to a named target.</param>
     /// <param name="ambientScope">
     /// Bridges to the calling request's own scope so <c>target_agent</c> (#518) can resolve the
-    /// calling agent's own id for self-exclusion — see <c>.claude/rules/tools-and-mcp.md</c> for why
+    /// calling agent's own id for self-exclusion, and so a restricted <see cref="DelegationRoster"/> (an
+    /// orchestrated task's list of agents) is honoured — see <c>.claude/rules/tools-and-mcp.md</c> for why
     /// this keyed-singleton tool resolves scoped state this way instead of taking it as a constructor
     /// dependency.
     /// </param>
@@ -151,9 +153,43 @@ public sealed class DelegateToSubagentTool : ITool
                 $"Delegation depth limit ({MaxDelegationDepth}) reached; refusing to delegate further.");
 
         var targetAgent = GetString(parameters, "target_agent");
-        var capabilities = ParseCapabilities(GetString(parameters, "capabilities"));
-        var minimumTier = ParseTier(GetString(parameters, "minimum_tier"));
 
+        // An orchestrated task restricts its run to the agents it was given; outside one the roster is
+        // unrestricted and changes nothing. The check runs at every depth, so a helper that carries this
+        // tool is held to the same list.
+        var roster = _ambientScope.Current?.GetService<DelegationRoster>();
+        if (roster is { IsRestricted: true })
+        {
+            var listed = roster.Match(targetAgent);
+            if (listed is null)
+                return ToolResult.Fail(RosterRefusal(roster.AllowedAgents));
+            targetAgent = listed;
+        }
+
+        var result = await DelegateAsync(
+            task,
+            targetAgent,
+            ParseCapabilities(GetString(parameters, "capabilities")),
+            ParseTier(GetString(parameters, "minimum_tier")),
+            depth,
+            cancellationToken);
+
+        // Only the run's own delegations are its results; a helper's nested delegations are not.
+        if (depth == 0 && roster is { IsRestricted: true })
+            roster.Record(new DelegationOutcome(
+                targetAgent!, task, (result.Success ? result.Output : result.Error) ?? string.Empty, result.Success));
+
+        return result;
+    }
+
+    private async Task<ToolResult> DelegateAsync(
+        string task,
+        string? targetAgent,
+        IReadOnlyList<string> capabilities,
+        AutonomyLevel minimumTier,
+        int depth,
+        CancellationToken cancellationToken)
+    {
         // Increment around the awaited delegation so a subagent that re-invokes this tool observes the
         // deeper level via the flowing AsyncLocal, bounding tool-driven recursion.
         s_delegationDepth.Value = depth + 1;
@@ -197,6 +233,16 @@ public sealed class DelegateToSubagentTool : ITool
             s_delegationDepth.Value = depth;
         }
     }
+
+    /// <summary>
+    /// The refusal a restricted run gets for a target outside its list. The names come from the command
+    /// that started the run, not from the model.
+    /// </summary>
+    private static string RosterRefusal(IReadOnlyList<string> allowedAgents)
+        => allowedAgents.Count == 0
+            ? "Delegation is not available in this run. Do the work yourself."
+            : "In this run you can delegate only by naming one of these agents as 'target_agent': "
+              + string.Join(", ", allowedAgents) + ". Otherwise do the work yourself.";
 
     /// <summary>
     /// Resolves the calling agent's own id for <c>target_agent</c>'s self-exclusion (#518), best effort:

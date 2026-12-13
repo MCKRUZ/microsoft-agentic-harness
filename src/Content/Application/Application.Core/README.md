@@ -21,7 +21,7 @@ This project depends on Application.AI.Common (factories, interfaces), Applicati
     ╔══════════════════════════════════════════════════╗
     ║              Application.Core                    ║  ← YOU ARE HERE
     ║  RunConversation → ExecuteAgentTurn (loop)      ║
-    ║  RunOrchestratedTask → RunConversation (fan-out)║
+    ║  RunOrchestratedTask → one orchestrator run     ║
     ╚══════════════════════════╤═══════════════════════╝
                                │ Uses
          ┌─────────────────────┼─────────────────────┐
@@ -39,12 +39,14 @@ Application.Core is the topmost Application layer project. It contains concrete 
 
 ### The Command Hierarchy
 
-The three commands form a composition hierarchy. Each higher-level command dispatches lower-level commands through MediatR, meaning the full pipeline (validation, content safety, hooks, tracing) applies at every nesting level:
+`RunConversation` dispatches `ExecuteAgentTurn` through MediatR, so the full pipeline (validation, content safety, hooks, tracing) applies to every turn. `RunOrchestratedTask` is different: it runs the orchestrator once, and the orchestrator reaches other agents through the `delegate_task` tool, which the supervisor governs:
 
 ```
-RunOrchestratedTask (multi-agent delegation)
-  └── dispatches RunConversation (per sub-agent)
-       └── dispatches ExecuteAgentTurn (per turn)
+RunConversation (one agent, many user messages)
+  └── dispatches ExecuteAgentTurn (per turn)
+
+RunOrchestratedTask (one orchestrator run, screened on entry)
+  └── delegate_task → ISupervisor.DelegateToNamedAgentAsync (per delegation, only to AvailableAgents)
 ```
 
 ### ExecuteAgentTurn -- One Atomic Round
@@ -117,7 +119,7 @@ If any turn fails, the conversation stops and returns the partial result with th
 
 ### RunOrchestratedTask -- Multi-Agent Coordination
 
-The most complex command. An orchestrator agent decomposes a task, delegates subtasks to specialized sub-agents, and synthesizes their results. Three phases:
+One governed run of an orchestrator agent. The orchestrator answers what it can itself and delegates a self-contained piece to one of the listed agents when that agent fits it better:
 
 ```csharp
 var result = await mediator.Send(new RunOrchestratedTaskCommand
@@ -125,7 +127,6 @@ var result = await mediator.Send(new RunOrchestratedTaskCommand
     OrchestratorName = "orchestrator-agent",
     TaskDescription = "Produce a market analysis report for the EV battery sector",
     AvailableAgents = ["research-agent", "analysis-agent", "writing-agent"],
-    MaxTotalTurns = 20,
     OnProgress = p =>
     {
         Console.WriteLine($"[{p.AgentName}] {p.Status}");
@@ -138,11 +139,11 @@ foreach (var subResult in result.SubAgentResults)
 Console.WriteLine(result.FinalSynthesis);
 ```
 
-**Phase 1 -- Planning:** The orchestrator receives the task + a catalog of available sub-agents and returns a typed `OrchestrationPlan` (a list of `{ agent, description }` subtasks) through `IStructuredOutputInvoker`, which allows one repair attempt for a malformed reply. A plan that still cannot be read, is empty, or names an agent that is not available fails the task with a stable code (`orchestration.plan_invalid`, `orchestration.plan_empty`, `orchestration.plan_unknown_agent`) rather than running a partial or guessed plan. If the planning call itself fails (provider error, content-safety block, unsupported schema request) the task fails with `orchestration.plan_unavailable` instead.
+**Restricted to the listed agents.** Before the run the handler restricts the request's `DelegationRoster` to `AvailableAgents`. `delegate_task` reads that roster from the calling request's scope and refuses any other target, including a capability-based pick. An empty list is allowed: the orchestrator then does all the work itself (the harness proposer runs this way).
 
-**Phase 2 -- Delegation:** The handler runs `RunConversationCommand` for each planned sub-agent with its subtask as the user message.
+**Bounded like any turn.** There is no separate turn budget. The run stops at the tool-round limit (`AgentFramework:MaxToolRoundsPerRequest`, which the orchestrator is told) or the command's 10-minute timeout.
 
-**Phase 3 -- Synthesis:** All sub-agent outputs are fed back to the orchestrator for a final combined response.
+**Results.** `FinalSynthesis` is the orchestrator's final reply. `SubAgentResults` lists each delegation the tool recorded on the roster: the agent, the task text the orchestrator wrote, the reply or failure reason, and whether it succeeded. A failed run returns the stable code `orchestration.run_failed`, never the exception text. The caller's task text is content-screened on entry (`IContentScreenable`); a blocked task throws `ContentSafetyException`.
 
 ### RAG Commands
 

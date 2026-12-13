@@ -50,7 +50,6 @@ public class OrchestratorExample
 			OrchestratorName = "orchestrator-agent",
 			TaskDescription = taskDescription,
 			AvailableAgents = ["research-agent"],
-			MaxTotalTurns = 20,
 			OnProgress = progress =>
 			{
 				ConsoleHelper.DisplayOrchestrationResult(
@@ -74,8 +73,6 @@ public class OrchestratorExample
 				{
 					var statusColor = sub.Success ? "green" : "red";
 					AnsiConsole.MarkupLine($"  [{statusColor}]{Markup.Escape(sub.AgentName)}[/]: {Markup.Escape(sub.Subtask)}");
-					if (sub.ToolsInvoked.Count > 0)
-						AnsiConsole.MarkupLine($"    [grey]Tools: {string.Join(", ", sub.ToolsInvoked)}[/]");
 				}
 				AnsiConsole.WriteLine();
 			}
@@ -84,8 +81,8 @@ public class OrchestratorExample
 			ConsoleHelper.DisplayInfo("Final Synthesis", Markup.Escape(result.FinalSynthesis));
 
 			ConsoleHelper.DisplaySuccess(
-				$"Orchestration completed: {result.SubAgentResults.Count} subtasks, " +
-				$"{result.TotalTurns} total turns, {result.TotalToolInvocations} tool invocations");
+				$"Orchestration completed: {result.SubAgentResults.Count} delegations, " +
+				$"{result.TotalToolInvocations} orchestrator tool calls");
 		}
 		else
 		{

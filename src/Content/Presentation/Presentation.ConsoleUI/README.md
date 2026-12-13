@@ -61,7 +61,7 @@ dotnet run --project src/Content/Presentation/Presentation.ConsoleUI -- --exampl
 
 #### Orchestrator Agent (Multi-Agent)
 
-The flagship demo. Decomposes a complex task into subtasks, assigns each to specialist sub-agents, runs them independently, and synthesizes results. Sends `RunOrchestratedTaskCommand`, whose handler runs each subtask as a `RunConversationCommand` (each turn an `ExecuteAgentTurnCommand`).
+The flagship demo. Sends `RunOrchestratedTaskCommand`: one run of the orchestrator agent, which answers what it can itself and hands self-contained pieces to `research-agent` with the `delegate_task` tool. The run may delegate only to the agents the command lists, and each delegation is shown afterwards with its result.
 
 #### RAG Pipeline Demo
 
@@ -194,7 +194,7 @@ Presentation.ConsoleUI/
 │       └── ConsoleHelper.cs             Spectre.Console utilities (headers, panels, errors)
 ├── Examples/
 │   ├── ResearchAgentExample.cs          Single/multi-turn standalone agent
-│   ├── OrchestratorExample.cs           Multi-agent task decomposition + synthesis
+│   ├── OrchestratorExample.cs           One orchestrator run that delegates to listed agents
 │   ├── RagPipelineExample.cs            Document ingestion + hybrid retrieval
 │   ├── McpToolsExample.cs              MCP server connectivity + tool listing
 │   ├── ToolConverterExample.cs          ITool → AITool conversion pipeline

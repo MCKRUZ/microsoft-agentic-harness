@@ -1,3 +1,4 @@
+using Application.AI.Common.Interfaces.MediatR;
 using Application.Core.CQRS.Agents.RunOrchestratedTask;
 using FluentAssertions;
 using Xunit;
@@ -29,11 +30,13 @@ public class RunOrchestratedTaskCommandTests
     }
 
     [Fact]
-    public void MaxTotalTurns_DefaultValue_IsTwenty()
+    public void ContentToScreen_IsTheCallersTaskText()
     {
-        var command = CreateCommand();
+        // INC-05: ContentSafetyBehavior screens only IContentScreenable requests. The orchestrator now
+        // hands work off itself, so this is the only point the caller's task text is screened.
+        IContentScreenable command = CreateCommand();
 
-        command.MaxTotalTurns.Should().Be(20);
+        command.ContentToScreen.Should().Be("Do work");
     }
 
     [Fact]
@@ -61,29 +64,7 @@ public class RunOrchestratedTaskCommandTests
         c1.ConversationId.Should().NotBe(c2.ConversationId);
     }
 
-    [Fact]
-    public void WithExpression_OverridesMaxTotalTurns()
-    {
-        var command = CreateCommand() with { MaxTotalTurns = 100 };
-
-        command.MaxTotalTurns.Should().Be(100);
-        command.OrchestratorName.Should().Be("Orchestrator");
-    }
-
     // --- OrchestratedTaskResult defaults ---
-
-    [Fact]
-    public void OrchestratedTaskResult_TotalTurns_DefaultIsZero()
-    {
-        var result = new OrchestratedTaskResult
-        {
-            Success = true,
-            FinalSynthesis = "done",
-            SubAgentResults = []
-        };
-
-        result.TotalTurns.Should().Be(0);
-    }
 
     [Fact]
     public void OrchestratedTaskResult_TotalToolInvocations_DefaultIsZero()
@@ -114,34 +95,6 @@ public class RunOrchestratedTaskCommandTests
     // --- SubAgentResult defaults ---
 
     [Fact]
-    public void SubAgentResult_TurnsUsed_DefaultIsZero()
-    {
-        var result = new SubAgentResult
-        {
-            AgentName = "A",
-            Subtask = "task",
-            Result = "done",
-            Success = true
-        };
-
-        result.TurnsUsed.Should().Be(0);
-    }
-
-    [Fact]
-    public void SubAgentResult_ToolsInvoked_DefaultIsEmptyList()
-    {
-        var result = new SubAgentResult
-        {
-            AgentName = "A",
-            Subtask = "task",
-            Result = "done",
-            Success = true
-        };
-
-        result.ToolsInvoked.Should().BeEmpty();
-    }
-
-    [Fact]
     public void SubAgentResult_AllProperties_SetCorrectly()
     {
         var result = new SubAgentResult
@@ -149,17 +102,13 @@ public class RunOrchestratedTaskCommandTests
             AgentName = "ResearchAgent",
             Subtask = "Find files",
             Result = "Found 5 files",
-            Success = true,
-            TurnsUsed = 3,
-            ToolsInvoked = ["file_search", "read_file"]
+            Success = true
         };
 
         result.AgentName.Should().Be("ResearchAgent");
         result.Subtask.Should().Be("Find files");
         result.Result.Should().Be("Found 5 files");
         result.Success.Should().BeTrue();
-        result.TurnsUsed.Should().Be(3);
-        result.ToolsInvoked.Should().Equal("file_search", "read_file");
     }
 
     // --- OrchestrationProgress shape ---

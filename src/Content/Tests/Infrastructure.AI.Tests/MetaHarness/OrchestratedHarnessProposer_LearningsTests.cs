@@ -1,10 +1,8 @@
 using Application.Core.CQRS.Agents.RunOrchestratedTask;
-using Domain.Common.Config.MetaHarness;
 using Domain.Common.MetaHarness;
 using Infrastructure.AI.MetaHarness;
 using MediatR;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using Moq;
 using Xunit;
 
@@ -16,13 +14,11 @@ namespace Infrastructure.AI.Tests.MetaHarness;
 public class OrchestratedHarnessProposer_LearningsTests
 {
     private readonly Mock<IMediator> _mediatorMock = new();
-    private readonly MetaHarnessConfig _config = new();
 
     private OrchestratedHarnessProposer BuildSut()
     {
-        var opts = Mock.Of<IOptionsMonitor<MetaHarnessConfig>>(m => m.CurrentValue == _config);
         return new OrchestratedHarnessProposer(
-            _mediatorMock.Object, opts, NullLogger<OrchestratedHarnessProposer>.Instance);
+            _mediatorMock.Object, NullLogger<OrchestratedHarnessProposer>.Instance);
     }
 
     private static HarnessProposerContext BuildContext(string? priorLearnings = null) => new()

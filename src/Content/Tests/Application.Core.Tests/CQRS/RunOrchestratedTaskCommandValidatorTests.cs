@@ -12,8 +12,7 @@ public class RunOrchestratedTaskCommandValidatorTests
     {
         OrchestratorName = "OrchestratorAgent",
         TaskDescription = "Analyze the codebase and produce a summary report.",
-        AvailableAgents = ["ResearchAgent", "CodeReviewAgent"],
-        MaxTotalTurns = 20
+        AvailableAgents = ["ResearchAgent", "CodeReviewAgent"]
     };
 
     [Fact]
@@ -52,36 +51,25 @@ public class RunOrchestratedTaskCommandValidatorTests
     }
 
     [Fact]
-    public async Task Validate_EmptyAvailableAgents_FailsValidation()
+    public async Task Validate_NoAvailableAgents_PassesSoTheOrchestratorWorksAlone()
     {
+        // The harness proposer delegates to no one; an empty list means "do all the work yourself".
         var command = CreateValidCommand() with { AvailableAgents = [] };
 
         var result = await _validator.ValidateAsync(command);
 
-        result.IsValid.Should().BeFalse();
-        result.Errors.Should().ContainSingle(e => e.PropertyName == "AvailableAgents");
+        result.IsValid.Should().BeTrue();
     }
 
     [Fact]
-    public async Task Validate_MaxTotalTurnsBelowOne_FailsValidation()
+    public async Task Validate_BlankAvailableAgent_FailsValidation()
     {
-        var command = CreateValidCommand() with { MaxTotalTurns = 0 };
+        var command = CreateValidCommand() with { AvailableAgents = ["ResearchAgent", " "] };
 
         var result = await _validator.ValidateAsync(command);
 
         result.IsValid.Should().BeFalse();
-        result.Errors.Should().ContainSingle(e => e.PropertyName == "MaxTotalTurns");
-    }
-
-    [Fact]
-    public async Task Validate_MaxTotalTurnsAbove200_FailsValidation()
-    {
-        var command = CreateValidCommand() with { MaxTotalTurns = 201 };
-
-        var result = await _validator.ValidateAsync(command);
-
-        result.IsValid.Should().BeFalse();
-        result.Errors.Should().ContainSingle(e => e.PropertyName == "MaxTotalTurns");
+        result.Errors.Should().ContainSingle(e => e.PropertyName.StartsWith("AvailableAgents["));
     }
 
     [Fact]

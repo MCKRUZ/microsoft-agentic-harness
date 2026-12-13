@@ -3,12 +3,10 @@ using Application.AI.Common.Services.Tools;
 using Application.Core.CQRS.Agents.RunOrchestratedTask;
 using FluentAssertions;
 using Xunit;
-using Domain.Common.Config.MetaHarness;
 using Domain.Common.MetaHarness;
 using Infrastructure.AI.MetaHarness;
 using MediatR;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using Moq;
 
 namespace Infrastructure.AI.Tests.MetaHarness;
@@ -20,14 +18,11 @@ namespace Infrastructure.AI.Tests.MetaHarness;
 public class OrchestratedHarnessProposerTests
 {
     private readonly Mock<IMediator> _mediatorMock = new();
-    private readonly MetaHarnessConfig _config = new();
 
     private OrchestratedHarnessProposer BuildSut()
     {
-        var opts = Mock.Of<IOptionsMonitor<MetaHarnessConfig>>(m => m.CurrentValue == _config);
         return new OrchestratedHarnessProposer(
             _mediatorMock.Object,
-            opts,
             NullLogger<OrchestratedHarnessProposer>.Instance);
     }
 
@@ -177,5 +172,25 @@ public class OrchestratedHarnessProposerTests
 
         await act.Should().ThrowAsync<InvalidOperationException>();
         EvidenceReadScope.Current.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ProposeAsync_ProposerDoesItsOwnWork_NamesNoHelperAgents()
+    {
+        // It once listed tool names ("file_system", "read_history") as helper agents; no such agents exist.
+        RunOrchestratedTaskCommand? sent = null;
+        _mediatorMock
+            .Setup(m => m.Send(It.IsAny<RunOrchestratedTaskCommand>(), It.IsAny<CancellationToken>()))
+            .Callback<IRequest<OrchestratedTaskResult>, CancellationToken>((c, _) => sent = (RunOrchestratedTaskCommand)c)
+            .ReturnsAsync(new OrchestratedTaskResult
+            {
+                Success = true,
+                FinalSynthesis = """{"reasoning": "r", "proposed_skill_changes": {}, "proposed_config_changes": {}}""",
+                SubAgentResults = []
+            });
+
+        await BuildSut().ProposeAsync(BuildContext(), CancellationToken.None);
+
+        sent!.AvailableAgents.Should().BeEmpty();
     }
 }

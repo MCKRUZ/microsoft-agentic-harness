@@ -16,40 +16,8 @@ public class RunOrchestratedTaskCommandValidatorTests_Extended
     {
         OrchestratorName = "OrchestratorAgent",
         TaskDescription = "Analyze the codebase.",
-        AvailableAgents = ["ResearchAgent"],
-        MaxTotalTurns = 20
+        AvailableAgents = ["ResearchAgent"]
     };
-
-    [Fact]
-    public async Task Validate_MaxTotalTurnsExactlyOne_PassesValidation()
-    {
-        var command = CreateValidCommand() with { MaxTotalTurns = 1 };
-
-        var result = await _validator.ValidateAsync(command);
-
-        result.IsValid.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task Validate_MaxTotalTurnsExactly200_PassesValidation()
-    {
-        var command = CreateValidCommand() with { MaxTotalTurns = 200 };
-
-        var result = await _validator.ValidateAsync(command);
-
-        result.IsValid.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task Validate_NegativeMaxTotalTurns_FailsValidation()
-    {
-        var command = CreateValidCommand() with { MaxTotalTurns = -1 };
-
-        var result = await _validator.ValidateAsync(command);
-
-        result.IsValid.Should().BeFalse();
-        result.Errors.Should().ContainSingle(e => e.PropertyName == "MaxTotalTurns");
-    }
 
     [Fact]
     public async Task Validate_WhitespaceOnlyOrchestratorName_FailsValidation()
@@ -133,13 +101,12 @@ public class RunOrchestratedTaskCommandValidatorTests_Extended
         {
             OrchestratorName = "",
             TaskDescription = "",
-            AvailableAgents = (IReadOnlyList<string>)[],
-            MaxTotalTurns = 0
+            AvailableAgents = (IReadOnlyList<string>)[" "]
         };
 
         var result = await _validator.ValidateAsync(command);
 
         result.IsValid.Should().BeFalse();
-        result.Errors.Should().HaveCountGreaterThanOrEqualTo(4);
+        result.Errors.Should().HaveCountGreaterThanOrEqualTo(3);
     }
 }
