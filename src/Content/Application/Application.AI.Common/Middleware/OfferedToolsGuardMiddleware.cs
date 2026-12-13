@@ -22,7 +22,8 @@ namespace Application.AI.Common.Middleware;
 /// A tagged call is answered, not dropped. The loop writes no result for a call it skips, so skipping one call while
 /// running the others would send the model a call with no result next round, which providers reject. Answering it
 /// gives every call a result, and the model learns the tool is not available yet. The tag is kept beside the call
-/// (by reference), never on it, so it is not serialized or sent to the provider; a cached reply is tagged afresh.
+/// (by reference), never on it, so it is not serialized or sent to the provider; a cached reply is tagged afresh. The
+/// informational mark below is a property of the call, so a streamed reply can be saved to the response cache with it.
 /// </para>
 /// <para>
 /// When no function is offered at all (past the token ceiling, or the loop's own last round), answering would let the
