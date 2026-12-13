@@ -101,23 +101,16 @@ Each arrow names the enforcing test, the review rubric, or the ledger entry. Sub
 
 This project is indexed by GitNexus as **microsoft-agentic-harness**. Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
 
-> Index stale? Run `node .gitnexus/run.cjs analyze` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? `npx gitnexus analyze` (npm 11 crash → `npm i -g gitnexus`; #1939).
+> Index stale? Run `node .gitnexus/run.cjs analyze --skip-agents-md` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? `npx gitnexus analyze --skip-agents-md` (npm 11 crash → `npm i -g gitnexus`; #1939). Keep `--skip-agents-md`: without it, analyze rewrites this section with its stock text.
 
-## Always Do
+## When to use it
 
-- **MUST run impact analysis before editing any symbol.** Before modifying a function, class, or method, run `impact({target: "symbolName", direction: "upstream"})` and report the blast radius (direct callers, affected processes, risk level) to the user.
-- **MUST run `detect_changes()` before committing** to verify your changes only affect expected symbols and execution flows. For regression review, compare against the default branch: `detect_changes({scope: "compare", base_ref: "main"})`.
-- **MUST warn the user** if impact analysis returns HIGH or CRITICAL risk before proceeding with edits.
-- When exploring unfamiliar code, use `query({search_query: "concept"})` to find execution flows instead of grepping. It returns process-grouped results ranked by relevance.
-- When you need full context on a specific symbol — callers, callees, which execution flows it participates in — use `context({name: "symbolName"})`.
+- **Before editing a symbol other code depends on, run `impact({target: "symbolName", direction: "upstream"})`.** It finds callers the compiler misses, such as DI registrations and reflection. Tell the user the blast radius, and say so before going ahead when it rates HIGH or CRITICAL.
+- **Before committing, run `detect_changes({scope: "compare", base_ref: "main"})`** to confirm the change touches only the symbols and flows you meant to.
+- **Rename with `rename`, not find-and-replace.** It follows the call graph, so it catches the uses a text search misses.
+- To explore unfamiliar code, `query({search_query: "concept"})` returns execution flows ranked by relevance, which beats grepping.
+- For one symbol's callers, callees and flows, use `context({name: "symbolName"})`.
 - For security review, `explain({target: "fileOrSymbol"})` lists taint findings (source→sink flows; needs `analyze --pdg`).
-
-## Never Do
-
-- NEVER edit a function, class, or method without first running `impact` on it.
-- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis.
-- NEVER rename symbols with find-and-replace — use `rename` which understands the call graph.
-- NEVER commit changes without running `detect_changes()` to check affected scope.
 
 ## Resources
 
