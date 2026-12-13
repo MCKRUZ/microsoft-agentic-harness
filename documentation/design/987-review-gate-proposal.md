@@ -1,6 +1,6 @@
 # Review gate redesign: what to borrow from pr-review-crew (#987)
 
-Status: proposal, for Matt's decision. Nothing here is built. Issue: #987.
+Status: decided by Matt on 2026-12-13 (see "Decisions"). Nothing here is built yet. Issue: #987.
 
 This note answers the issue's three structural blockers. For each idea taken from Anthropic's
 `pr-review-crew` it says whether the idea fits, what it would replace, what it costs and what could
@@ -247,7 +247,17 @@ area. It also forces 2 when that list is cut short (GitHub stops at 3,000 files)
 | `correctness-review` computes its tier without the security signal | Indirectly: one gate computes the tier and every reader takes the gate's mark (Inferred) |
 | Workflow output injection, ruleset apply order, revert path, circuit breaker, the `workflow_run` concurrency group, admin-merge before apply | No: still ours to fix |
 
-## Decisions only Matt can make
+## Decisions
+
+Matt decided all three on 2026-12-13:
+
+1. **Identity: (b).** The agent opens PRs and commits under its own identity, not Matt's token.
+2. **GitHub App: create it.** The same App is the gate's check poster and the agent's identity.
+   Matt registers it himself; its private key goes in the secret store, not in the repo.
+3. **Blocker 2: fingerprint sign-off.** "Must be up to date" stays on.
+
+The options as they were put to him:
+
 
 1. **Identity.**
    - (a) Keep the agent on Matt's token and make the human-only guard deny sign-off comments,
