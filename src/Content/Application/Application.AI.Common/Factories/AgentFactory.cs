@@ -154,16 +154,21 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
                 agentContext.Name, agentContext.Tools.Count);
         }
 
-        var agentOptions = CreateAgentOptions(agentContext);
+        // The limit the instruction already states, else the configured one, read once: the tool loop enforces the
+        // same number the agent is told, so a configuration reload can never tell it a limit other than the one it gets.
+        var maxToolRounds = agentContext.MaxToolRounds ?? ConfiguredMaxToolRounds;
+        var agentOptions = CreateAgentOptions(agentContext, maxToolRounds);
 
         // The Foundry Responses provider yields an AIAgent directly (no IChatClient surface), so it
         // is built via IFoundryAgentProvider with the harness middleware injected through the
         // client-factory hook. Every other provider returns an IChatClient we wrap into a
         // ChatClientAgent. Both paths share the agent-level OpenTelemetry wrap below.
         var agent = clientType == AIAgentFrameworkClientType.FoundryResponses
-            ? await CreateFoundryResponsesAgentAsync(agentContext, deploymentOrAgentId, agentOptions, cancellationToken)
+            ? await CreateFoundryResponsesAgentAsync(
+                agentContext, deploymentOrAgentId, agentOptions, maxToolRounds, cancellationToken)
             : await CreateChatClientAgentAsync(
-                agentContext, resilientClient, clientType, deploymentOrAgentId, agentOptions, cancellationToken);
+                agentContext, resilientClient, clientType, deploymentOrAgentId, agentOptions, maxToolRounds,
+                cancellationToken);
 
         // Wrap with agent-level OpenTelemetry. Sensitive-data capture is gated by the
         // configured content-capture policy (default off) — never hardcoded on.
@@ -196,17 +201,35 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
             "user-secrets, or environment variables. For Azure AI Foundry with Claude/Anthropic, use ClientType=Anthropic.");
     }
 
+    /// <summary>The configured rounds of tool calls an agent may make per message (see <see cref="ToolRoundLimitInstruction"/>).</summary>
+    private int ConfiguredMaxToolRounds => _appConfig.CurrentValue.AI.AgentFramework.MaxToolRoundsPerRequest;
+
+    /// <summary>
+    /// The context's instruction, with its tool-round limit stated when the context does not already state one
+    /// (<see cref="AgentExecutionContext.MaxToolRounds"/> is <see langword="null"/>, as for a context built by hand)
+    /// and the agent can call a tool. The skills provider counts, because it gives the agent a tool to load skills.
+    /// </summary>
+    private static string? InstructionStatingTheToolRoundLimit(AgentExecutionContext agentContext, int maxToolRounds)
+    {
+        var hasTools = agentContext.Tools?.Count > 0
+            || agentContext.AIContextProviders?.Any(p => p is AgentSkillsProvider) == true;
+
+        return agentContext.MaxToolRounds is null && hasTools
+            ? ToolRoundLimitInstruction.AddTo(agentContext.Instruction, maxToolRounds)
+            : agentContext.Instruction;
+    }
+
     /// <summary>
     /// Builds the agent options every provider path shares, including any context providers for progressive
     /// skill disclosure.
     /// </summary>
-    private static ChatClientAgentOptions CreateAgentOptions(AgentExecutionContext agentContext) => new()
+    private static ChatClientAgentOptions CreateAgentOptions(AgentExecutionContext agentContext, int maxToolRounds) => new()
     {
         Name = agentContext.Name,
         Description = agentContext.Description,
         ChatOptions = new ChatOptions
         {
-            Instructions = agentContext.Instruction,
+            Instructions = InstructionStatingTheToolRoundLimit(agentContext, maxToolRounds),
             Tools = agentContext.Tools,
             Temperature = agentContext.Temperature
         },
@@ -266,6 +289,7 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
             Name = agentContext.Name,
             Description = agentContext.Description,
             Instruction = agentContext.Instruction,
+            MaxToolRounds = agentContext.MaxToolRounds,
             DeploymentName = agentContext.DeploymentName,
             Tools = agentContext.Tools,
             AIContextProviders = agentContext.AIContextProviders,

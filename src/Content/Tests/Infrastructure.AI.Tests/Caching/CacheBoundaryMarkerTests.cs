@@ -1,4 +1,5 @@
 using System.ClientModel;
+using Application.AI.Common.Factories;
 using System.Text.Json.Nodes;
 using Anthropic.Models.Messages;
 using Domain.AI.Caching;
@@ -117,7 +118,7 @@ public sealed class CacheBoundaryMarkerTests
         var error = await connection.RunAgentTurnAsync(streaming);
 
         connection.Bodies.Should().ContainSingle("the agent must send one request, but got {0}", error);
-        AssertOpenAICachesOnlyTheFixedText(connection.Bodies[0]);
+        AssertOpenAICachesOnlyTheFixedText(connection.Bodies[0], StableInstruction);
     }
 
     [Theory]
@@ -192,7 +193,7 @@ public sealed class CacheBoundaryMarkerTests
         SystemBlocks(connection.Bodies[0]).Should().SatisfyRespectively(
             stable =>
             {
-                stable.Text.Should().EndWith(CapturedConnection.Stable).And.NotContain(CapturedConnection.Turn);
+                stable.Text.Should().EndWith(StableInstruction).And.NotContain(CapturedConnection.Turn);
                 stable.Cached.Should().BeTrue();
             },
             turn =>
@@ -422,11 +423,18 @@ public sealed class CacheBoundaryMarkerTests
                 await chat.GetResponseAsync(messages, options);
         })!;
 
-    private static void AssertOpenAICachesOnlyTheFixedText(string body) =>
+    /// <summary>
+    /// The agent's fixed instructions as sent: <see cref="CapturedConnection.Stable"/>, then the sentence stating its
+    /// tool-round limit (the probe agent has a skill to load, so it has a tool). Both belong to the cached part.
+    /// </summary>
+    private static readonly string StableInstruction =
+        ToolRoundLimitInstruction.AddTo(CapturedConnection.Stable, new AgentFrameworkConfig().MaxToolRoundsPerRequest);
+
+    private static void AssertOpenAICachesOnlyTheFixedText(string body, string stableText = CapturedConnection.Stable) =>
         Blocks(JsonNode.Parse(body)!["messages"]![0]!["content"]).Should().SatisfyRespectively(
             stable =>
             {
-                stable.Text.Should().EndWith(CapturedConnection.Stable).And.NotContain(CapturedConnection.Turn);
+                stable.Text.Should().EndWith(stableText).And.NotContain(CapturedConnection.Turn);
                 stable.Cached.Should().BeTrue();
             },
             turn =>

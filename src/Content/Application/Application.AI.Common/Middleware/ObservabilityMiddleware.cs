@@ -1,8 +1,11 @@
 using Application.AI.Common.Extensions;
 using Application.AI.Common.Interfaces;
+using Application.AI.Common.OpenTelemetry.Metrics;
 using Application.AI.Common.Services;
+using Domain.AI.Telemetry.Conventions;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace Application.AI.Common.Middleware;
@@ -32,6 +35,7 @@ public sealed class ObservabilityMiddleware : DelegatingChatClient
 {
     private readonly ILogger _logger;
     private readonly ILlmUsageCapture? _usageCapture;
+    private readonly string? _agentName;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ObservabilityMiddleware"/> class.
@@ -39,15 +43,18 @@ public sealed class ObservabilityMiddleware : DelegatingChatClient
     /// <param name="innerClient">The inner chat client to wrap with observability.</param>
     /// <param name="logger">Logger for recording chat interaction events.</param>
     /// <param name="usageCapture">Optional scoped capture for accumulating token usage across calls.</param>
+    /// <param name="agentName">Optional name of the agent this client serves, named in the cut-off warning.</param>
     public ObservabilityMiddleware(
         IChatClient innerClient,
         ILogger<ObservabilityMiddleware> logger,
-        ILlmUsageCapture? usageCapture = null)
+        ILlmUsageCapture? usageCapture = null,
+        string? agentName = null)
         : base(innerClient)
     {
         ArgumentNullException.ThrowIfNull(logger);
         _logger = logger;
         _usageCapture = usageCapture;
+        _agentName = agentName;
     }
 
     /// <inheritdoc />
@@ -96,6 +103,13 @@ public sealed class ObservabilityMiddleware : DelegatingChatClient
     /// </summary>
     private void RecordUsage(ChatResponse response, ChatOptions? options)
     {
+        // Prefer the model the provider actually reported on the response; the per-call
+        // ChatOptions.ModelId is usually null because the model is configured on the client.
+        // A still-null model is defaulted to a priced model downstream in LlmUsageCapture.
+        var model = response.ModelId ?? options?.ModelId;
+
+        WarnIfCutOff(response, options, model);
+
         if (response.Usage is not { } usage)
             return;
 
@@ -109,11 +123,34 @@ public sealed class ObservabilityMiddleware : DelegatingChatClient
         var outputTokens = (int)Math.Min(usage.OutputTokenCount ?? 0, int.MaxValue);
         var cacheRead = (int)Math.Min(usage.GetCacheReadTokens(), int.MaxValue);
         var cacheWrite = (int)Math.Min(usage.GetCacheCreationTokens(), int.MaxValue);
-        // Prefer the model the provider actually reported on the response; the per-call
-        // ChatOptions.ModelId is usually null because the model is configured on the client.
-        // A still-null model is defaulted to a priced model downstream in LlmUsageCapture.
-        var model = response.ModelId ?? options?.ModelId;
 
         (_usageCapture ?? LlmUsageCapture.Current)?.Record(inputTokens, outputTokens, cacheRead, cacheWrite, model);
+    }
+
+    /// <summary>
+    /// Logs a warning and counts the reply when the model stopped because it reached its output-token limit.
+    /// </summary>
+    /// <remarks>
+    /// A cut-off reply reaches the caller as an ordinary one: the text simply ends. Without this, a limit set too
+    /// low shows up only as replies that stop mid-sentence or tool calls that never arrive. For Claude the limit is
+    /// <c>AgentFramework:ClaudeMaxOutputTokens</c> unless the request sets its own, and thinking counts toward it;
+    /// this layer cannot see that setting, so the warning names it when the request set no limit.
+    /// </remarks>
+    private void WarnIfCutOff(ChatResponse response, ChatOptions? options, string? model)
+    {
+        if (response.FinishReason != ChatFinishReason.Length)
+            return;
+
+        model ??= "unknown";
+        _logger.LogWarning(
+            "Agent {AgentName}: model {Model} stopped at its output-token limit after {OutputTokens} output tokens "
+            + "(limit: {MaxOutputTokens}); the reply is cut off. Raise the limit if this recurs.",
+            _agentName ?? "unknown",
+            model,
+            response.Usage?.OutputTokenCount,
+            options?.MaxOutputTokens?.ToString()
+                ?? "the client's default; for Claude, AgentFramework:ClaudeMaxOutputTokens");
+
+        TokenUsageMetrics.OutputLimitReached.Add(1, new TagList { { TokenConventions.Model, model } });
     }
 }

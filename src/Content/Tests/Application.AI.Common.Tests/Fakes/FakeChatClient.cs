@@ -11,11 +11,15 @@ namespace Application.AI.Common.Tests.Fakes;
 public sealed class FakeChatClient : IChatClient
 {
     private readonly List<IList<ChatMessage>> _requestHistory = [];
+    private readonly List<ChatOptions?> _optionsHistory = [];
     private readonly Queue<ChatResponse> _responses = new();
     private ChatResponse _defaultResponse = new(new ChatMessage(ChatRole.Assistant, "fake response"));
 
     /// <summary>All message lists sent to this client, in order.</summary>
     public IReadOnlyList<IList<ChatMessage>> RequestHistory => _requestHistory;
+
+    /// <summary>The options sent with each request, in the same order as <see cref="RequestHistory"/>.</summary>
+    public IReadOnlyList<ChatOptions?> OptionsHistory => _optionsHistory;
 
     /// <summary>Sets the default response returned when the queue is empty.</summary>
     public FakeChatClient WithDefaultResponse(string content)
@@ -70,6 +74,7 @@ public sealed class FakeChatClient : IChatClient
     {
         var messageList = messages.ToList();
         _requestHistory.Add(messageList);
+        _optionsHistory.Add(options);
         var response = _responses.Count > 0 ? _responses.Dequeue() : _defaultResponse;
         return Task.FromResult(response);
     }

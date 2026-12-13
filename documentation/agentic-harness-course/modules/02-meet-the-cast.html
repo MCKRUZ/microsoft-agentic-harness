@@ -359,7 +359,7 @@
 <span class="code-line">    <span class="code-keyword">var</span> chatClient = <span class="code-keyword">await</span> _chatClientFactory.<span class="code-function">GetChatClientAsync</span>(clientType, deploymentOrAgentId, cancellationToken);</span>
 <span class="code-line"></span>
 <span class="code-line">    <span class="code-keyword">var</span> chatClientBuilder = chatClient.<span class="code-function">AsBuilder</span>()</span>
-<span class="code-line">        .<span class="code-function">UseFunctionInvocation</span>(configure: c =&gt; { c.AllowConcurrentInvocation = <span class="code-keyword">true</span>; c.MaximumIterationsPerRequest = 5; })</span>
+<span class="code-line">        .<span class="code-function">UseFunctionInvocation</span>(configure: c =&gt; { c.AllowConcurrentInvocation = <span class="code-keyword">true</span>; c.MaximumIterationsPerRequest = maxToolRounds; })</span>
 <span class="code-line">        .<span class="code-function">Use</span>(inner =&gt; <span class="code-keyword">new</span> Middleware.ToolCallEvidenceObserver(inner))</span>
 <span class="code-line">        .<span class="code-function">UseOpenTelemetry</span>(configure: c =&gt; c.EnableSensitiveData = captureSensitive)</span>
 <span class="code-line">        .<span class="code-function">Use</span>(inner =&gt; <span class="code-keyword">new</span> Middleware.ObservabilityMiddleware(inner, &hellip;))</span>
@@ -384,7 +384,7 @@
           <p class="tl">Ask the <span class="term" data-definition="A chat client is the software component that sends messages to and receives responses from an LLM. ChatClientFactory picks the right provider (Azure OpenAI, Anthropic, Azure AI Inference, etc.) based on AppConfig.">chat client factory</span> for an IChatClient connected to the right LLM provider.</p>
           <p class="tl">&nbsp;</p>
           <p class="tl">Wrap the raw chat client in a tower of middleware, outermost first: &hellip;</p>
-          <p class="tl">&hellip; function-invocation middleware loops on tool calls, up to 5 rounds per request, &hellip;</p>
+          <p class="tl">&hellip; function-invocation middleware loops on tool calls, up to 40 rounds per request by default, &hellip;</p>
           <p class="tl">&hellip; a small observer notes which tools really ran, &hellip;</p>
           <p class="tl">&hellip; OpenTelemetry exports detailed spans (prompts and responses included only when the content-capture policy allows it), &hellip;</p>
           <p class="tl">&hellip; observability middleware records turn-level telemetry, &hellip;</p>

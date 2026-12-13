@@ -54,13 +54,14 @@ public partial class AgentFactory
         AIAgentFrameworkClientType clientType,
         string deploymentOrAgentId,
         ChatClientAgentOptions agentOptions,
+        int maxToolRounds,
         CancellationToken cancellationToken)
     {
         var chatClient = resilientClient
             ?? await _chatClientFactory.GetChatClientAsync(
                 clientType, deploymentOrAgentId, cancellationToken);
 
-        var middlewareEnabledChatClient = BuildMiddlewarePipeline(chatClient, agentContext);
+        var middlewareEnabledChatClient = BuildMiddlewarePipeline(chatClient, agentContext, maxToolRounds);
 
         return new ChatClientAgent(middlewareEnabledChatClient, agentOptions);
     }
@@ -111,6 +112,7 @@ public partial class AgentFactory
         AgentExecutionContext agentContext,
         string model,
         ChatClientAgentOptions agentOptions,
+        int maxToolRounds,
         CancellationToken cancellationToken)
     {
         var provider = _serviceProvider.GetService<IFoundryAgentProvider>()
@@ -122,7 +124,7 @@ public partial class AgentFactory
         return await provider.CreateAgentAsync(
             model,
             agentOptions,
-            clientFactory: inner => BuildMiddlewarePipeline(inner, agentContext),
+            clientFactory: inner => BuildMiddlewarePipeline(inner, agentContext, maxToolRounds),
             cancellationToken);
     }
 
@@ -135,7 +137,8 @@ public partial class AgentFactory
     /// including the Foundry client-factory hook, so middleware behaviour is identical regardless of
     /// how the agent is constructed.
     /// </summary>
-    private IChatClient BuildMiddlewarePipeline(IChatClient chatClient, AgentExecutionContext agentContext)
+    private IChatClient BuildMiddlewarePipeline(
+        IChatClient chatClient, AgentExecutionContext agentContext, int maxToolRounds)
     {
         // Gate prompt/completion/tool-argument capture behind the configured content-capture
         // policy (default off). Previously hardcoded true, which exported sensitive content to
@@ -175,7 +178,7 @@ public partial class AgentFactory
                 c.AllowConcurrentInvocation = true;
                 c.IncludeDetailedErrors = true;
                 c.MaximumConsecutiveErrorsPerRequest = 3;
-                c.MaximumIterationsPerRequest = 5;
+                c.MaximumIterationsPerRequest = maxToolRounds;
                 c.TerminateOnUnknownCalls = true;
             })
             // Directly under the tool loop, so a scored turn that fails partway still shows every call the model asked
@@ -184,7 +187,8 @@ public partial class AgentFactory
             .UseOpenTelemetry(configure: c => c.EnableSensitiveData = captureSensitive)
             .Use(inner => new Middleware.ObservabilityMiddleware(
                 inner,
-                _loggerFactory.CreateLogger<Middleware.ObservabilityMiddleware>()))
+                _loggerFactory.CreateLogger<Middleware.ObservabilityMiddleware>(),
+                agentName: agentContext.Name))
             .Use(inner => new Middleware.ToolDiagnosticsMiddleware(
                 inner,
                 _loggerFactory.CreateLogger<Middleware.ToolDiagnosticsMiddleware>(),

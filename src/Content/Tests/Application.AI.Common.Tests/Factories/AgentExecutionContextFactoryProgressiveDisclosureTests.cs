@@ -183,6 +183,20 @@ public sealed class AgentExecutionContextFactoryProgressiveDisclosureTests : IDi
     }
 
     [Fact]
+    public async Task MapToAgentContext_SkillCoveredByProvider_InstructionEndsByStatingTheToolRoundLimit()
+    {
+        // The skills provider gives the agent load_skill, so it has a tool and is told its round limit. The sentence
+        // must be in the instruction this factory returns, because that string is what it budgets and what
+        // PerTurnBudgetContextProvider compares the sent instructions against; adding it later only in AgentFactory
+        // makes every turn look like a provider rewrote the instructions.
+        var context = await CreateFactory().MapToAgentContextAsync([MakeSkill()], new SkillAgentOptions());
+
+        var configured = new AgentFrameworkConfig().MaxToolRoundsPerRequest;
+        context.Instruction.Should().EndWith(ToolRoundLimitInstruction.For(configured));
+        context.MaxToolRounds.Should().Be(configured, "AgentFactory enforces the number the instruction states");
+    }
+
+    [Fact]
     public async Task MapToAgentContext_SkillCoveredByProvider_RecordsThatItsBodyWasHeldBack()
     {
         // The producer half of #507's fix. The test above proves the body is not in the prompt; this

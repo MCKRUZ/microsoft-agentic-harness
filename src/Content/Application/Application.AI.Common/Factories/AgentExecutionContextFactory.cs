@@ -173,12 +173,6 @@ public partial class AgentExecutionContextFactory
         if (_appConfig.CurrentValue.AI?.ContextManagement?.PromptComposition?.Enabled == true)
             instruction = await ComposeStaticSystemPromptAsync(agentName, instruction);
 
-        // Mark where the stable instruction ends, so a connection that caches can keep it separate from
-        // CallerTurnContextProvider's per-turn addition that follows it. See
-        // PromptCacheConventions.CacheBoundaryMarker for what each connection does with the marker.
-        if (_appConfig.CurrentValue.AI?.AgentFramework?.EnablePromptCaching == true)
-            instruction += Domain.AI.Caching.PromptCacheConventions.CacheBoundaryMarker;
-
         // Agent tool ceiling. Resolve the one effective allowlist that governs this agent (see
         // ResolveEffectiveAllowlist) and drive BOTH enforcement points with it — the merge-time tool
         // filter and the runtime ToolPermissionFilter — so they can never disagree. null means no
@@ -186,6 +180,21 @@ public partial class AgentExecutionContextFactory
         var effectiveAllowedTools = ResolveEffectiveAllowlist(skills, options, allowedTools);
         var mergedToolChain = await _toolChainBuilder.BuildMergedToolsWithSourcesAsync(skills, options, effectiveAllowedTools);
         var tools = mergedToolChain.Tools.ToList();
+
+        // Tell the agent its tool-round limit (see ToolRoundLimitInstruction). Skills served on demand count as
+        // tools: the framework provider gives the agent a tool to load them. Stated here, before the static budget
+        // below, so that budget and PerTurnBudgetContextProvider's baseline are the text the model is sent. The
+        // context records the number (MaxToolRounds), which AgentFactory then enforces and does not state again.
+        var hasTools = tools.Count > 0 || disclosableSkills.Count > 0;
+        int? statedMaxToolRounds = hasTools ? ConfiguredMaxToolRounds : null;
+        if (statedMaxToolRounds is { } maxToolRounds)
+            instruction = ToolRoundLimitInstruction.AddTo(instruction, maxToolRounds);
+
+        // Mark where the stable instruction ends, so a connection that caches can keep it separate from
+        // CallerTurnContextProvider's per-turn addition that follows it. See
+        // PromptCacheConventions.CacheBoundaryMarker for what each connection does with the marker.
+        if (_appConfig.CurrentValue.AI?.AgentFramework?.EnablePromptCaching == true)
+            instruction += Domain.AI.Caching.PromptCacheConventions.CacheBoundaryMarker;
         var middlewareTypes = ResolveMiddlewareTypes(options);
 
         // What the agent is charged for up front. The same figures are recorded once below and handed to
@@ -229,6 +238,7 @@ public partial class AgentExecutionContextFactory
             Name = agentName,
             Description = primarySkill.Description,
             Instruction = instruction,
+            MaxToolRounds = statedMaxToolRounds,
             DeploymentName = deploymentName,
             AgentId = options.AgentId ?? primarySkill.AgentId,
             AIAgentFrameworkType = frameworkType,
@@ -459,6 +469,9 @@ public partial class AgentExecutionContextFactory
                 traceScope.CandidateId.Value.ToString("D"));
         }
     }
+
+    /// <summary>The configured rounds of tool calls an agent may make per message (see <see cref="ToolRoundLimitInstruction"/>).</summary>
+    private int ConfiguredMaxToolRounds => _appConfig.CurrentValue.AI.AgentFramework.MaxToolRoundsPerRequest;
 
     /// <summary>
     /// Creates an execution context for a delegated agent. Used by <see cref="Interfaces.Agents.ISupervisor"/>

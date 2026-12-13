@@ -21,12 +21,6 @@ namespace Infrastructure.AI.Factories;
 
 public sealed partial class ChatClientFactory
 {
-    /// <summary>
-    /// The output limit for a Claude request that does not set one. Claude requires a limit, and the SDK's own
-    /// default of 1024 cuts ordinary agent replies short without an error.
-    /// </summary>
-    private const int DefaultAnthropicMaxOutputTokens = 4096;
-
     private const string ApiKeySetting = "AppConfig:AI:AgentFramework:ApiKey";
 
     private const string EndpointSetting = "AppConfig:AI:AgentFramework:Endpoint";
@@ -430,8 +424,14 @@ public sealed partial class ChatClientFactory
     /// <see cref="ClaudeCustomHeaders"/> blocks Claude calls. Every SDK client must be created here, so that none
     /// skips that check.
     /// </summary>
-    private static IChatClient CreateAnthropicSdkClient(ClientOptions options, string modelId) =>
+    /// <remarks>
+    /// Claude requires an output limit on every call, and the SDK's own default of 1024 cuts ordinary agent replies
+    /// short. The limit comes from <see cref="Domain.Common.Config.AI.AgentFrameworkConfig.ClaudeMaxOutputTokens"/>, read when the client is
+    /// created; a request's own <c>ChatOptions.MaxOutputTokens</c> overrides it.
+    /// </remarks>
+    private IChatClient CreateAnthropicSdkClient(ClientOptions options, string modelId) =>
         ClaudeCustomHeaders.BlockCalls
             ? new UnusableChatClient(ClaudeCustomHeadersMessage)
-            : new AnthropicClient(options).AsIChatClient(modelId, DefaultAnthropicMaxOutputTokens);
+            : new AnthropicClient(options).AsIChatClient(
+                modelId, _appConfig.CurrentValue.AI.AgentFramework.ClaudeMaxOutputTokens);
 }
