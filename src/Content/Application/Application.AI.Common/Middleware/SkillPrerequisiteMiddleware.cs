@@ -1,6 +1,6 @@
 using Application.AI.Common.Interfaces.Skills;
 using Application.AI.Common.Models;
-using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using System.Runtime.CompilerServices;
@@ -14,8 +14,8 @@ namespace Application.AI.Common.Middleware;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Positioned in the chat client pipeline after <see cref="ToolDiagnosticsMiddleware"/>
-/// and before the distributed cache. Each call to the LLM re-evaluates prerequisite
+/// Positioned in the chat client pipeline below the tool loop, as the last middleware before the distributed
+/// cache. Each call to the LLM re-evaluates prerequisite
 /// state, so tools can unlock mid-turn as prerequisites complete.
 /// </para>
 /// <para>
@@ -27,7 +27,9 @@ namespace Application.AI.Common.Middleware;
 ///   The result counts whatever it says, including an error or a refusal. Asking is not enough, because the loop does
 ///   not run every call the model asks for: not on its last round, not after the token ceiling, not a withheld tool.
 ///   Nor is a result found anywhere else in the history: a saved conversation replays an unrun call with a placeholder
-///   result, and a caller could supply one.</item>
+///   result, and a caller could supply one. So a completion tool that runs with no model call after it in that turn
+///   (a tool that ends the loop, the loop stopping on repeated errors, the turn being cancelled) is not counted, and the
+///   skill stays incomplete until the tool runs again.</item>
 /// </list>
 /// </para>
 /// <para>
