@@ -181,14 +181,16 @@ public partial class AgentExecutionContextFactory
         var mergedToolChain = await _toolChainBuilder.BuildMergedToolsWithSourcesAsync(skills, options, effectiveAllowedTools);
         var tools = mergedToolChain.Tools.ToList();
 
-        // Tell the agent its tool-round limit (see ToolRoundLimitInstruction). Skills served on demand count as
-        // tools: the framework provider gives the agent a tool to load them. Stated here, before the static budget
-        // below, so that budget and PerTurnBudgetContextProvider's baseline are the text the model is sent. The
-        // context records the number (MaxToolRounds), which AgentFactory then enforces and does not state again.
+        // Tell the agent its limits on one message, tool rounds and tokens (see TurnLimitInstruction). Skills served on
+        // demand count as tools: the framework provider gives the agent a tool to load them. Stated here, before the
+        // static budget below, so that budget and PerTurnBudgetContextProvider's baseline are the text the model is
+        // sent. The context records both numbers (MaxToolRounds, MaxTurnTokens), which AgentFactory then enforces and
+        // does not state again.
         var hasTools = tools.Count > 0 || disclosableSkills.Count > 0;
         int? statedMaxToolRounds = hasTools ? ConfiguredMaxToolRounds : null;
-        if (statedMaxToolRounds is { } maxToolRounds)
-            instruction = ToolRoundLimitInstruction.AddTo(instruction, maxToolRounds);
+        int? statedMaxTurnTokens = hasTools ? ConfiguredMaxTurnTokens : null;
+        if (statedMaxToolRounds is { } maxToolRounds && statedMaxTurnTokens is { } maxTurnTokens)
+            instruction = TurnLimitInstruction.AddTo(instruction, maxToolRounds, maxTurnTokens);
 
         // Mark where the stable instruction ends, so a connection that caches can keep it separate from
         // CallerTurnContextProvider's per-turn addition that follows it. See
@@ -239,6 +241,7 @@ public partial class AgentExecutionContextFactory
             Description = primarySkill.Description,
             Instruction = instruction,
             MaxToolRounds = statedMaxToolRounds,
+            MaxTurnTokens = statedMaxTurnTokens,
             DeploymentName = deploymentName,
             AgentId = options.AgentId ?? primarySkill.AgentId,
             AIAgentFrameworkType = frameworkType,
@@ -470,8 +473,11 @@ public partial class AgentExecutionContextFactory
         }
     }
 
-    /// <summary>The configured rounds of tool calls an agent may make per message (see <see cref="ToolRoundLimitInstruction"/>).</summary>
+    /// <summary>The configured rounds of tool calls an agent may make per message (see <see cref="TurnLimitInstruction"/>).</summary>
     private int ConfiguredMaxToolRounds => _appConfig.CurrentValue.AI.AgentFramework.MaxToolRoundsPerRequest;
+
+    /// <summary>The configured tokens one message may spend (see <see cref="TurnLimitInstruction"/>).</summary>
+    private int ConfiguredMaxTurnTokens => _appConfig.CurrentValue.AI.AgentFramework.DefaultTokenBudget;
 
     /// <summary>
     /// Creates an execution context for a delegated agent. Used by <see cref="Interfaces.Agents.ISupervisor"/>

@@ -54,14 +54,14 @@ public partial class AgentFactory
         AIAgentFrameworkClientType clientType,
         string deploymentOrAgentId,
         ChatClientAgentOptions agentOptions,
-        int maxToolRounds,
+        TurnLimits limits,
         CancellationToken cancellationToken)
     {
         var chatClient = resilientClient
             ?? await _chatClientFactory.GetChatClientAsync(
                 clientType, deploymentOrAgentId, cancellationToken);
 
-        var middlewareEnabledChatClient = BuildMiddlewarePipeline(chatClient, agentContext, maxToolRounds);
+        var middlewareEnabledChatClient = BuildMiddlewarePipeline(chatClient, agentContext, limits);
 
         return new ChatClientAgent(middlewareEnabledChatClient, agentOptions);
     }
@@ -112,7 +112,7 @@ public partial class AgentFactory
         AgentExecutionContext agentContext,
         string model,
         ChatClientAgentOptions agentOptions,
-        int maxToolRounds,
+        TurnLimits limits,
         CancellationToken cancellationToken)
     {
         var provider = _serviceProvider.GetService<IFoundryAgentProvider>()
@@ -124,13 +124,13 @@ public partial class AgentFactory
         return await provider.CreateAgentAsync(
             model,
             agentOptions,
-            clientFactory: inner => BuildMiddlewarePipeline(inner, agentContext, maxToolRounds),
+            clientFactory: inner => BuildMiddlewarePipeline(inner, agentContext, limits),
             cancellationToken);
     }
 
     /// <summary>
     /// Wraps an inner <see cref="IChatClient"/> in the harness middleware pipeline:
-    /// function invocation → OpenTelemetry → observability → tool diagnostics →
+    /// turn token scope → function invocation → turn token ceiling → OpenTelemetry → observability → tool diagnostics →
     /// (optional) skill-prerequisite gating → distributed cache. OpenTelemetry sits below
     /// function invocation so <c>FunctionInvokingChatClient</c> can resolve its ActivitySource and
     /// emit execute_tool spans (see the ordering note on the builder below). Shared by every provider path,
@@ -138,7 +138,7 @@ public partial class AgentFactory
     /// how the agent is constructed.
     /// </summary>
     private IChatClient BuildMiddlewarePipeline(
-        IChatClient chatClient, AgentExecutionContext agentContext, int maxToolRounds)
+        IChatClient chatClient, AgentExecutionContext agentContext, TurnLimits limits)
     {
         // Gate prompt/completion/tool-argument capture behind the configured content-capture
         // policy (default off). Previously hardcoded true, which exported sensitive content to
@@ -167,6 +167,9 @@ public partial class AgentFactory
         }
 
         var chatClientBuilder = chatClient.AsBuilder()
+            // Outermost, above the tool loop: opens this message's token total (or joins the parent's, for a helper
+            // run inside another agent's tool), so every call the loop makes below adds to one total.
+            .Use(inner => new Middleware.TurnTokenScopeMiddleware(inner))
             // OpenTelemetry MUST sit below UseFunctionInvocation: FunctionInvokingChatClient
             // resolves its ActivitySource via innerClient.GetService<ActivitySource>() (exposed
             // only by the OpenTelemetry chat client) and emits per-tool execute_tool spans solely
@@ -178,9 +181,16 @@ public partial class AgentFactory
                 c.AllowConcurrentInvocation = true;
                 c.IncludeDetailedErrors = true;
                 c.MaximumConsecutiveErrorsPerRequest = 3;
-                c.MaximumIterationsPerRequest = maxToolRounds;
+                c.MaximumIterationsPerRequest = limits.MaxToolRounds;
                 c.TerminateOnUnknownCalls = true;
             })
+            // Directly under the tool loop, so it sees every model call: once this message has spent its token
+            // ceiling, the next call goes out without function tools and the loop ends with an answer.
+            .Use(inner => new Middleware.TurnTokenCeilingMiddleware(
+                inner,
+                limits.MaxTurnTokens,
+                _loggerFactory.CreateLogger<Middleware.TurnTokenCeilingMiddleware>(),
+                agentContext.Name))
             // Directly under the tool loop, so a scored turn that fails partway still shows every call the model asked
             // for and every result it was sent. It passes everything on unchanged, including the service lookup above.
             .Use(inner => new Middleware.ToolCallEvidenceObserver(inner))

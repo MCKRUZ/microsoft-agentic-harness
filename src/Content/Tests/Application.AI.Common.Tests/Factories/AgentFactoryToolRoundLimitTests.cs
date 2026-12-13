@@ -62,7 +62,7 @@ public sealed class AgentFactoryToolRoundLimitTests
         await agent.RunAsync("hello");
 
         inner.OptionsHistory.Should().ContainSingle().Which!.Instructions
-            .Should().Be("You are a test agent.\n\n" + ToolRoundLimitInstruction.For(6));
+            .Should().Be("You are a test agent.\n\n" + TurnLimitInstruction.For(6, new AgentFrameworkConfig().DefaultTokenBudget));
     }
 
     [Fact]
@@ -71,11 +71,11 @@ public sealed class AgentFactoryToolRoundLimitTests
         // AgentExecutionContextFactory states the limit and budgets exactly that text; PerTurnBudgetContextProvider
         // treats any difference from it as a provider rewriting the instructions. So what the factory sends must be
         // the context's instruction, byte for byte, marker included.
-        var stated = ToolRoundLimitInstruction.AddTo("You are a test agent.", maxToolRounds: 6)
+        var stated = TurnLimitInstruction.AddTo("You are a test agent.", maxToolRounds: 6, maxTurnTokens: 9_000)
             + PromptCacheConventions.CacheBoundaryMarker;
         var inner = new FakeChatClient().WithDefaultResponse("done");
         var agent = await CreateFactory(inner, maxToolRounds: 9).CreateAgentAsync(
-            ContextWithATool("context-factory-agent", stated, statedMaxToolRounds: 6));
+            ContextWithATool("context-factory-agent", stated, statedMaxToolRounds: 6, statedMaxTurnTokens: 9_000));
 
         await agent.RunAsync("hello");
 
@@ -92,7 +92,7 @@ public sealed class AgentFactoryToolRoundLimitTests
         var inner = new FakeChatClient().WithDefaultResponse("final answer");
         for (var i = 0; i < 50; i++)
             inner.EnqueueResponseWithToolCall("my_tool", $"call-{i}");
-        var context = ContextWithATool("reloaded-agent", ToolRoundLimitInstruction.AddTo("Agent.", 3), 3);
+        var context = ContextWithATool("reloaded-agent", TurnLimitInstruction.AddTo("Agent.", 3, 9_000), 3, 9_000);
         context.Tools = new List<AITool> { tool };
 
         var agent = await CreateFactory(inner, maxToolRounds: 7).CreateAgentAsync(context);
@@ -101,12 +101,14 @@ public sealed class AgentFactoryToolRoundLimitTests
         invocations.Should().Be(3);
     }
 
-    private static AgentExecutionContext ContextWithATool(string name, string instruction, int? statedMaxToolRounds) =>
+    private static AgentExecutionContext ContextWithATool(
+        string name, string instruction, int? statedMaxToolRounds, int? statedMaxTurnTokens = null) =>
         new()
         {
             Name = name,
             Instruction = instruction,
             MaxToolRounds = statedMaxToolRounds,
+            MaxTurnTokens = statedMaxTurnTokens,
             AIAgentFrameworkType = AIAgentFrameworkClientType.AzureOpenAI,
             Tools = new List<AITool> { AIFunctionFactory.Create(() => "ok", "my_tool", "does a thing") }
         };
@@ -128,13 +130,56 @@ public sealed class AgentFactoryToolRoundLimitTests
     }
 
     [Fact]
+    public async Task CreateAgentAsync_TurnSpendsItsTokenBudget_NextCallGoesOutWithoutTools()
+    {
+        // The turn's token budget (DefaultTokenBudget) is enforced while the turn runs: once the calls so far have
+        // spent it, the next call has no tools to ask for, so the agent answers instead of running every round.
+        var invocations = 0;
+        var tool = AIFunctionFactory.Create(() => { invocations++; return "ok"; }, "my_tool", "does a thing");
+        var inner = new FakeChatClient().WithDefaultResponse("final answer");
+        for (var i = 0; i < 50; i++)
+            inner.EnqueueResponseWithToolCall("my_tool", $"call-{i}", usage: new UsageDetails { InputTokenCount = 400 });
+
+        var agent = await CreateFactory(inner, maxToolRounds: 40, turnTokenBudget: 1_000).CreateAgentAsync(
+            new AgentExecutionContext
+            {
+                Name = "token-budget-agent",
+                Instruction = "You are a test agent.",
+                AIAgentFrameworkType = AIAgentFrameworkClientType.AzureOpenAI,
+                Tools = new List<AITool> { tool }
+            });
+
+        await agent.RunAsync("keep using the tool");
+
+        inner.OptionsHistory.Select(o => o!.Tools?.Count > 0).Take(4).Should().Equal(true, true, true, false);
+        invocations.Should().Be(3, "400, 800 and 1,200 tokens: the call after the third tool round has no tools");
+    }
+
+    [Fact]
+    public async Task CreateAgentAsync_ContextStatesADifferentTokenBudgetThanConfigured_EnforcesTheStatedOne()
+    {
+        var invocations = 0;
+        var tool = AIFunctionFactory.Create(() => { invocations++; return "ok"; }, "my_tool", "does a thing");
+        var inner = new FakeChatClient().WithDefaultResponse("final answer");
+        for (var i = 0; i < 50; i++)
+            inner.EnqueueResponseWithToolCall("my_tool", $"call-{i}", usage: new UsageDetails { InputTokenCount = 400 });
+        var context = ContextWithATool("reloaded-budget-agent", TurnLimitInstruction.AddTo("Agent.", 40, 500), 40, 500);
+        context.Tools = new List<AITool> { tool };
+
+        var agent = await CreateFactory(inner, maxToolRounds: 40, turnTokenBudget: 1_000_000).CreateAgentAsync(context);
+        await agent.RunAsync("keep using the tool");
+
+        invocations.Should().Be(2, "400 then 800 tokens against the stated 500: the third call has no tools");
+    }
+
+    [Fact]
     public void MaxToolRoundsPerRequest_Default_IsTheLibraryDefault()
     {
         new AgentFrameworkConfig().MaxToolRoundsPerRequest
             .Should().Be(new FunctionInvokingChatClient(new FakeChatClient()).MaximumIterationsPerRequest);
     }
 
-    private static AgentFactory CreateFactory(FakeChatClient innerClient, int maxToolRounds)
+    private static AgentFactory CreateFactory(FakeChatClient innerClient, int maxToolRounds, int? turnTokenBudget = null)
     {
         var chatClientFactory = new Mock<IChatClientFactory>();
         chatClientFactory
@@ -153,7 +198,8 @@ public sealed class AgentFactoryToolRoundLimitTests
                 {
                     DefaultDeployment = "gpt-4o",
                     ClientType = AIAgentFrameworkClientType.AzureOpenAI,
-                    MaxToolRoundsPerRequest = maxToolRounds
+                    MaxToolRoundsPerRequest = maxToolRounds,
+                    DefaultTokenBudget = turnTokenBudget ?? new AgentFrameworkConfig().DefaultTokenBudget
                 }
             }
         };

@@ -44,6 +44,17 @@ public class AgentExecutionContext
     public int? MaxToolRounds { get; set; }
 
     /// <summary>
+    /// The tokens one message may spend, when <see cref="Instruction"/> already states that limit to the agent.
+    /// <see langword="null"/> when it does not: the agent factory then uses the configured limit.
+    /// </summary>
+    /// <remarks>
+    /// Set together with <see cref="MaxToolRounds"/> by the context factory, which states both limits in one sentence.
+    /// The agent factory enforces this number, so the limit an agent is told is always the one it gets. A copy of a
+    /// context must carry this value with its instruction.
+    /// </remarks>
+    public int? MaxTurnTokens { get; set; }
+
+    /// <summary>
     /// Description of the agent's purpose and capabilities.
     /// </summary>
     public string? Description { get; set; }

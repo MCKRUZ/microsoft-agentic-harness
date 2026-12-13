@@ -24,7 +24,7 @@ Code↔English of the turn handler — the single most important piece of code.
 Code↔English of the conversation loop — how turns chain together.
 
 ### Screen 5: RunOrchestratedTask — Going Multi-Agent + Quiz
-Brief explanation of how the orchestrator handles a task in one governed run: it does small or tightly connected work itself and hands self-contained pieces to the agents listed for the task by calling `delegate_task` (any other target is refused; an empty list means it does everything itself). The run is bounded like any agent's turn, by the tool-round limit (`AgentFramework:MaxToolRoundsPerRequest`, 40 by default) and the command's 10-minute timeout. Then the quiz.
+Brief explanation of how the orchestrator handles a task in one governed run: it does small or tightly connected work itself and hands self-contained pieces to the agents listed for the task by calling `delegate_task` (any other target is refused; an empty list means it does everything itself). The run is bounded like any agent's turn, by the tool-round limit (`AgentFramework:MaxToolRoundsPerRequest`, 40 by default), the turn's token budget (`AgentFramework:DefaultTokenBudget`, 200,000 by default, helpers' tokens included) and the command's 10-minute timeout. Then the quiz.
 
 ## Code Snippets
 
