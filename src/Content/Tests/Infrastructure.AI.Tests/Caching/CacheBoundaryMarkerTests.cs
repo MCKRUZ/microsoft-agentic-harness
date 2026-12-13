@@ -428,8 +428,7 @@ public sealed class CacheBoundaryMarkerTests
     /// tool-round limit (the probe agent has a skill to load, so it has a tool). Both belong to the cached part.
     /// </summary>
     private static readonly string StableInstruction =
-        ToolRoundLimitInstruction.AddTo(
-            CapturedConnection.Stable, hasTools: true, new AgentFrameworkConfig().MaxToolRoundsPerRequest)!;
+        ToolRoundLimitInstruction.AddTo(CapturedConnection.Stable, new AgentFrameworkConfig().MaxToolRoundsPerRequest);
 
     private static void AssertOpenAICachesOnlyTheFixedText(string body, string stableText = CapturedConnection.Stable) =>
         Blocks(JsonNode.Parse(body)!["messages"]![0]!["content"]).Should().SatisfyRespectively(

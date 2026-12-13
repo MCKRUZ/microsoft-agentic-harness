@@ -154,9 +154,9 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
                 agentContext.Name, agentContext.Tools.Count);
         }
 
-        // Read once: the same number is enforced by the tool loop and stated to the agent, so a configuration
-        // reload between the two can never tell the agent a limit other than the one it gets.
-        var maxToolRounds = ConfiguredMaxToolRounds;
+        // The limit the instruction already states, else the configured one, read once: the tool loop enforces the
+        // same number the agent is told, so a configuration reload can never tell it a limit other than the one it gets.
+        var maxToolRounds = agentContext.MaxToolRounds ?? ConfiguredMaxToolRounds;
         var agentOptions = CreateAgentOptions(agentContext, maxToolRounds);
 
         // The Foundry Responses provider yields an AIAgent directly (no IChatClient surface), so it
@@ -205,10 +205,23 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
     private int ConfiguredMaxToolRounds => _appConfig.CurrentValue.AI.AgentFramework.MaxToolRoundsPerRequest;
 
     /// <summary>
+    /// The context's instruction, with its tool-round limit stated when the context does not already state one
+    /// (<see cref="AgentExecutionContext.MaxToolRounds"/> is <see langword="null"/>, as for a context built by hand)
+    /// and the agent can call a tool. The skills provider counts, because it gives the agent a tool to load skills.
+    /// </summary>
+    private static string? InstructionStatingTheToolRoundLimit(AgentExecutionContext agentContext, int maxToolRounds)
+    {
+        var hasTools = agentContext.Tools?.Count > 0
+            || agentContext.AIContextProviders?.Any(p => p is AgentSkillsProvider) == true;
+
+        return agentContext.MaxToolRounds is null && hasTools
+            ? ToolRoundLimitInstruction.AddTo(agentContext.Instruction, maxToolRounds)
+            : agentContext.Instruction;
+    }
+
+    /// <summary>
     /// Builds the agent options every provider path shares, including any context providers for progressive
-    /// skill disclosure. An agent that can call tools is told its tool-round limit in its instructions (see
-    /// <see cref="ToolRoundLimitInstruction"/>); the skills provider counts, because it gives the agent a tool
-    /// to load skills.
+    /// skill disclosure.
     /// </summary>
     private static ChatClientAgentOptions CreateAgentOptions(AgentExecutionContext agentContext, int maxToolRounds) => new()
     {
@@ -216,11 +229,7 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
         Description = agentContext.Description,
         ChatOptions = new ChatOptions
         {
-            Instructions = ToolRoundLimitInstruction.AddTo(
-                agentContext.Instruction,
-                hasTools: agentContext.Tools?.Count > 0
-                    || agentContext.AIContextProviders?.Any(p => p is AgentSkillsProvider) == true,
-                maxToolRounds),
+            Instructions = InstructionStatingTheToolRoundLimit(agentContext, maxToolRounds),
             Tools = agentContext.Tools,
             Temperature = agentContext.Temperature
         },
@@ -280,6 +289,7 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
             Name = agentContext.Name,
             Description = agentContext.Description,
             Instruction = agentContext.Instruction,
+            MaxToolRounds = agentContext.MaxToolRounds,
             DeploymentName = agentContext.DeploymentName,
             Tools = agentContext.Tools,
             AIContextProviders = agentContext.AIContextProviders,

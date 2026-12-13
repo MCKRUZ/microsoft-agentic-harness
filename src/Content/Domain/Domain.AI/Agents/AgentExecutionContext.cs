@@ -32,6 +32,18 @@ public class AgentExecutionContext
     public string? Instruction { get; set; }
 
     /// <summary>
+    /// The rounds of tool calls this agent may make per message, when <see cref="Instruction"/> already states
+    /// that limit to the agent. <see langword="null"/> when it does not: the agent factory then states the
+    /// configured limit itself.
+    /// </summary>
+    /// <remarks>
+    /// Set by the context factory, which writes the limit into the instruction before it budgets that text. The
+    /// agent factory enforces this number, so the limit an agent is told is always the one it gets. A copy of a
+    /// context must carry this value with its instruction, or the agent is told the limit twice.
+    /// </remarks>
+    public int? MaxToolRounds { get; set; }
+
+    /// <summary>
     /// Description of the agent's purpose and capabilities.
     /// </summary>
     public string? Description { get; set; }

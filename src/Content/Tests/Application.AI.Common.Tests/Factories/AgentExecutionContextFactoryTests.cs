@@ -43,8 +43,7 @@ public class AgentExecutionContextFactoryTests
         IMcpToolProvider? mcpToolProvider = null,
         IToolConverter? toolConverter = null,
         IServiceProvider? serviceProvider = null,
-        bool executionTracingEnabled = true,
-        int maxToolRounds = 40)
+        bool executionTracingEnabled = true)
     {
         var appConfig = new AppConfig
         {
@@ -62,8 +61,7 @@ public class AgentExecutionContextFactoryTests
                     ClientType = configuredClientType,
                     DefaultDeployment = deployment,
                     ApiKey = "test-key",
-                    Endpoint = "https://test.example.com",
-                    MaxToolRoundsPerRequest = maxToolRounds
+                    Endpoint = "https://test.example.com"
                 }
             }
         };
@@ -126,46 +124,6 @@ public class AgentExecutionContextFactoryTests
 
         context.Tools.Should().NotBeNull();
         context.Tools!.Select(t => t.Name).Should().ContainSingle().Which.Should().Be("file_system");
-    }
-
-    [Fact]
-    public void CreateFromDelegation_AgentWithTools_IsToldTheConfiguredToolRoundLimit()
-    {
-        var toolMock = new Mock<ITool>();
-        toolMock.Setup(t => t.Name).Returns("file_system");
-        var converter = new Mock<IToolConverter>();
-        converter.Setup(c => c.Convert(toolMock.Object, null)).Returns(AIFunctionFactory.Create(() => "ok", "file_system"));
-        var services = new ServiceCollection();
-        services.AddKeyedSingleton<ITool>("file_system", toolMock.Object);
-        var factory = CreateFactory(
-            toolConverter: converter.Object, serviceProvider: services.BuildServiceProvider(), maxToolRounds: 9);
-        var definition = new SubagentDefinition
-        {
-            AgentType = SubagentType.Explore,
-            SystemPromptOverride = "Explore the code.",
-            ToolAllowlist = ["file_system"]
-        };
-
-        var context = factory.CreateFromDelegation(
-            definition, toolOverrides: null, delegationDepth: 1, delegationId: Guid.NewGuid());
-
-        context.Instruction.Should().Be("Explore the code.\n\n" + ToolRoundLimitInstruction.For(9));
-    }
-
-    [Fact]
-    public void CreateFromDelegation_AgentWithoutTools_IsNotToldAToolRoundLimit()
-    {
-        var factory = CreateFactory(serviceProvider: new ServiceCollection().BuildServiceProvider());
-        var definition = new SubagentDefinition
-        {
-            AgentType = SubagentType.Explore,
-            SystemPromptOverride = "Explore the code."
-        };
-
-        var context = factory.CreateFromDelegation(
-            definition, toolOverrides: null, delegationDepth: 1, delegationId: Guid.NewGuid());
-
-        context.Instruction.Should().Be("Explore the code.");
     }
 
     [Fact]

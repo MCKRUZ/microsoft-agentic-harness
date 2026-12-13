@@ -6,6 +6,8 @@ using FluentAssertions;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Moq;
+using Tests.AI.Fakes;
+using Tests.Common;
 using Xunit;
 
 namespace Application.AI.Common.Tests.Middleware;
@@ -24,11 +26,12 @@ public class ObservabilityMiddlewareCutOffTests
     [InlineData(true)]
     public async Task GetResponse_ReplyStoppedAtOutputLimit_LogsWarningNamingTheAgent(bool streaming)
     {
-        var logger = new Mock<ILogger<ObservabilityMiddleware>>();
+        var logger = new CapturingLogger<ObservabilityMiddleware>();
 
         await SendAsync(logger, ChatFinishReason.Length, streaming, NewModelId());
 
-        VerifyCutOffWarning(logger, Times.Once());
+        logger.Entries.Should().ContainSingle(e =>
+            e.Level == LogLevel.Warning && e.Message.Contains("output-token limit") && e.Message.Contains(AgentName));
     }
 
     [Theory]
@@ -36,11 +39,11 @@ public class ObservabilityMiddlewareCutOffTests
     [InlineData(true)]
     public async Task GetResponse_ReplyFinishedNormally_LogsNoWarning(bool streaming)
     {
-        var logger = new Mock<ILogger<ObservabilityMiddleware>>();
+        var logger = new CapturingLogger<ObservabilityMiddleware>();
 
         await SendAsync(logger, ChatFinishReason.Stop, streaming, NewModelId());
 
-        VerifyCutOffWarning(logger, Times.Never());
+        logger.Logged(LogLevel.Warning, "output-token limit").Should().BeFalse();
     }
 
     [Theory]
@@ -54,7 +57,7 @@ public class ObservabilityMiddlewareCutOffTests
         using var listener = ListenForCutOffs(modelId, value => Interlocked.Add(ref counted, value));
 
         var finishReason = cutOff ? ChatFinishReason.Length : ChatFinishReason.Stop;
-        await SendAsync(new Mock<ILogger<ObservabilityMiddleware>>(), finishReason, streaming: false, modelId);
+        await SendAsync(new CapturingLogger<ObservabilityMiddleware>(), finishReason, streaming: false, modelId);
 
         Interlocked.Read(ref counted).Should().Be(expected);
     }
@@ -84,21 +87,22 @@ public class ObservabilityMiddlewareCutOffTests
     }
 
     private static async Task SendAsync(
-        Mock<ILogger<ObservabilityMiddleware>> logger, ChatFinishReason finishReason, bool streaming, string modelId)
+        ILogger<ObservabilityMiddleware> logger, ChatFinishReason finishReason, bool streaming, string modelId)
     {
+        var reply = new ChatResponse([new ChatMessage(ChatRole.Assistant, "partial")])
+        {
+            FinishReason = finishReason,
+            ModelId = modelId
+        };
         var inner = new Mock<IChatClient>();
         inner
             .Setup(c => c.GetResponseAsync(It.IsAny<IEnumerable<ChatMessage>>(), It.IsAny<ChatOptions>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ChatResponse([new ChatMessage(ChatRole.Assistant, "partial")])
-            {
-                FinishReason = finishReason,
-                ModelId = modelId
-            });
+            .ReturnsAsync(reply);
         inner
             .Setup(c => c.GetStreamingResponseAsync(It.IsAny<IEnumerable<ChatMessage>>(), It.IsAny<ChatOptions>(), It.IsAny<CancellationToken>()))
-            .Returns(Updates(finishReason, modelId));
+            .Returns(() => ChatResponseStreaming.ToUpdatesAsync(reply));
 
-        var middleware = new ObservabilityMiddleware(inner.Object, logger.Object, agentName: AgentName);
+        var middleware = new ObservabilityMiddleware(inner.Object, logger, agentName: AgentName);
         var messages = new[] { new ChatMessage(ChatRole.User, "hi") };
         var options = new ChatOptions { MaxOutputTokens = 100 };
 
@@ -107,22 +111,4 @@ public class ObservabilityMiddlewareCutOffTests
         else
             await middleware.GetResponseAsync(messages, options);
     }
-
-    private static async IAsyncEnumerable<ChatResponseUpdate> Updates(ChatFinishReason finishReason, string modelId)
-    {
-        yield return new ChatResponseUpdate(ChatRole.Assistant, "part");
-        yield return new ChatResponseUpdate { FinishReason = finishReason, ModelId = modelId };
-        await Task.CompletedTask;
-    }
-
-    private static void VerifyCutOffWarning(Mock<ILogger<ObservabilityMiddleware>> logger, Times times) =>
-        logger.Verify(
-            l => l.Log(
-                LogLevel.Warning,
-                It.IsAny<EventId>(),
-                It.Is<It.IsAnyType>((o, _) =>
-                    o.ToString()!.Contains("output-token limit") && o.ToString()!.Contains(AgentName)),
-                null,
-                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
-            times);
 }

@@ -191,8 +191,9 @@ public sealed class AgentExecutionContextFactoryProgressiveDisclosureTests : IDi
         // makes every turn look like a provider rewrote the instructions.
         var context = await CreateFactory().MapToAgentContextAsync([MakeSkill()], new SkillAgentOptions());
 
-        context.Instruction.Should().EndWith(
-            ToolRoundLimitInstruction.For(new AgentFrameworkConfig().MaxToolRoundsPerRequest));
+        var configured = new AgentFrameworkConfig().MaxToolRoundsPerRequest;
+        context.Instruction.Should().EndWith(ToolRoundLimitInstruction.For(configured));
+        context.MaxToolRounds.Should().Be(configured, "AgentFactory enforces the number the instruction states");
     }
 
     [Fact]

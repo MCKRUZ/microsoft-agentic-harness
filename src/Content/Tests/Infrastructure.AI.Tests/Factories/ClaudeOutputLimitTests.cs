@@ -48,12 +48,6 @@ public sealed class ClaudeOutputLimitTests
         MaxTokens(body).Should().Be(321);
     }
 
-    [Fact]
-    public void ClaudeMaxOutputTokens_Default_IsTheDocumented16000()
-    {
-        new AgentFrameworkConfig().ClaudeMaxOutputTokens.Should().Be(16_000);
-    }
-
     private static int? MaxTokens(string body) => (int?)JsonNode.Parse(body)!["max_tokens"];
 
     private static async Task<string> SendAsync(

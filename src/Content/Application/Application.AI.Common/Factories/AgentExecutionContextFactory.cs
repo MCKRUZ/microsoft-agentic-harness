@@ -182,13 +182,13 @@ public partial class AgentExecutionContextFactory
         var tools = mergedToolChain.Tools.ToList();
 
         // Tell the agent its tool-round limit (see ToolRoundLimitInstruction). Skills served on demand count as
-        // tools: the framework provider gives the agent a tool to load them. Added here, not only in AgentFactory,
-        // so the static budget below and PerTurnBudgetContextProvider's baseline are the text the model is sent;
-        // AgentFactory then finds the sentence present and leaves it.
-        instruction = ToolRoundLimitInstruction.AddTo(
-            instruction,
-            hasTools: tools.Count > 0 || disclosableSkills.Count > 0,
-            MaxToolRounds);
+        // tools: the framework provider gives the agent a tool to load them. Stated here, before the static budget
+        // below, so that budget and PerTurnBudgetContextProvider's baseline are the text the model is sent. The
+        // context records the number (MaxToolRounds), which AgentFactory then enforces and does not state again.
+        var hasTools = tools.Count > 0 || disclosableSkills.Count > 0;
+        int? statedMaxToolRounds = hasTools ? ConfiguredMaxToolRounds : null;
+        if (statedMaxToolRounds is { } maxToolRounds)
+            instruction = ToolRoundLimitInstruction.AddTo(instruction, maxToolRounds);
 
         // Mark where the stable instruction ends, so a connection that caches can keep it separate from
         // CallerTurnContextProvider's per-turn addition that follows it. See
@@ -238,6 +238,7 @@ public partial class AgentExecutionContextFactory
             Name = agentName,
             Description = primarySkill.Description,
             Instruction = instruction,
+            MaxToolRounds = statedMaxToolRounds,
             DeploymentName = deploymentName,
             AgentId = options.AgentId ?? primarySkill.AgentId,
             AIAgentFrameworkType = frameworkType,
@@ -470,7 +471,7 @@ public partial class AgentExecutionContextFactory
     }
 
     /// <summary>The configured rounds of tool calls an agent may make per message (see <see cref="ToolRoundLimitInstruction"/>).</summary>
-    private int MaxToolRounds => _appConfig.CurrentValue.AI.AgentFramework.MaxToolRoundsPerRequest;
+    private int ConfiguredMaxToolRounds => _appConfig.CurrentValue.AI.AgentFramework.MaxToolRoundsPerRequest;
 
     /// <summary>
     /// Creates an execution context for a delegated agent. Used by <see cref="Interfaces.Agents.ISupervisor"/>
@@ -514,12 +515,6 @@ public partial class AgentExecutionContextFactory
 
         if (toolNames.Count > 0)
             context.Tools = _toolChainBuilder.BuildToolsByName(toolNames, context.Name);
-
-        // The same tool-round limit applies to a delegated agent, so it is told too (see ToolRoundLimitInstruction).
-        context.Instruction = ToolRoundLimitInstruction.AddTo(
-            context.Instruction,
-            hasTools: context.Tools is { Count: > 0 },
-            MaxToolRounds);
 
         return context;
     }

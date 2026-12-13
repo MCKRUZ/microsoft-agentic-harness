@@ -103,7 +103,12 @@ public sealed class ObservabilityMiddleware : DelegatingChatClient
     /// </summary>
     private void RecordUsage(ChatResponse response, ChatOptions? options)
     {
-        WarnIfCutOff(response, options);
+        // Prefer the model the provider actually reported on the response; the per-call
+        // ChatOptions.ModelId is usually null because the model is configured on the client.
+        // A still-null model is defaulted to a priced model downstream in LlmUsageCapture.
+        var model = response.ModelId ?? options?.ModelId;
+
+        WarnIfCutOff(response, options, model);
 
         if (response.Usage is not { } usage)
             return;
@@ -118,10 +123,6 @@ public sealed class ObservabilityMiddleware : DelegatingChatClient
         var outputTokens = (int)Math.Min(usage.OutputTokenCount ?? 0, int.MaxValue);
         var cacheRead = (int)Math.Min(usage.GetCacheReadTokens(), int.MaxValue);
         var cacheWrite = (int)Math.Min(usage.GetCacheCreationTokens(), int.MaxValue);
-        // Prefer the model the provider actually reported on the response; the per-call
-        // ChatOptions.ModelId is usually null because the model is configured on the client.
-        // A still-null model is defaulted to a priced model downstream in LlmUsageCapture.
-        var model = response.ModelId ?? options?.ModelId;
 
         (_usageCapture ?? LlmUsageCapture.Current)?.Record(inputTokens, outputTokens, cacheRead, cacheWrite, model);
     }
@@ -132,25 +133,24 @@ public sealed class ObservabilityMiddleware : DelegatingChatClient
     /// <remarks>
     /// A cut-off reply reaches the caller as an ordinary one: the text simply ends. Without this, a limit set too
     /// low shows up only as replies that stop mid-sentence or tool calls that never arrive. For Claude the limit is
-    /// <c>AgentFramework:ClaudeMaxOutputTokens</c> unless the request sets its own, and thinking counts toward it.
+    /// <c>AgentFramework:ClaudeMaxOutputTokens</c> unless the request sets its own, and thinking counts toward it;
+    /// this layer cannot see that setting, so the warning names it when the request set no limit.
     /// </remarks>
-    private void WarnIfCutOff(ChatResponse response, ChatOptions? options)
+    private void WarnIfCutOff(ChatResponse response, ChatOptions? options, string? model)
     {
         if (response.FinishReason != ChatFinishReason.Length)
             return;
 
-        var model = response.ModelId ?? options?.ModelId;
-        // A request with no limit of its own gets the client's: for Claude that is
-        // AgentFramework:ClaudeMaxOutputTokens, which this layer cannot see, so the warning names the setting.
+        model ??= "unknown";
         _logger.LogWarning(
             "Agent {AgentName}: model {Model} stopped at its output-token limit after {OutputTokens} output tokens "
             + "(limit: {MaxOutputTokens}); the reply is cut off. Raise the limit if this recurs.",
             _agentName ?? "unknown",
-            model ?? "unknown",
+            model,
             response.Usage?.OutputTokenCount,
             options?.MaxOutputTokens?.ToString()
                 ?? "the client's default; for Claude, AgentFramework:ClaudeMaxOutputTokens");
 
-        TokenUsageMetrics.OutputLimitReached.Add(1, new TagList { { TokenConventions.Model, model ?? "unknown" } });
+        TokenUsageMetrics.OutputLimitReached.Add(1, new TagList { { TokenConventions.Model, model } });
     }
 }
