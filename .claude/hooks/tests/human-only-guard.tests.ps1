@@ -59,6 +59,9 @@ Assert-Decision 'a /dismiss through gh pr comment -F <file> is denied' $true (Ba
 Assert-Decision 'a /dismiss through --body-file=<file> is denied' $true (Bash "gh issue comment 12 --body-file=$bodyFile")
 Assert-Decision 'a /dismiss with --method=POST and an attached -fbody is denied' $true (Bash 'gh api --method=POST repos/MCKRUZ/x/issues/12/comments -fbody="/dismiss F2 wrong x"')
 Assert-Decision 'a /dismiss through curl -d is denied' $true (Bash 'curl -s -d "{\"body\":\"/dismiss F2 wrong x\"}" https://api.github.com/repos/MCKRUZ/x/issues/12/comments')
+Assert-Decision 'a /dismiss through curl --json is denied' $true (Bash 'curl --json "{\"body\":\"/dismiss F2 wrong x\"}" https://api.github.com/repos/MCKRUZ/x/issues/12/comments')
+Assert-Decision 'a /dismiss through curl --data-binary @file is denied' $true (Bash "curl --data-binary @$bodyFile https://api.github.com/repos/MCKRUZ/x/issues/12/comments")
+Assert-Decision 'a /dismiss through Invoke-RestMethod -InFile is denied' $true (Bash "Invoke-RestMethod -Method Post -Uri https://api.github.com/repos/MCKRUZ/x/issues/12/comments -InFile $bodyFile")
 Assert-Decision 'a /dismiss through the GraphQL addComment mutation is denied' $true (Bash 'gh api graphql -f query="mutation { addComment(input: {subjectId: \"X\", body: \"/dismiss F2 wrong no\"}) { clientMutationId } }"')
 Assert-Decision 'searching the comments for the summary is allowed' $false (Bash 'gh api repos/MCKRUZ/x/issues/12/comments --jq ''.[] | select(.body | contains("rail:review-summary")) | .id''')
 Remove-Item -LiteralPath $bodyFile -ErrorAction SilentlyContinue

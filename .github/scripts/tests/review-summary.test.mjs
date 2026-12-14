@@ -19,7 +19,7 @@ const at = (seconds) => new Date(Date.UTC(2026, 11, 13, 10, 0, seconds)).toISOSt
 const apiComment = (id, login, body, over = {}) => ({
   id, user: { login, type: login.endsWith('[bot]') ? 'Bot' : 'User' }, created_at: at(500 + id), updated_at: at(500 + id), body, ...over,
 });
-const entry = (reviewer, runId, headSha, over = {}) => ({ reviewer, runId, attempt: 1, startedAt: at(runId), headSha, artifactFile: null, ...over });
+const entry = (reviewer, runId, headSha, over = {}) => ({ reviewer, runId, attempt: 1, headSha, artifactFile: null, ...over });
 
 function artifactFile(dir, reviewer, runId, head, findings, resolved = []) {
   const verdictText = `${reviewer.toUpperCase()}_VERDICT: PASS\nreason: ok`;
@@ -29,7 +29,8 @@ function artifactFile(dir, reviewer, runId, head, findings, resolved = []) {
   return entry(reviewer, runId, head, { artifactFile: file });
 }
 
-const policy = { permissions: { matt: 'write' }, approvers: ['matt'], untrusted: [] };
+// Names are given at a fixed moment, before the test comments (which start at 10:08:20).
+const policy = { permissions: { matt: 'write' }, approvers: ['matt'], untrusted: [], now: at(50) };
 
 test('model text cannot inject HTML, links, table cells or @mentions', () => {
   const out = escapeText('<img src=x onerror=1> [click](javascript:x) a|b `code` @matt \\ <!-- x -->\nnext');

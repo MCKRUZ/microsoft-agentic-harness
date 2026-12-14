@@ -105,7 +105,8 @@ function reviewerLine(state, head) {
 
 const FINDINGS_ERRORS = {
   missing: 'findings file was missing', 'invalid-json': 'findings file was not valid JSON',
-  'too-large': 'artifact was too large to read', refused: 'artifact did not match the run it came from',
+  'too-large': 'artifact was too large to read', 'invalid-artifact': 'artifact was not valid JSON',
+  refused: 'artifact did not match the run it came from',
 };
 
 function runWarnings(state, head) {
@@ -185,8 +186,16 @@ function loadRun(entry) {
   if (!entry.artifactFile || !existsSync(entry.artifactFile)) return missingArtifactRun(entry);
   const refused = (why) => ({ ...missingArtifactRun(entry), status: 'no-verdict', conclusion: null, findingsError: why });
   if (statSync(entry.artifactFile).size > MAX_ARTIFACT_BYTES) return refused('too-large');
+  const parsed = (() => {
+    try {
+      return JSON.parse(readFileSync(entry.artifactFile, 'utf8'));
+    } catch {
+      return undefined;
+    }
+  })();
+  if (parsed === undefined) return refused('invalid-artifact');
   try {
-    return validateArtifact(JSON.parse(readFileSync(entry.artifactFile, 'utf8')), entry);
+    return validateArtifact(parsed, entry);
   } catch {
     return refused('refused');
   }
@@ -197,13 +206,13 @@ function loadRun(entry) {
  * worked out twice: against the prior state, so a dismissed finding claims no new report, and
  * against the new state, for the comment. `permissions` maps login → "write" | "read" | "error".
  */
-export function update({ comments, manifest, permissions, approvers, untrusted, head }) {
+export function update({ comments, manifest, permissions, approvers, untrusted, head, now = new Date().toISOString() }) {
   const previous = findSummary(comments);
   const { state: prior, warning } = parseState(previous?.body);
   const logins = (level) => Object.entries(permissions).filter(([, p]) => p === level).map(([l]) => l.toLowerCase());
   const policy = { writers: logins('write'), unchecked: logins('error'), approvers: approvers.map((a) => a.toLowerCase()) };
   const closed = Object.keys(applyDismissals(prior, comments, policy).dismissed);
-  const merged = manifest.filter((e) => REVIEWERS.includes(e.reviewer)).map(loadRun).reduce((st, run) => mergeRun(st, run, closed), prior);
+  const merged = manifest.filter((e) => REVIEWERS.includes(e.reviewer)).map(loadRun).reduce((st, run) => mergeRun(st, run, { dismissed: closed, seenAt: now }), prior);
   const dismissals = applyDismissals(merged, comments, policy);
   const state = { ...merged, dismissed: Object.keys(dismissals.dismissed) };
   const body = render({ state, dismissals, head, untrusted, warnings: warning ? [warning] : [] });

@@ -123,13 +123,11 @@ export function packageArtifact({ reviewer, required, verdictText, findingsText,
 
 /**
  * The facts about a review run that come from the GitHub API, never from its artifact: which
- * reviewer, head, run, attempt (a re-run keeps the run id), and when the attempt started.
+ * reviewer, head, run and attempt (a re-run keeps the run id).
  */
-function runFacts({ reviewer, headSha, runId, attempt, startedAt }) {
-  if (!REVIEWERS.includes(reviewer) || !ATTEMPT.test(String(attempt)) || !ISO_TIME.test(String(startedAt))) {
-    throw new Error(`bad run facts for ${reviewer} run ${runId}`);
-  }
-  return { reviewer, headSha: String(headSha), runId: String(runId), attempt: String(attempt), startedAt: String(startedAt) };
+function runFacts({ reviewer, headSha, runId, attempt }) {
+  if (!REVIEWERS.includes(reviewer) || !ATTEMPT.test(String(attempt))) throw new Error(`bad run facts for ${reviewer} run ${runId}`);
+  return { reviewer, headSha: String(headSha), runId: String(runId), attempt: String(attempt) };
 }
 
 /**
@@ -171,7 +169,7 @@ function applyResolutions(findings, run) {
   });
 }
 
-function matchFindings(findings, next, run, dismissed) {
+function matchFindings(findings, next, run, dismissed, seenAt) {
   // A reported finding takes the first unclaimed open finding with the same reviewer, path and class
   // (its line moves between pushes); anything left over is new and gets the next free name. A
   // dismissed finding claims nothing: a new defect of the same kind must never arrive pre-dismissed.
@@ -183,7 +181,7 @@ function matchFindings(findings, next, run, dismissed) {
       return { ...acc, claimed: [...acc.claimed, match.id], findings: acc.findings.map((f) => (f.id === match.id ? updated : f)) };
     }
     const created = {
-      id: `F${acc.next}`, reviewer: run.reviewer, ...reported, firstHead: run.headSha, lastHead: run.headSha, firstSeenAt: run.startedAt, resolved: null,
+      id: `F${acc.next}`, reviewer: run.reviewer, ...reported, firstHead: run.headSha, lastHead: run.headSha, firstSeenAt: seenAt, resolved: null,
     };
     return { ...acc, next: acc.next + 1, findings: [...acc.findings, created] };
   }, { findings, next, claimed: [] });
@@ -200,12 +198,15 @@ function capFindings(findings) {
 /**
  * Folds one validated run into the state. Resolutions apply before matching, so a run that fixes
  * F2 and reports a new finding of the same kind opens F<next> rather than reviving F2. `dismissed`
- * lists the IDs humans have validly dismissed. Merging the same run attempt twice changes nothing;
- * a re-run is a new attempt and is merged.
+ * lists the IDs humans have validly dismissed. `seenAt` is when the gate gives a new finding its
+ * name: nobody can name it before then, so an older /dismiss never counts for it, even when names
+ * restart after a lost state. Merging the same run attempt twice changes nothing; a re-run is a
+ * new attempt and is merged.
  */
-export function mergeRun(state, run, dismissed = []) {
+export function mergeRun(state, run, { dismissed = [], seenAt }) {
+  if (!ISO_TIME.test(String(seenAt))) throw new Error('mergeRun needs the time the names are given');
   if (state.runs.some((r) => r.reviewer === run.reviewer && r.runId === run.runId && r.attempt === run.attempt)) return state;
-  const matched = matchFindings(applyResolutions(state.findings, run), state.next, run, dismissed);
+  const matched = matchFindings(applyResolutions(state.findings, run), state.next, run, dismissed, seenAt);
   const runEntry = {
     reviewer: run.reviewer, runId: run.runId, attempt: run.attempt, headSha: run.headSha, status: run.status,
     verdict: run.verdict, dropped: run.dropped, findingsError: run.findingsError, conclusion: run.conclusion ?? null,

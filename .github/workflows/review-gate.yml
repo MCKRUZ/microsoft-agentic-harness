@@ -188,14 +188,14 @@ jobs:
 
           # The newest completed run of each review workflow for the PR's current head. Its artifact
           # is checked against these API facts (reviewer, head, run id, attempt) before anything is
-          # read; the attempt's start time dates its findings, so an older /dismiss cannot reach them.
+          # read.
           echo '[]' > "$DIR/manifest.json"
           for REVIEWER in correctness security; do
             RUN="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$REVIEWER-review.yml/runs?head_sha=$HEAD&event=pull_request&status=completed&per_page=50" \
               | jq -r --arg repo "$HEAD_REPO" --arg head "$HEAD" \
-                '[.workflow_runs[] | select(.head_sha == $head and .head_repository.full_name == $repo)] | sort_by(.run_number) | last | if . == null then empty else "\(.id) \(.run_attempt) \(.run_started_at) \(.conclusion)" end')"
+                '[.workflow_runs[] | select(.head_sha == $head and .head_repository.full_name == $repo)] | sort_by(.run_number) | last | if . == null then empty else "\(.id) \(.run_attempt) \(.conclusion)" end')"
             [ -z "$RUN" ] && { echo "No completed $REVIEWER review for $HEAD yet."; continue; }
-            read -r RUN_ID ATTEMPT STARTED CONCLUSION <<<"$RUN"
+            read -r RUN_ID ATTEMPT CONCLUSION <<<"$RUN"
             case "$RUN_ID$ATTEMPT" in *[!0-9]*|"") echo "::error::Unexpected run '$RUN'."; exit 1 ;; esac
             ARTIFACT=""
             if gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "review-findings-$REVIEWER-$ATTEMPT" -D "$DIR/$REVIEWER"; then
@@ -203,8 +203,8 @@ jobs:
             else
               echo "::warning::The $REVIEWER review run $RUN_ID (attempt $ATTEMPT) left no findings artifact."
             fi
-            jq --arg r "$REVIEWER" --arg id "$RUN_ID" --arg n "$ATTEMPT" --arg t "$STARTED" --arg head "$HEAD" --arg file "$ARTIFACT" --arg c "$CONCLUSION" \
-              '. + [{reviewer: $r, runId: $id, attempt: $n, startedAt: $t, headSha: $head, conclusion: $c, artifactFile: (if $file == "" then null else $file end)}]' \
+            jq --arg r "$REVIEWER" --arg id "$RUN_ID" --arg n "$ATTEMPT" --arg head "$HEAD" --arg file "$ARTIFACT" --arg c "$CONCLUSION" \
+              '. + [{reviewer: $r, runId: $id, attempt: $n, headSha: $head, conclusion: $c, artifactFile: (if $file == "" then null else $file end)}]' \
               "$DIR/manifest.json" > "$DIR/manifest.next" && mv "$DIR/manifest.next" "$DIR/manifest.json"
           done
 
