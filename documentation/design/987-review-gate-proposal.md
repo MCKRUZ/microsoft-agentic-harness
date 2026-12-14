@@ -306,4 +306,48 @@ reports, but blocks nothing.
    and the ruleset change, with the required check's source pinned to the Gate App. This step
    needs Matt's explicit yes.
 
+## How the gate decides (fixed before step 3 was built)
+
+The gate posts one check run, `review-gate`, as the Gate App, on the PR's head commit. It does so
+every time a review finishes and whenever someone comments `/dismiss`, `/signoff` or `/gate` (which
+only recomputes). Whether it is in observe or enforce mode is a constant in `main`'s copy of the
+workflow, not a repository variable. Matt's token can set variables, so an agent could otherwise
+switch the gate back to observe, and a `neutral` check counts as passing a required check.
+
+**The pass rule.** "Effective tier" is the PR's tier, except that tier 0 counts as tier 1 while a
+breaker is open.
+
+| Effective tier | Both reviews finished at this head | An open `important` finding | Sign-off for the current fingerprint (step 4) | Enforce mode posts |
+| --- | --- | --- | --- | --- |
+| any | no | — | — | `failure`: waiting for the review that has not finished |
+| any | yes | yes | — | `failure`: names the open findings |
+| 0 or 1 | yes | no | not needed | `success` |
+| 2 | yes | no | yes | `success` |
+| 2 | yes | no | no, or for an older fingerprint | `failure`: sign-off needed, with the fingerprint to sign |
+
+- In observe mode the check is always `neutral`, and its title says what enforce mode would post.
+  Enforce mode never posts `neutral` or `skipped`, because both count as passing.
+- "Finished" means a completed run of that review for this head commit. The reviews' own required
+  checks still decide whether each review passed; the gate adds what they cannot see. A finding
+  from an earlier push stays open until a later review names its fix or a human dismisses it.
+- **The breaker** is an open issue labelled `rails:breaker`. While one is open, tier 0 counts as
+  tier 1: the check says the agent may not merge it on its own. Opening or closing a breaker
+  re-runs the gate on every open PR, so a PR that was already green is re-published (#987).
+
+**Where its memory lives.** The gate remembers the PR's highest tier so far (the floor) and the
+named findings. It keeps them inside its own check runs' output, and reads them back from the
+Gate App's check runs on every commit the PR has had. Those commits are the PR's current commits
+plus the commit before each force push, taken from GitHub's force-push events, so a force push
+cannot erase the floor.
+- Only the Gate App can create or edit its check runs. The REST API offers no way to delete one
+  (**Documented**: GitHub's check-runs endpoints are create, get, update, list, annotations and
+  re-request).
+- The API's `app_id` and `check_name` filters return only that App's runs (**Verified**,
+  2026-12-14: `app_id=15368&check_name=grader` returned exactly the Actions grader run; a wrong
+  `app_id` returned none).
+- An artifact was rejected as the store, because any token with `actions: write` can delete it,
+  and that includes Matt's.
+- The summary comment keeps a copy of the findings, only so the reviewers' prompts can list them.
+  The gate never reads that copy.
+
 [crew]: https://github.com/anthropics/claude-quickstarts/tree/e8af19b80b483eb805b54e1559a3498a32006535/pr-review-crew
