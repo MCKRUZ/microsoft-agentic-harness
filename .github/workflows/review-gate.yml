@@ -19,6 +19,9 @@ name: Review Gate
 # never executes anything from the PR:
 #   * it checks out the default branch, never the PR;
 #   * it learns what changed from GitHub's API (`pulls/{n}/files`), never from a PR checkout;
+#   * to fingerprint the change it fetches the PR's commits into an empty bare repository and reads
+#     them as data (fingerprint.sh): no checkout, no hooks or config from the fetch, no diff drivers
+#     (--no-ext-diff --no-textconv), and no merge driver config for merge-tree to run;
 #   * PR-supplied values reach scripts through `env:` or files, never interpolated into a shell line;
 #   * review artifacts are DATA written by the PR's own review run: review-summary.mjs checks each
 #     one against the run it came from and treats every field in it as untrusted text;
@@ -184,6 +187,21 @@ jobs:
           echo "Earlier gate runs for PR #$PR: $(jq length "$DIR/prior-runs.json"); every commit listed: $COMPLETE"
           echo "complete=$COMPLETE" >> "$GITHUB_OUTPUT"
 
+      - name: Fingerprint the change (the PR's commits as data, never checked out)
+        if: steps.pr.outputs.number
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.pr.outputs.number }}
+          HEAD: ${{ steps.pr.outputs.head }}
+        run: |
+          set -euo pipefail
+          BASE_REF="$(jq -r .base.ref "$RUNNER_TEMP/pr.json")"
+          # A failure leaves fingerprint.json out: no sign-off can be checked this run, so a tier-2 PR
+          # fails, and the check says to comment /gate to retry.
+          if ! bash .github/scripts/fingerprint.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$BASE_REF" "$PR" "$HEAD" "$RUNNER_TEMP/gate/fingerprint.json"; then
+            echo "::warning::Could not fingerprint PR #$PR at $HEAD; no sign-off can be checked this run."
+          fi
+
       - name: Collect the changed files, review runs, comments, permissions and breakers
         if: steps.pr.outputs.number
         env:
@@ -222,16 +240,16 @@ jobs:
               "$DIR/manifest.json" > "$DIR/manifest.next" && mv "$DIR/manifest.next" "$DIR/manifest.json"
           done
 
-          # Who may dismiss: write access, checked now, for each human who posted a /dismiss. A lookup
-          # that fails is recorded as "error", so the summary says it could not check rather than
-          # reporting the person as lacking access.
+          # Who may dismiss or sign off: write access, checked now, for each human who posted a /dismiss
+          # or a /signoff. A lookup that fails is recorded as "error", so the summary says it could not
+          # check rather than reporting the person as lacking access.
           echo '{}' > "$DIR/permissions.json"
-          for LOGIN in $(jq -r '[.[][] | select(.user.type != "Bot" and (.body | ascii_downcase | test("^\\s*/dismiss"))) | .user.login] | unique | .[]' "$DIR/comments.json"); do
+          for LOGIN in $(jq -r '[.[][] | select(.user.type != "Bot" and (.body | ascii_downcase | test("^\\s*/(dismiss|signoff)"))) | .user.login] | unique | .[]' "$DIR/comments.json"); do
             case "$LOGIN" in *[!A-Za-z0-9-]*) continue ;; esac
             if PERM="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$LOGIN/permission" --jq .permission)"; then
               case "$PERM" in admin|maintain|write) LEVEL=write ;; *) LEVEL=read ;; esac
             else
-              echo "::warning::Could not check $LOGIN's permission on this repository; their /dismiss is not counted this run."
+              echo "::warning::Could not check $LOGIN's permission on this repository; their /dismiss or /signoff is not counted this run."
               LEVEL=error
             fi
             jq --arg l "$LOGIN" --arg p "$LEVEL" '. + {($l): $p}' "$DIR/permissions.json" > "$DIR/permissions.next" && mv "$DIR/permissions.next" "$DIR/permissions.json"
@@ -245,6 +263,7 @@ jobs:
           HEAD: ${{ steps.pr.outputs.head }}
           MEMORY_COMPLETE: ${{ steps.memory.outputs.complete }}
           APPROVERS: ${{ vars.RAILS_OVERRIDE_APPROVERS || github.repository_owner }}
+          SIGNOFF_APPROVERS: ${{ vars.RAILS_SIGNOFF_APPROVERS || vars.RAILS_OVERRIDE_APPROVERS || github.repository_owner }}
         run: |
           set -euo pipefail
           DIR="$RUNNER_TEMP/gate"
@@ -252,7 +271,8 @@ jobs:
           node .github/scripts/review-gate.mjs evaluate --mode "$MODE" --app-id "$GATE_APP_ID" --pr "$PR" --head "$HEAD" \
             --prior-runs "$DIR/prior-runs.json" --memory-complete "$MEMORY_COMPLETE" --files "$DIR/files.json" --changed-files "${CHANGED:-unknown}" \
             --comments "$DIR/comments.json" --manifest "$DIR/manifest.json" --permissions "$DIR/permissions.json" \
-            --approvers "$APPROVERS" --breakers "$DIR/breakers.json" --out-dir "$DIR"
+            --approvers "$APPROVERS" --signoff-approvers "$SIGNOFF_APPROVERS" --fingerprint "$DIR/fingerprint.json" \
+            --breakers "$DIR/breakers.json" --out-dir "$DIR"
           {
             jq -r '"### \(.output.title)\n\n\(.output.summary)"' "$DIR/check.json"
             echo

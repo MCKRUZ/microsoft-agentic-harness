@@ -149,7 +149,7 @@ const HOW_TO = 'To dismiss a finding, post a new comment whose first line is `/d
   + 'A finding closes when a later review names the line that fixes it; a review that just stops mentioning it does not close it.';
 
 /** The whole comment body: marker, findings, refusals, how-to, state. Shrinks its tables to fit. */
-export function render({ state, dismissals, head, untrusted = [], warnings = [] }) {
+export function render({ state, dismissals, head, untrusted = [], warnings = [], gateNotes = [] }) {
   const banner = untrusted.length
     ? [`> **This PR changes the review itself** (${untrusted.map(escapeText).join(', ')}). The findings below come from the PR's own copy of the reviewers.`, '']
     : [];
@@ -157,7 +157,8 @@ export function render({ state, dismissals, head, untrusted = [], warnings = [] 
   const refused = refusedAll.length > MAX_REFUSED
     ? [...refusedAll.slice(-MAX_REFUSED), `- …and ${refusedAll.length - MAX_REFUSED} earlier /dismiss comment(s) not counted.`]
     : refusedAll;
-  const notes = [...warnings.map((w) => `- ${escapeText(w)}`), ...runWarnings(state, head), ...refused];
+  // gateNotes are Markdown the gate wrote itself (a fingerprint in a code span); warnings are escaped.
+  const notes = [...gateNotes.map((n) => `- ${n}`), ...warnings.map((w) => `- ${escapeText(w)}`), ...runWarnings(state, head), ...refused];
   const stateLine = `<!-- rail:review-summary-state:${encodeState(state)} -->`;
   const build = (rowLimit, keepFolds) => {
     const s = sections(state, dismissals.dismissed, head, rowLimit);
@@ -208,7 +209,7 @@ function loadRun(entry) {
  * finding claims no new report, and against the new state, for the comment. `permissions` maps
  * login → "write" | "read" | "error". Returns the body, the comment to edit and the new state.
  */
-export function update({ comments, prior = emptyState(), manifest, permissions, approvers, untrusted, head, warnings = [], now = new Date().toISOString() }) {
+export function update({ comments, prior = emptyState(), manifest, permissions, approvers, untrusted, head, warnings = [], gateNotes = [], now = new Date().toISOString() }) {
   const previous = findSummary(comments);
   const logins = (level) => Object.entries(permissions).filter(([, p]) => p === level).map(([l]) => l.toLowerCase());
   const policy = { writers: logins('write'), unchecked: logins('error'), approvers: approvers.map((a) => a.toLowerCase()) };
@@ -216,7 +217,7 @@ export function update({ comments, prior = emptyState(), manifest, permissions, 
   const merged = manifest.filter((e) => REVIEWERS.includes(e.reviewer)).map(loadRun).reduce((st, run) => mergeRun(st, run, { dismissed: closed, seenAt: now }), prior);
   const dismissals = applyDismissals(merged, comments, policy);
   const state = { ...merged, dismissed: Object.keys(dismissals.dismissed) };
-  const body = render({ state, dismissals, head, untrusted, warnings });
+  const body = render({ state, dismissals, head, untrusted, warnings, gateNotes });
   return { body, commentId: previous?.id ?? null, state };
 }
 

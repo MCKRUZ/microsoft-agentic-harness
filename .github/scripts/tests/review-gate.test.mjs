@@ -42,9 +42,23 @@ const inputs = (over = {}) => ({
   permissions: {}, approvers: ['matt'], breakers: noBreaker, now: at(50), ...over,
 });
 
+// A state the step-3 gate wrote during its dry run against PR #1134: it has no `seen` list, and every
+// PR that already has gate runs carries states like it, which nobody can delete.
+const STEP3_STATE = '<!-- rail:review-gate-state:RY9Ba4QwFIT/y5xTSNRsmtx72HOP4sGaZzeg0b4ktov438u6hd6GmY+Bb8cGpwRWhlOqbgTGaVkYTgqkMs893+H2PyjSTz4Dl5jg2h1MW6BvYjgkGgqHfMc5Xz0cGltLY5WpjIFAnzPNa4aDgsCNev9+6+FAWllpG69tY43WWkt56V+Nr3R1aZraaPthR+kJAin3uSQ4xCW/MH2VwOQhsBH7MGS4WKZJwPOyruRPiTFEH+JnemN+aD2BYYnDVFJY4rM5un8Qru0EfEhzSOlx0nbH8Qs= -->';
+
+test('a state the step-3 gate wrote still reads, with an empty list of shown heads', () => {
+  const state = parseGateState(STEP3_STATE);
+  assert.ok(state, 'a step-3 state must parse, or every PR with gate runs stops');
+  assert.deepEqual([state.pr, state.seen], [1134, []]);
+  assert.equal(priorState([run(1, state)], APP, 1134).state.pr, 1134);
+});
+
 test('the state round-trips through a check run, and a malformed one is refused', () => {
-  const state = gateState(1, { ...emptyState(), next: 2, findings: [storedFinding('F1', 'nit')] });
+  const state = { ...gateState(1, { ...emptyState(), next: 2, findings: [storedFinding('F1', 'nit')] }), seen: [{ head: HEAD, fingerprint: 'f'.repeat(40), at: at(1) }] };
   assert.deepEqual(parseGateState(`text before\n${encodeGateState(state)}`), state);
+  assert.deepEqual(parseGateState(encodeGateState(gateState(1))), { ...gateState(1), seen: [] }, 'a state without `seen` reads as none shown');
+  assert.equal(parseGateState(encodeGateState({ ...state, seen: [{ head: HEAD, fingerprint: 'short', at: at(1) }] })), null);
+  assert.equal(parseGateState(encodeGateState({ ...state, seen: 'none' })), null);
   assert.equal(parseGateState(encodeGateState(gateState(3))), null);
   assert.equal(parseGateState(encodeGateState(gateState(0, emptyState(), 'x'))), null);
   assert.equal(parseGateState(encodeGateState({ ...gateState(0), summary: { ...emptyState(), next: 1, findings: [storedFinding('F4', 'nit')] } })), null);
@@ -175,6 +189,38 @@ test('finding names carry across gate runs through the check run, not the commen
   assert.match(second.check.output.title, /F1/, 'silence never closes the important finding');
 });
 
+test('tier 2: the gate shows the fingerprint, then passes on a sign-off it can bind to that head', () => {
+  const fp = 'f'.repeat(40);
+  const fingerprint = { head: HEAD, base: 'b'.repeat(40), fingerprint: fp, commits: [{ sha: HEAD, parents: ['b'.repeat(40)], conflict: false }] };
+  const writer = { matt: 'write' };
+  const first = evaluate(inputs({ mode: 'enforce', files: workflow, fingerprint, permissions: writer, now: at(10) }));
+  assert.deepEqual([first.check.conclusion, first.check.output.title], ['failure', 'Tier 2 needs a sign-off']);
+  assert.ok(first.check.output.summary.includes(`needed: an approver comments \`/signoff ${fp}\``));
+  assert.ok(first.body.includes(`\`/signoff ${fp}\``), 'the fingerprint is copyable from the summary comment');
+  assert.deepEqual(parseGateState(first.check.output.text).seen, [{ head: HEAD, fingerprint: fp, at: at(10) }]);
+
+  const signed = [{ id: 5, user: { login: 'matt', type: 'User' }, created_at: at(20), updated_at: at(20), body: `/signoff ${fp}` }];
+  const comments = signed.map((c) => ({ id: c.id, login: c.user.login, isBot: false, createdAt: c.created_at, updatedAt: c.updated_at, body: c.body }));
+  const second = evaluate(inputs({ mode: 'enforce', files: workflow, fingerprint, permissions: writer, comments, priorRuns: [asRun(1, first.check)], now: at(30) }));
+  assert.equal(second.check.conclusion, 'success');
+  assert.match(second.check.output.summary, /\*\*Sign-off:\*\* given by matt/);
+  assert.match(second.check.output.summary, /may merge this on its own:\*\* no/);
+
+  const noFingerprint = evaluate(inputs({ mode: 'enforce', files: workflow, permissions: writer, comments, priorRuns: [asRun(1, first.check)], now: at(30) }));
+  assert.equal(noFingerprint.check.conclusion, 'failure', 'a failed fingerprint fails closed');
+  assert.match(noFingerprint.check.output.summary, /could not fingerprint this head/);
+  assert.match(noFingerprint.check.output.summary, /> `\/signoff` by matt was not counted/);
+  assert.deepEqual(parseGateState(noFingerprint.check.output.text).seen, parseGateState(first.check.output.text).seen, 'history is kept');
+});
+
+test('below tier 2 the sign-off is neither asked for nor shown', () => {
+  const fingerprint = { head: HEAD, base: 'b'.repeat(40), fingerprint: 'f'.repeat(40), commits: [] };
+  const result = evaluate(inputs({ fingerprint }));
+  assert.match(result.check.output.summary, /\*\*Sign-off:\*\* not needed/);
+  assert.ok(!result.body.includes('/signoff'));
+  assert.deepEqual(parseGateState(result.check.output.text).seen, [], 'a fingerprint never shown is not remembered as shown');
+});
+
 test('the CLI evaluates end to end and fails on a bad head or missing memory file', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rg-'));
   const p = (name) => join(dir, name);
@@ -187,7 +233,7 @@ test('the CLI evaluates end to end and fails on a bad head or missing memory fil
   const args = ['evaluate', '--mode', 'observe', '--app-id', String(APP), '--pr', String(PR), '--head', HEAD, '--prior-runs', p('runs.json'),
     '--memory-complete', 'true', '--files', p('files.json'),
     '--changed-files', '1', '--comments', p('comments.json'), '--manifest', p('manifest.json'), '--permissions', p('permissions.json'),
-    '--approvers', 'matt', '--breakers', p('breakers.json'), '--out-dir', dir];
+    '--approvers', 'matt', '--signoff-approvers', 'matt', '--fingerprint', p('missing-fingerprint.json'), '--breakers', p('breakers.json'), '--out-dir', dir];
   execFileSync(process.execPath, [SCRIPT, ...args], { env: { ...process.env, GITHUB_OUTPUT: p('out.txt') } });
   const check = JSON.parse(readFileSync(p('check.json'), 'utf8'));
   assert.deepEqual([check.conclusion, check.output.title], ['neutral', 'Observe mode, would pass: Tier 0: both reviews finished and no important finding is open']);

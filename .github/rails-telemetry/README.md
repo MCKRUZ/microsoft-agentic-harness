@@ -73,7 +73,7 @@ fails the run.
 | `findings.by_tag`, `by_disposition`, `by_reviewer` | From the hidden `<!-- rail:... -->` markers on inline threads and the `Disposition:` replies. |
 | `findings.noise_rate` | (wrong + didnt-matter) / dispositioned findings. |
 | `matt_minutes_by_tier` | From `Reviewed: <n> min` comments, summarised for each tier label. |
-| `tier_distribution`, `tier2_signoffs` | PRs per `tier:N` label, and PRs carrying a `Reviewed-by: @MCKRUZ <sha>` sign-off. |
+| `tier_distribution`, `tier2_signoffs` | PRs per `tier:N` label, and PRs carrying a `/signoff <fingerprint>` comment by the human reviewer (the Review Gate's sign-off; whether the gate counted it is in its check). |
 
 ### `guardrails`
 

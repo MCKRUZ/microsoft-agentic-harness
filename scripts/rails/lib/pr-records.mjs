@@ -79,7 +79,7 @@ export function buildPrRecord(pr, runsByWorkflow) {
     findings_by_reviewer: countBy(findings, (finding) => finding.reviewer),
     review_rounds: parseReviewRounds(pr.body) ?? NO_DATA,
     reviewed_minutes: minutes.length ? minutes.at(-1) : NO_DATA,
-    signoff_sha: signoffs.at(-1) ?? NO_DATA,
+    signoff_fingerprint: signoffs.at(-1) ?? NO_DATA,
   };
 }
 
@@ -176,6 +176,6 @@ export function aggregate(records, windowDays) {
     },
     matt_minutes_by_tier: mattMinutesByTier(records),
     tier_distribution: tiers.length ? countBy(records, (record) => record.tier ?? 'unlabelled') : NO_DATA,
-    tier2_signoffs: records.some((record) => record.signoff_sha !== NO_DATA) ? records.filter((record) => record.signoff_sha !== NO_DATA).length : NO_DATA,
+    tier2_signoffs: records.some((record) => record.signoff_fingerprint !== NO_DATA) ? records.filter((record) => record.signoff_fingerprint !== NO_DATA).length : NO_DATA,
   };
 }
