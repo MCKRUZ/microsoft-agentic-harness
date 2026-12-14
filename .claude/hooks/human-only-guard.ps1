@@ -78,7 +78,7 @@ $ApiReadFlags = @('--jq', '-q', '--paginate', '--slurp', '--silent')
 # `gh pr review` with flags between the two words (`gh pr -R o/r review`, `--repo=o/r`), the reviews
 # endpoint, and the GraphQL mutations. It is matched against the command with its line continuations
 # joined (`\` in Bash, a backtick in PowerShell) plus the text of any file the command sends.
-$ReviewTouch = '(?i)(\bpr\s+(?:-{1,2}[^\s=]+(?:(?:=|\s+)(?!-)\S+)?\s+)*review\b|/reviews\b|\b(addPullRequestReview|submitPullRequestReview)\b)'
+$ReviewTouch = '(?i)(\bpr\s+(?:-{1,2}[^\s=]+(?:(?:=|\s+)(?!-)\S+)?\s+)*["'']?review\b|/reviews\b|\b(addPullRequestReview|submitPullRequestReview)\b)'
 $ReviewMessage = 'reviewing or approving a PR is Matt''s call: an approval sent with his login counts as his. Tell him the PR is ready instead.'
 
 # One plain `gh api` read: plain characters only, and every token that starts with a dash, wherever a
@@ -107,16 +107,27 @@ $PlainView = '(?i)\A[ \t]*gh[ \t]+(pr|issue)[ \t]+view\b[^;&|`$<>\r\n]*\z'
 $DismissMessage = 'a /dismiss comment closes a review finding without a fix. Deciding a finding does not matter is Matt''s call; tell him which finding and why, and let him post it.'
 $SummaryMessage = 'the review summary comment is written only by the Review Gate workflow. Do not edit it or post a copy.'
 
+$RedirectSource = '(?<![<\d])<(?![<(])\s*("([^"]+)"|''([^'']+)''|([^\s;|&)]+))'
 function Resolve-CommandPath([string]$path, [string]$baseDir) {
-  # Git Bash spells C:\x as /c/x; a relative path is relative to the session's folder, not this hook's.
+  # Git Bash spells C:\x as /c/x and the user's temp folder as /tmp; `~` is the home folder; a relative
+  # path is relative to the session's folder, not this hook's.
   if ($path -match '^/([A-Za-z])/(.*)$') { return "$($Matches[1]):/$($Matches[2])" }
+  if ($path -match '^/tmp(?:/(.*))?$') { return Join-Path ([IO.Path]::GetTempPath()) $Matches[1] }
+  if ($path -match '^~(?:[/\\](.*))?$') { return Join-Path $HOME $Matches[1] }
   if ($baseDir -and -not [IO.Path]::IsPathRooted($path)) { return Join-Path $baseDir $path }
   return $path
 }
-# The request text comes from stdin (`@-`, `--input -`, `--body-file -`) but no `<` file feeds it, so
-# the hook cannot read it (a pipe, say).
-function Test-UnreadStdin([string]$command) {
-  return $command -match '(=@-|(--input|--body-file)(\s+|=)-)(\s|$)' -and $command -notmatch '(?<![<\d])<(?![<(])'
+# The request text comes from stdin (`@-`, `--input -`, `--body-file -`, quoted or not) and nothing the
+# hook can read feeds it: no heredoc (its text is in the command) and no `<` file that exists (a pipe,
+# say, or a stray `<` inside a jq filter).
+function Test-UnreadStdin([string]$command, [string]$baseDir) {
+  if ($command -notmatch '(=@-|(--input|--body-file)(\s+|=)["'']?-)["'']?(\s|$)') { return $false }
+  if ($command -match '<<') { return $false }
+  foreach ($m in [regex]::Matches($command, $RedirectSource)) {
+    $p = @($m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value | Where-Object { $_ })[0]
+    if ($p -and (Test-Path -LiteralPath (Resolve-CommandPath $p $baseDir) -PathType Leaf)) { return $false }
+  }
+  return $true
 }
 
 function Get-ReferencedFileText([string]$command, [string]$baseDir) {
@@ -134,7 +145,7 @@ function Get-ReferencedFileText([string]$command, [string]$baseDir) {
     $paths.Add(@($m.Groups[1].Value, $m.Groups[2].Value, $m.Groups[3].Value | Where-Object { $_ })[0])
   }
   # A `<` redirect feeds stdin, which `@-`, `--input -` and `--body-file -` send.
-  foreach ($m in [regex]::Matches($command, '(?<![<\d])<(?![<(])\s*("([^"]+)"|''([^'']+)''|([^\s;|&)]+))')) {
+  foreach ($m in [regex]::Matches($command, $RedirectSource)) {
     $paths.Add(@($m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value | Where-Object { $_ })[0])
   }
   # curl -d / --data* / --json @file, and PowerShell -InFile <file>.
@@ -164,7 +175,7 @@ $OverrideMessage = 'applying an accepted-risk:* label overrides a blocking revie
 # git by name or full path (`& 'C:\...\git.exe' commit`); `.git/COMMIT_EDITMSG` is not git. The scan
 # stops only at `;`, `|` or a line break, so a quoted `&` cannot end it early.
 $IdentityCommand = '(?i)((?<![\w.-])gh(\.exe)?(?![\w.-])|(?<![\w.-])git(\.exe)?[''"]?\s[^;|\r\n]*\b(commit|merge|rebase|cherry-pick|revert|am|pull|push|tag|notes|stash)\b)'
-$IdentityMessage = 'the agent identity is on in this clone, and PowerShell commands do not get it: gh here would act as Matt and a commit would be authored as him. Run this command with the Bash tool instead.'
+$IdentityMessage = 'the agent identity is on in this clone, and PowerShell commands do not get it: gh or a push here could act as Matt and a commit would be authored as him. Run this command with the Bash tool instead.'
 function Test-AgentIdentityOn([string]$cwd) {
   $gitArgs = @('config', '--get', 'rails.agentApp.id')
   if ($cwd -and (Test-Path -LiteralPath $cwd -PathType Container)) { $gitArgs = @('-C', $cwd) + $gitArgs }
@@ -182,9 +193,12 @@ $toolInput = $payload.tool_input
 
 if ($tool -eq 'Bash' -or $tool -eq 'PowerShell') {
   $cwd = [string]$payload.cwd
-  # Join line continuations (`\` in Bash, a backtick in PowerShell) once, before every rule, so a
-  # command split across lines reads as the one command the shell runs.
-  $command = [string]$toolInput.command -replace '(\\|`)\r?\n', ' '
+  # Join line continuations once, before every rule, so a command split across lines reads as the one
+  # command the shell runs. Only the running shell's own: in Bash a trailing backtick opens a command
+  # substitution and in PowerShell a trailing `\` is a literal, so joining those would hide a second
+  # command from the plain-read checks.
+  $command = [string]$toolInput.command
+  $command = if ($tool -eq 'Bash') { $command -replace '\\\r?\n', ' ' } else { $command -replace '`\r?\n', ' ' }
   if ($tool -eq 'PowerShell' -and $command -match $IdentityCommand -and (Test-AgentIdentityOn $cwd)) {
     Deny $IdentityMessage
   }
@@ -196,13 +210,16 @@ if ($tool -eq 'Bash' -or $tool -eq 'PowerShell') {
   if ($command -match $ConfigTouch -and -not (Test-PlainConfigRead $command)) { Deny $ConfigMessage }
   $reviewText = $command + (Get-ReferencedFileText $command $cwd)
   if ($reviewText -match $ReviewTouch -and -not (Test-PlainApiRead $command)) { Deny $ReviewMessage }
-  if ($command -match '(?i)\bgraphql\b' -and (Test-UnreadStdin $command)) {
+  if ($command -match '(?i)\bgraphql\b' -and (Test-UnreadStdin $command $cwd)) {
     Deny 'a GraphQL request whose text comes through a pipe cannot be checked for a PR review. Write it to a file and send it with -F query=@<file>.'
   }
   if ($command -match '(?i)/(statuses|check-runs)\b' -and $command -match '(?i)(-X\s*POST|--method\s+POST|\s-f\s|\s-F\s|--field|--raw-field|--input)') {
     Deny 'posting a commit status or check run by hand would stand in for a rail that never ran. Only the workflows publish those.'
   }
   if (($command -match $CommentCommand -or $command -match $CommentEndpoint) -and $command -notmatch $PlainView) {
+    if (Test-UnreadStdin $command $cwd) {
+      Deny 'comment text sent through a pipe cannot be checked. Write it to a file and send it with --body-file <file>.'
+    }
     $text = $command + (Get-ReferencedFileText $command $cwd)
     if ($text -match $DismissPattern) { Deny $DismissMessage }
     if ($text -match $SignoffPattern) { Deny $SignoffMessage }

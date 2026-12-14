@@ -163,9 +163,31 @@ Assert-Decision 'a GraphQL read from a file is allowed' $false (Bash "gh api gra
 Assert-Decision 'an inline GraphQL read is allowed' $false (Bash "gh api graphql -f query='query { viewer { login } }'")
 Assert-Decision 'gh pr -R o/r view is allowed' $false (Bash 'gh pr -R o/r view 5')
 
+Assert-Decision 'gh pr ''review'' (quoted subcommand) is denied' $true (Bash "gh pr 'review' 5 --approve")
+Assert-Decision 'a quoted "query=@-" fed by a pipe is denied' $true (Bash "cat $approveFile | gh api graphql -F `"query=@-`"")
+Assert-Decision 'a stray < in a jq filter does not count as a source' $true (Bash "cat $approveFile | gh api graphql -F query=@- --jq '.a<1'")
+Assert-Decision 'a GraphQL read in a heredoc is allowed' $false (Bash "gh api graphql -F query=@- <<'EOF'`nquery { viewer { login } }`nEOF")
+Assert-Decision 'a review mutation in a heredoc is denied' $true (Bash "gh api graphql -F query=@- <<'EOF'`nmutation { addPullRequestReview(input: {}) { clientMutationId } }`nEOF")
+$homeFile = Join-Path $HOME "guard-tests-$PID.graphql"
+Copy-Item -LiteralPath $approveFile -Destination $homeFile
+Assert-Decision 'a review mutation in a ~/ file is denied' $true (Bash "gh api graphql -F query=@~/guard-tests-$PID.graphql")
+Remove-Item -LiteralPath $homeFile
+$tmpFile = Join-Path ([IO.Path]::GetTempPath()) "guard-tests-$PID.graphql"
+Copy-Item -LiteralPath $approveFile -Destination $tmpFile
+Assert-Decision 'a review mutation in a /tmp file is denied' $true (Bash "gh api graphql -F query=@/tmp/guard-tests-$PID.graphql")
+Remove-Item -LiteralPath $tmpFile
+
 Write-Host 'Line continuations are joined before every rule'
 Assert-Decision 'a /dismiss split by a Bash continuation is denied' $true (Bash "gh pr \`ncomment 5 --body '/dismiss F1 wrong x'")
 Assert-Decision 'a variable write split by a Bash continuation is denied' $true (Bash "gh \`nvariable set RAILS_SIGNOFF_APPROVERS --body x")
+Assert-Decision 'a variable list split by a Bash continuation is allowed' $false (Bash "gh variable list \`n--repo o/r")
+Assert-Decision 'in Bash a trailing backtick is not a continuation (variable delete)' $true (Bash "gh api repos/o/r/actions/variables ```ngh variable delete RAILS_SIGNOFF_APPROVERS ```n")
+Assert-Decision 'in Bash a trailing backtick is not a continuation (dismiss)' $true (Bash "gh pr view 5 ```ngh api repos/o/r/issues/1/comments -f body='/dismiss F1 x' ```n")
+Assert-Decision 'in PowerShell a trailing \ is not a continuation' $true (Invoke-Guard 'PowerShell' @{ command = "gh pr view 5 C:\foo\`ngh api repos/o/r/issues/1/comments -f body='/dismiss F1 x'" })
+$noteFile = Join-Path $scratch 'note.md'
+Set-Content -LiteralPath $noteFile -Value '/dismiss F1 wrong x'
+Assert-Decision 'comment text fed by a pipe is denied' $true (Bash "cat $noteFile | gh pr comment 5 --body-file -")
+Assert-Decision 'comment text from a file is read' $true (Bash "gh pr comment 5 --body-file $noteFile")
 
 Write-Host 'PowerShell with the agent identity on'
 function AgentPwsh([string]$cmd) { Invoke-Guard 'PowerShell' @{ command = $cmd } $agentRepo }
