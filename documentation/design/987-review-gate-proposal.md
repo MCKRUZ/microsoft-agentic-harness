@@ -163,8 +163,11 @@ them.
   - **Built in step 4.** The gate shows the fingerprint on a tier-2 PR. An approver signs off with
     `/signoff <fingerprint>`. The sign-off is bound to the newest head the gate had shown with that
     fingerprint before the comment. It stays valid while the fingerprint is unchanged, that head is
-    still in the PR's history, and no merge since it resolved a conflict. So a force push, even one
-    that keeps the same diff, needs a fresh sign-off. The gate remembers the last 50 heads it showed.
+    still in the PR's history, and every commit since it is a merge with no conflict resolved. Review
+    found why the last rule must cover ordinary commits too: a patch-id ignores where in a file a
+    change sits, so moving a signed line to another spot with the same surrounding lines keeps the
+    fingerprint. So any new commit other than a clean update-from-main merge, and any force push, needs
+    a fresh sign-off. The gate remembers the last 50 heads it showed.
     If a sign-off's head has dropped out of that list, the sign-off no longer counts and a fresh one
     is needed.
 - **A merge queue is an alternative, possibly unavailable here.** A queue makes "must be up to
