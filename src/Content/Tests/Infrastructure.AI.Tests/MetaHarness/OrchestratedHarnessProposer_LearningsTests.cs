@@ -2,6 +2,7 @@ using Application.Core.CQRS.Agents.RunOrchestratedTask;
 using Domain.Common.MetaHarness;
 using Infrastructure.AI.MetaHarness;
 using MediatR;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
@@ -17,8 +18,12 @@ public class OrchestratedHarnessProposer_LearningsTests
 
     private OrchestratedHarnessProposer BuildSut()
     {
-        return new OrchestratedHarnessProposer(
-            _mediatorMock.Object, NullLogger<OrchestratedHarnessProposer>.Instance);
+        // The proposer sends each run from a fresh scope; every scope resolves the scripted mediator.
+        var scopes = new ServiceCollection()
+            .AddSingleton<ISender>(_mediatorMock.Object)
+            .BuildServiceProvider()
+            .GetRequiredService<IServiceScopeFactory>();
+        return new OrchestratedHarnessProposer(scopes, NullLogger<OrchestratedHarnessProposer>.Instance);
     }
 
     private static HarnessProposerContext BuildContext(string? priorLearnings = null) => new()

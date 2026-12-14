@@ -5,19 +5,29 @@ using Application.AI.Common.Services.Tools;
 using Application.Core.CQRS.Agents.RunOrchestratedTask;
 using Domain.Common.MetaHarness;
 using MediatR;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Infrastructure.AI.MetaHarness;
 
 /// <summary>
-/// Proposer implementation that runs an orchestrated agent via <see cref="IMediator"/>
+/// Proposer implementation that runs an orchestrated agent via MediatR
 /// to analyze execution traces and return a structured harness change proposal.
 /// </summary>
 /// <remarks>
 /// Dispatches a <see cref="RunOrchestratedTaskCommand"/> using the <c>harness-proposer</c>
 /// skill, then extracts the JSON proposal block from the agent's final synthesis string.
-/// Throws <see cref="HarnessProposalParsingException"/> on malformed output so the outer
-/// loop can mark the candidate as failed and continue.
+/// Throws <see cref="HarnessProposerRunFailedException"/> when the run itself failed and
+/// <see cref="HarnessProposalParsingException"/> on malformed output, so the outer loop can
+/// mark the candidate as failed, with the right reason, and continue.
+/// <para>
+/// <b>One DI scope per call (#1132).</b> The optimizer resolves one proposer for a whole run and calls it
+/// once per iteration. Each run is a new conversation, and the command's handler binds the scope's
+/// <c>IAgentExecutionContext</c> to it; that context refuses to rebind to another conversation. Sent from
+/// the proposer's own scope, every iteration after the first was refused and recorded as a failed
+/// candidate. Each call therefore sends from a fresh child scope, as <c>AgentEvaluationService</c> runs
+/// each eval task in its own. The handler binds and arms that scope itself, so nothing is copied into it.
+/// </para>
 /// <para>
 /// <b>Read-only by construction (#847).</b> The skill is granted <c>evidence_reader</c>, a tool with no write
 /// operation, confined to the run directory. It used to be granted <c>file_system</c>: a session that reads
@@ -28,17 +38,19 @@ namespace Infrastructure.AI.MetaHarness;
 /// </remarks>
 public sealed class OrchestratedHarnessProposer : IHarnessProposer
 {
-    private readonly IMediator _mediator;
+    private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<OrchestratedHarnessProposer> _logger;
 
     /// <summary>
     /// Initializes a new instance of <see cref="OrchestratedHarnessProposer"/>.
     /// </summary>
+    /// <param name="scopeFactory">Opens the fresh scope each proposer run is sent from.</param>
+    /// <param name="logger">Records each iteration's proposal summary.</param>
     public OrchestratedHarnessProposer(
-        IMediator mediator,
+        IServiceScopeFactory scopeFactory,
         ILogger<OrchestratedHarnessProposer> logger)
     {
-        _mediator = mediator;
+        _scopeFactory = scopeFactory;
         _logger = logger;
     }
 
@@ -58,7 +70,13 @@ public sealed class OrchestratedHarnessProposer : IHarnessProposer
         // The session reads this run's directory through the read-only evidence tool and nothing else.
         // The scope narrows the tool to that one directory for the length of the awaited dispatch.
         using var readable = EvidenceReadScope.Begin(context.OptimizationRunDirectoryPath);
-        var result = await _mediator.Send(command, cancellationToken);
+        await using var runScope = _scopeFactory.CreateAsyncScope();
+        var result = await runScope.ServiceProvider.GetRequiredService<ISender>().Send(command, cancellationToken);
+
+        // A failed run has no synthesis; reported as a parse failure, it would hide why the run failed.
+        if (!result.Success)
+            throw new HarnessProposerRunFailedException(result.Error ?? OrchestrationErrors.RunFailed);
+
         var proposal = ParseProposal(result.FinalSynthesis);
 
         _logger.LogInformation(

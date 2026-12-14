@@ -186,8 +186,9 @@ public sealed partial class RunHarnessOptimizationCommandHandler
                 };
                 proposal = await _proposer.ProposeAsync(proposerCtx, cancellationToken);
             }
-            // The proposer's task is screened, so a refusal (blocked, injection, screener down) is a proposer failure too.
-            catch (Exception ex) when (ex is HarnessProposalParsingException or IScreeningRefusal)
+            // A failed run, unreadable output and a screening refusal (blocked, injection, screener down) are all
+            // proposer failures: the iteration is recorded as a failed candidate and the run goes on.
+            catch (Exception ex) when (ex is HarnessProposalParsingException or HarnessProposerRunFailedException or IScreeningRefusal)
             {
                 // The reason reaches the learnings file and so the next proposer prompt: a refusal
                 // records the fixed client message, never the screener's own detail.
