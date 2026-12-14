@@ -118,10 +118,13 @@ function Resolve-CommandPath([string]$path, [string]$baseDir) {
   return $path
 }
 # The request text comes from stdin (`@-`, `--input -`, `--body-file -`, quoted or not) and nothing the
-# hook can read feeds it: no heredoc (its text is in the command) and no `<` file that exists (a pipe,
-# say, or a stray `<` inside a jq filter).
+# hook can read feeds it. Fail closed: any `|` before the stdin flag means a pipe may feed it, whatever
+# else the command holds; otherwise only a heredoc (its text is in the command) or a `<` file that
+# exists counts as read (not a pipe, and not a stray `<` inside a jq filter).
 function Test-UnreadStdin([string]$command, [string]$baseDir) {
-  if ($command -notmatch '(=@-|(--input|--body-file)(\s+|=)["'']?-)["'']?(\s|$)') { return $false }
+  $stdin = [regex]::Match($command, '(=@-|(--input|--body-file)(\s+|=)["'']?-)["'']?(\s|$)')
+  if (-not $stdin.Success) { return $false }
+  if ($command.Substring(0, $stdin.Index) -match '\|') { return $true }
   if ($command -match '<<') { return $false }
   foreach ($m in [regex]::Matches($command, $RedirectSource)) {
     $p = @($m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value | Where-Object { $_ })[0]

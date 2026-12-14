@@ -187,6 +187,8 @@ Assert-Decision 'in PowerShell a trailing \ is not a continuation' $true (Invoke
 $noteFile = Join-Path $scratch 'note.md'
 Set-Content -LiteralPath $noteFile -Value '/dismiss F1 wrong x'
 Assert-Decision 'comment text fed by a pipe is denied' $true (Bash "cat $noteFile | gh pr comment 5 --body-file -")
+Assert-Decision 'a pipe is not excused by a later readable < file' $true (Bash "cat $approveFile | gh api graphql -F query=@- ; cat < $noteFile")
+Assert-Decision 'a pipe is not excused by a stray <<' $true (Bash "cat $noteFile | gh pr comment 5 --body-file - # <<")
 Assert-Decision 'comment text from a file is read' $true (Bash "gh pr comment 5 --body-file $noteFile")
 
 Write-Host 'PowerShell with the agent identity on'
