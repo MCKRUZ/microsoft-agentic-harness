@@ -1,23 +1,20 @@
 // review-summary.mjs: renders and updates each PR's single review summary comment (#987 step 2).
 //
-// The findings logic lives in review-findings.mjs; this file turns it into the comment and is the
-// CLI the workflows call. The comment carries its own state (compressed, in a hidden marker) so a
-// finding keeps its name across pushes.
+// The findings logic lives in review-findings.mjs; this file turns it into the comment. The Review
+// Gate (review-gate.mjs) calls update() with the state it keeps in its own check runs, which only
+// the Gate App can write, so a finding keeps its name across pushes.
 //
-// KNOWN LIMIT, carried into step 3 on purpose: the state is not tamper-proof. Anyone with write
-// access can edit the comment, and so can the PR's OWN review run: it holds a github-actions[bot]
-// token with pull-requests:write, the same identity that posts this summary, so a PR can post or
-// rewrite a summary and its state. The state is therefore re-validated as strictly as model output
-// on every read, and nothing gates on it in observe mode. Step 3 moves it into the Gate App's
-// check run, which only the Gate App can write.
+// The comment also carries a copy of that state (compressed, in a hidden marker), but ONLY for the
+// reviewers' prompts (`open-findings` below lists a reviewer's open findings). That copy is not
+// tamper-proof: anyone with write access can edit the comment, and so can the PR's own review run,
+// which holds a github-actions[bot] token with pull-requests:write. So it is re-validated as
+// strictly as model output, and the gate never reads it.
 //
-// CLI (all inputs are files; output goes to --out and, for update, to $GITHUB_OUTPUT):
+// CLI (all inputs are files; output goes to --out):
 //   node review-summary.mjs package --reviewer correctness --required true --verdict-file v.txt
 //        --findings-file f.json --head <sha> --run-id <id> --attempt <n> --out artifact.json
 //   node review-summary.mjs open-findings --comments comments.json --reviewer correctness --out open.json
-//   node review-summary.mjs update --comments comments.json --manifest runs.json --permissions perms.json
-//        --approvers "a,b" --files pr-files.json --head <sha> --out body.md
-import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import {
@@ -59,17 +56,21 @@ export function escapeText(value) {
 
 export const encodeState = (state) => deflateRawSync(Buffer.from(JSON.stringify(state))).toString('base64');
 
-/** The state hidden in a summary comment, or an empty state plus a warning when it cannot be read. */
+/** True when a decoded value is a well-formed findings state (any source is checked as untrusted). */
+export function isSummaryState(state) {
+  return state?.v === 1 && Number.isInteger(state.next) && Array.isArray(state.runs)
+    && state.runs.every(isStoredRun) && Array.isArray(state.findings) && state.findings.every(isStoredFinding)
+    && state.findings.every((f) => Number(f.id.slice(1)) < state.next)
+    && Array.isArray(state.dismissed) && state.dismissed.every((id) => state.findings.some((f) => f.id === id));
+}
+
+/** The display copy hidden in a summary comment, or an empty state plus a warning when it cannot be read. */
 export function parseState(body) {
   const match = STATE.exec(String(body ?? ''));
   if (!match) return { state: emptyState(), warning: null };
   try {
     const state = JSON.parse(inflateRawSync(Buffer.from(match[1], 'base64')).toString('utf8'));
-    const ok = state?.v === 1 && Number.isInteger(state.next) && Array.isArray(state.runs)
-      && state.runs.every(isStoredRun) && Array.isArray(state.findings) && state.findings.every(isStoredFinding)
-      && state.findings.every((f) => Number(f.id.slice(1)) < state.next)
-      && Array.isArray(state.dismissed) && state.dismissed.every((id) => state.findings.some((f) => f.id === id));
-    if (ok) return { state, warning: null };
+    if (isSummaryState(state)) return { state, warning: null };
   } catch { /* falls through to the warning below */ }
   return { state: emptyState(), warning: 'The previous summary state could not be read, so finding names restarted.' };
 }
@@ -202,24 +203,24 @@ function loadRun(entry) {
 }
 
 /**
- * Folds the runs in the manifest into the previous state and renders the new body. Dismissals are
- * worked out twice: against the prior state, so a dismissed finding claims no new report, and
- * against the new state, for the comment. `permissions` maps login → "write" | "read" | "error".
+ * Folds the runs in the manifest into `prior` (the gate's own state, never the comment's copy) and
+ * renders the new body. Dismissals are worked out twice: against the prior state, so a dismissed
+ * finding claims no new report, and against the new state, for the comment. `permissions` maps
+ * login → "write" | "read" | "error". Returns the body, the comment to edit and the new state.
  */
-export function update({ comments, manifest, permissions, approvers, untrusted, head, now = new Date().toISOString() }) {
+export function update({ comments, prior = emptyState(), manifest, permissions, approvers, untrusted, head, warnings = [], now = new Date().toISOString() }) {
   const previous = findSummary(comments);
-  const { state: prior, warning } = parseState(previous?.body);
   const logins = (level) => Object.entries(permissions).filter(([, p]) => p === level).map(([l]) => l.toLowerCase());
   const policy = { writers: logins('write'), unchecked: logins('error'), approvers: approvers.map((a) => a.toLowerCase()) };
   const closed = Object.keys(applyDismissals(prior, comments, policy).dismissed);
   const merged = manifest.filter((e) => REVIEWERS.includes(e.reviewer)).map(loadRun).reduce((st, run) => mergeRun(st, run, { dismissed: closed, seenAt: now }), prior);
   const dismissals = applyDismissals(merged, comments, policy);
   const state = { ...merged, dismissed: Object.keys(dismissals.dismissed) };
-  const body = render({ state, dismissals, head, untrusted, warnings: warning ? [warning] : [] });
-  return { body, commentId: previous?.id ?? null };
+  const body = render({ state, dismissals, head, untrusted, warnings });
+  return { body, commentId: previous?.id ?? null, state };
 }
 
-const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
+export const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const readOptional = (file) => (file && existsSync(file) ? readFileSync(file, 'utf8') : null);
 
 /** Strict `--name value` pairs; every value must be present. */
@@ -238,14 +239,6 @@ const COMMANDS = {
   'open-findings': (a) => {
     const { state } = parseState(findSummary(normalizeComments(readJson(a.comments)))?.body);
     return JSON.stringify(openFindings(state, a.reviewer), null, 2);
-  },
-  update: (a) => {
-    const result = update({
-      comments: normalizeComments(readJson(a.comments)), manifest: readJson(a.manifest), permissions: readJson(a.permissions),
-      approvers: String(a.approvers ?? '').split(',').map((s) => s.trim()).filter(Boolean), untrusted: reviewSelfEdits(readJson(a.files)), head: a.head,
-    });
-    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `comment_id=${result.commentId ?? ''}\n`);
-    return result.body;
   },
 };
 

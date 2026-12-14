@@ -1,0 +1,177 @@
+// Tests for review-gate.mjs: the gate trusts only its own check runs for its memory, applies the
+// design's pass rule row by row, and fails closed when a lookup fails.
+// Run: node --test .github/scripts/tests/*.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  CHECK_NAME, emptyGateState, encodeGateState, parseGateState, priorState, openBreakers, decide, checkRun, evaluate,
+} from '../review-gate.mjs';
+import { emptyState, packageArtifact } from '../review-findings.mjs';
+
+const SCRIPT = fileURLToPath(new URL('../review-gate.mjs', import.meta.url));
+const APP = 6203872;
+const HEAD = 'a'.repeat(40);
+const at = (seconds) => new Date(Date.UTC(2026, 11, 14, 10, 0, seconds)).toISOString();
+const run = (id, state, over = {}) => ({ id, name: CHECK_NAME, app: { id: APP }, output: { text: encodeGateState(state) }, ...over });
+const gateState = (floor, summary = emptyState()) => ({ v: 1, floor, summary });
+const docs = [[{ filename: 'documentation/a.md', status: 'modified' }]];
+const workflow = [[{ filename: '.github/workflows/ci.yml', status: 'modified' }]];
+const noBreaker = { open: false, numbers: [], unknown: false };
+const finished = ['correctness', 'security'].map((reviewer, i) => ({ reviewer, runId: String(100 + i), attempt: '1', headSha: HEAD, conclusion: 'success', artifactFile: null }));
+const storedFinding = (id, tag, over = {}) => ({
+  id, reviewer: 'correctness', path: 'a.cs', line: 1, class: 'x', tag, title: 't', firstHead: 'h', lastHead: 'h', firstSeenAt: at(1), resolved: null, ...over,
+});
+
+function artifactEntry(dir, reviewer, runId, head, findings) {
+  const verdictText = `${reviewer.toUpperCase()}_VERDICT: PASS\nreason: ok`;
+  const artifact = packageArtifact({ reviewer, required: true, verdictText, findingsText: JSON.stringify({ findings }), headSha: head, runId, attempt: 1 });
+  const file = join(dir, `${reviewer}-${runId}.json`);
+  writeFileSync(file, JSON.stringify(artifact));
+  return { reviewer, runId, attempt: 1, headSha: head, artifactFile: file };
+}
+
+const inputs = (over = {}) => ({
+  mode: 'observe', appId: APP, head: HEAD, priorRuns: [], files: docs, changedFiles: 1, comments: [], manifest: finished,
+  permissions: {}, approvers: ['matt'], breakers: noBreaker, now: at(50), ...over,
+});
+
+test('the state round-trips through a check run, and a malformed one is refused', () => {
+  const state = gateState(1, { ...emptyState(), next: 2, findings: [storedFinding('F1', 'nit')] });
+  assert.deepEqual(parseGateState(`text before\n${encodeGateState(state)}`), state);
+  assert.equal(parseGateState(encodeGateState(gateState(3))), null);
+  assert.equal(parseGateState(encodeGateState({ ...gateState(0), summary: { ...emptyState(), next: 1, findings: [storedFinding('F4', 'nit')] } })), null);
+  assert.equal(parseGateState('<!-- rail:review-gate-state:AAAA -->'), null);
+  assert.equal(parseGateState(undefined), null);
+});
+
+test('memory comes only from the Gate App\'s own runs: newest findings, highest floor', () => {
+  const older = run(10, gateState(2));
+  const newer = run(30, gateState(1, { ...emptyState(), next: 2, findings: [storedFinding('F1', 'nit')] }));
+  const forgedByActions = run(99, gateState(0, { ...emptyState(), next: 9 }), { app: { id: 15368 } });
+  const forgedName = run(98, gateState(0), { name: 'review-gate-copy' });
+  const { state, warning } = priorState([[older], [forgedByActions, newer, forgedName]], APP);
+  assert.equal(warning, null);
+  assert.equal(state.floor, 2, 'a force-pushed-away run still holds the floor');
+  assert.equal(state.summary.next, 2, 'the newest of our own runs supplies the findings');
+});
+
+test('no earlier run starts clean; our own unreadable runs hold the floor at 2', () => {
+  assert.deepEqual(priorState([], APP), { state: emptyGateState(), warning: null });
+  const broken = priorState([{ id: 5, name: CHECK_NAME, app: { id: APP }, output: { text: 'truncated' } }], APP);
+  assert.equal(broken.state.floor, 2);
+  assert.match(broken.warning, /could not read its earlier state/);
+});
+
+test('breakers: only open, labelled issues count; a failed lookup assumes one is open', () => {
+  const issues = [[
+    { number: 7, state: 'open', labels: [{ name: 'rails:breaker' }] },
+    { number: 8, state: 'closed', labels: [{ name: 'rails:breaker' }] },
+    { number: 9, state: 'open', labels: [{ name: 'rails:breaker' }], pull_request: {} },
+    { number: 10, state: 'open', labels: [{ name: 'bug' }] },
+  ]];
+  assert.deepEqual(openBreakers(issues), { open: true, numbers: [7], unknown: false });
+  assert.deepEqual(openBreakers([]), noBreaker);
+  assert.deepEqual(openBreakers(null), { open: true, numbers: [], unknown: true });
+});
+
+test('the pass rule, row by row (design doc table)', () => {
+  const clean = emptyState();
+  const withImportant = { ...emptyState(), next: 3, findings: [storedFinding('F1', 'important'), storedFinding('F2', 'nit')] };
+  const dismissed = { ...withImportant, dismissed: ['F1'] };
+  const resolved = { ...emptyState(), next: 2, findings: [storedFinding('F1', 'important', { resolved: { head: 'h2', path: 'a.cs', line: 2 } })] };
+  const row = (over) => decide({ tier: 1, breakers: noBreaker, manifest: finished, summary: clean, ...over });
+
+  assert.deepEqual([row({ manifest: [finished[0]] }).result, row({ manifest: [finished[0]] }).title], ['failure', 'Waiting for the security review to finish']);
+  assert.equal(row({ manifest: [] }).title, 'Waiting for the correctness and security review to finish');
+  assert.deepEqual([row({ summary: withImportant }).result, row({ summary: withImportant }).title], ['failure', 'Open important finding: F1']);
+  assert.equal(row({ summary: dismissed }).result, 'success', 'a dismissed important finding no longer blocks');
+  assert.equal(row({ summary: resolved }).result, 'success', 'a resolved important finding no longer blocks');
+  assert.equal(row({ tier: 0 }).result, 'success');
+  assert.equal(row({ tier: 1 }).result, 'success');
+  assert.deepEqual([row({ tier: 2 }).result, row({ tier: 2 }).title], ['failure', 'Tier 2 needs a sign-off']);
+  assert.equal(row({ tier: 2, signoff: { valid: true } }).result, 'success');
+});
+
+test('an open breaker makes tier 0 count as tier 1, so the agent may not merge it alone', () => {
+  const calm = decide({ tier: 0, breakers: noBreaker, manifest: finished, summary: emptyState() });
+  const tripped = decide({ tier: 0, breakers: { open: true, numbers: [7], unknown: false }, manifest: finished, summary: emptyState() });
+  assert.deepEqual([calm.effectiveTier, calm.agentMayMerge], [0, true]);
+  assert.deepEqual([tripped.effectiveTier, tripped.agentMayMerge, tripped.result], [1, false, 'success']);
+});
+
+test('observe mode is always neutral; enforce mode posts only success or failure', () => {
+  const base = { head: HEAD, tier: 1, reasons: ['r'], breakers: noBreaker, state: gateState(1) };
+  const pass = decide({ tier: 1, breakers: noBreaker, manifest: finished, summary: emptyState() });
+  const fail = decide({ tier: 1, breakers: noBreaker, manifest: [], summary: emptyState() });
+  for (const decision of [pass, fail]) assert.equal(checkRun({ ...base, mode: 'observe', decision }).conclusion, 'neutral');
+  assert.equal(checkRun({ ...base, mode: 'enforce', decision: pass }).conclusion, 'success');
+  assert.equal(checkRun({ ...base, mode: 'enforce', decision: fail }).conclusion, 'failure');
+  assert.match(checkRun({ ...base, mode: 'observe', decision: fail }).output.title, /^Observe mode, would fail: Waiting/);
+  assert.throws(() => checkRun({ ...base, mode: 'off', decision: pass }), /unknown mode/);
+});
+
+test('a hostile file name cannot inject markup into the check run', () => {
+  const decision = decide({ tier: 1, breakers: noBreaker, manifest: finished, summary: emptyState() });
+  const check = checkRun({ mode: 'observe', head: HEAD, tier: 1, reasons: ['not plain docs: <img src=x> [a](https://evil) @octocat'], breakers: noBreaker, decision, state: gateState(1) });
+  assert.ok(!/<img|\]\(|@octocat|:\/\//.test(check.output.summary));
+  assert.equal(check.name, CHECK_NAME);
+  assert.equal(check.head_sha, HEAD);
+});
+
+test('the floor holds: a PR that once touched a workflow stays tier 2 after reverting it', () => {
+  const first = evaluate(inputs({ files: workflow }));
+  assert.equal(first.tier, 2);
+  const second = evaluate(inputs({ files: docs, priorRuns: [{ id: 1, ...first.check, app: { id: APP } }] }));
+  assert.equal(second.tier, 2);
+  assert.match(second.check.output.summary, /held at tier 2/);
+});
+
+test('a failed file lookup is tier 2 for this run but does not raise the stored floor', () => {
+  const failed = evaluate(inputs({ files: null }));
+  assert.equal(failed.tier, 2);
+  assert.match(failed.check.output.summary, /could not list the changed files/);
+  assert.equal(parseGateState(failed.check.output.text).floor, 0);
+  const truncated = evaluate(inputs({ changedFiles: 5 }));
+  assert.equal(truncated.tier, 2, 'a cut-short file list fails closed');
+});
+
+test('finding names carry across gate runs through the check run, not the comment', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rg-'));
+  const first = evaluate(inputs({ manifest: [artifactEntry(dir, 'correctness', 1, HEAD, [{ anchor: 'a.cs:3', class: 'leak', tag: 'important', title: 'Leaks' }]), finished[1]] }));
+  assert.match(first.check.output.title, /would fail: Open important finding: F1/);
+  const second = evaluate(inputs({
+    priorRuns: [{ id: 1, ...first.check, app: { id: APP } }],
+    manifest: [artifactEntry(dir, 'correctness', 2, HEAD, [{ anchor: 'b.cs:3', class: 'race', tag: 'nit', title: 'Racy' }]), finished[1]],
+  }));
+  const summary = parseGateState(second.check.output.text).summary;
+  assert.deepEqual(summary.findings.map((f) => f.id), ['F1', 'F2']);
+  assert.match(second.check.output.title, /F1/, 'silence never closes the important finding');
+});
+
+test('the CLI evaluates end to end and fails on a bad head or missing memory file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rg-'));
+  const p = (name) => join(dir, name);
+  writeFileSync(p('runs.json'), '[[]]');
+  writeFileSync(p('files.json'), JSON.stringify(docs));
+  writeFileSync(p('comments.json'), '[[]]');
+  writeFileSync(p('manifest.json'), JSON.stringify(finished));
+  writeFileSync(p('permissions.json'), '{}');
+  writeFileSync(p('breakers.json'), '[[]]');
+  const args = ['evaluate', '--mode', 'observe', '--app-id', String(APP), '--head', HEAD, '--prior-runs', p('runs.json'), '--files', p('files.json'),
+    '--changed-files', '1', '--comments', p('comments.json'), '--manifest', p('manifest.json'), '--permissions', p('permissions.json'),
+    '--approvers', 'matt', '--breakers', p('breakers.json'), '--out-dir', dir];
+  execFileSync(process.execPath, [SCRIPT, ...args], { env: { ...process.env, GITHUB_OUTPUT: p('out.txt') } });
+  const check = JSON.parse(readFileSync(p('check.json'), 'utf8'));
+  assert.deepEqual([check.conclusion, check.output.title], ['neutral', 'Observe mode, would pass: Tier 0: both reviews finished and no important finding is open']);
+  assert.match(readFileSync(p('body.md'), 'utf8'), /^<!-- rail:review-summary -->/);
+  assert.match(readFileSync(p('out.txt'), 'utf8'), /^tier=0\ncomment_id=$/m);
+  const fails = (over) => assert.throws(() => execFileSync(process.execPath, [SCRIPT, ...args.map((v, i) => over[args[i - 1]] ?? v)], { stdio: 'pipe' }), (e) => e.status === 2);
+  fails({ '--head': 'main' });
+  fails({ '--prior-runs': p('missing.json') });
+  fails({ '--app-id': 'x' });
+});

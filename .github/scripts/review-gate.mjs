@@ -1,0 +1,179 @@
+// review-gate.mjs: the Review Gate's decision and its memory (#987 step 3; the pass rule and the
+// reasons for this store are in documentation/design/987-review-gate-proposal.md, "How the gate
+// decides").
+//
+// One run judges one PR at its current head:
+//   1. it reads its memory (the tier floor and the named findings) back from the Gate App's own
+//      check runs, which only that App can create or edit and nobody can delete;
+//   2. it computes the tier from GitHub's list of changed files, held at that floor;
+//   3. it folds the review runs and /dismiss comments into the findings (review-summary.mjs);
+//   4. it applies the pass rule and writes the check run that the workflow posts as the Gate App.
+// Every input is a file the workflow fetched from GitHub's API. Nothing here reads PR code.
+//
+// CLI:
+//   node review-gate.mjs evaluate --mode observe|enforce --app-id <id> --head <sha>
+//        --prior-runs runs.json --files files.json --changed-files <n> --comments comments.json
+//        --manifest manifest.json --permissions perms.json --approvers "a,b" --breakers issues.json
+//        --out-dir <dir>
+//   Writes <dir>/body.md (the summary comment) and <dir>/check.json (the check run to POST), and
+//   appends tier=<n> and comment_id=<id> to $GITHUB_OUTPUT. A missing --files, --changed-files or
+//   --breakers file means that lookup failed, and the gate fails closed for it.
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+import { classify, normalizeFiles } from './tier-rules.mjs';
+import { REVIEWERS, emptyState } from './review-findings.mjs';
+import { escapeText, isSummaryState, normalizeComments, parseArgs, readJson, reviewSelfEdits, update } from './review-summary.mjs';
+
+export const CHECK_NAME = 'review-gate';
+export const MODES = Object.freeze(['observe', 'enforce']);
+export const BREAKER_LABEL = 'rails:breaker';
+const STATE = /<!-- rail:review-gate-state:([A-Za-z0-9+/=]+) -->/;
+const MAX_OUTPUT = 65_000; // GitHub caps a check run's output summary and text at 65,535 characters each
+
+export const emptyGateState = () => ({ v: 1, floor: 0, summary: emptyState() });
+
+export function encodeGateState(state) {
+  const line = `<!-- rail:review-gate-state:${deflateRawSync(Buffer.from(JSON.stringify(state))).toString('base64')} -->`;
+  if (line.length > MAX_OUTPUT) throw new Error('the gate state does not fit in a check run');
+  return line;
+}
+
+/** The state in one check run's output text, or null when there is none or it is malformed. */
+export function parseGateState(text) {
+  const match = STATE.exec(String(text ?? ''));
+  if (!match) return null;
+  try {
+    const state = JSON.parse(inflateRawSync(Buffer.from(match[1], 'base64')).toString('utf8'));
+    return state?.v === 1 && [0, 1, 2].includes(state.floor) && isSummaryState(state.summary) ? state : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The Gate App's earlier check runs (any nesting the workflow collected) → the state to start from:
+ * the newest readable run's findings and the highest floor any run holds. A run by another app or
+ * under another name is ignored whatever it says. Runs of ours that cannot be read mean a bug, so
+ * the floor fails closed at 2.
+ */
+export function priorState(runs, appId) {
+  const mine = [runs].flat(Infinity).filter((r) => r?.app?.id === appId && r.name === CHECK_NAME && Number.isInteger(r.id));
+  const read = mine.map((r) => ({ id: r.id, state: parseGateState(r.output?.text) })).filter((r) => r.state).sort((a, b) => a.id - b.id);
+  if (read.length) return { state: { ...read.at(-1).state, floor: Math.max(...read.map((r) => r.state.floor)) }, warning: null };
+  if (!mine.length) return { state: emptyGateState(), warning: null };
+  return {
+    state: { ...emptyGateState(), floor: 2 },
+    warning: 'The gate could not read its earlier state, so finding names restarted and the tier is held at 2.',
+  };
+}
+
+/** GitHub's issue list (pages or flat), or null when the lookup failed → the open breakers. */
+export function openBreakers(issues) {
+  if (issues === null) return { open: true, numbers: [], unknown: true };
+  const numbers = [issues].flat(2).filter((i) => i && !i.pull_request && i.state === 'open'
+    && (i.labels ?? []).some((l) => (l?.name ?? l) === BREAKER_LABEL) && Number.isInteger(i.number)).map((i) => i.number);
+  return { open: numbers.length > 0, numbers, unknown: false };
+}
+
+const openImportant = (summary) => summary.findings
+  .filter((f) => !f.resolved && f.tag === 'important' && !summary.dismissed.includes(f.id)).map((f) => f.id);
+
+function outcome(waiting, important, signed, effectiveTier) {
+  if (waiting.length) return ['failure', `Waiting for the ${waiting.join(' and ')} review to finish`];
+  if (important.length) return ['failure', `Open important finding${important.length > 1 ? 's' : ''}: ${important.join(', ')}`];
+  if (!signed) return ['failure', 'Tier 2 needs a sign-off'];
+  return ['success', `Tier ${effectiveTier}: both reviews finished and no important finding is open`];
+}
+
+/**
+ * The pass rule. `manifest` lists the completed review runs for this head; `signoff` is filled in
+ * by step 4, so until then a tier-2 PR cannot pass. While a breaker is open, tier 0 counts as 1.
+ */
+export function decide({ tier, breakers, manifest, summary, signoff = null }) {
+  const effectiveTier = tier === 0 && breakers.open ? 1 : tier;
+  const waiting = REVIEWERS.filter((r) => !manifest.some((e) => e.reviewer === r));
+  const important = openImportant(summary);
+  const [result, title] = outcome(waiting, important, effectiveTier < 2 || signoff?.valid === true, effectiveTier);
+  return { result, title, effectiveTier, waiting, important, agentMayMerge: result === 'success' && effectiveTier === 0 };
+}
+
+function breakerNote(tier, decision, breakers) {
+  if (decision.effectiveTier === tier) return '';
+  const which = breakers.unknown ? 'the breaker lookup failed, so one is assumed open' : `breaker ${breakers.numbers.map((n) => `#${n}`).join(', ')} is open`;
+  return ` (counts as tier ${decision.effectiveTier}: ${which})`;
+}
+
+/** The check run to POST. Observe mode is always neutral; enforce mode is only success or failure. */
+export function checkRun({ mode, head, tier, reasons, breakers, decision, state, warnings = [] }) {
+  if (!MODES.includes(mode)) throw new Error(`unknown mode ${mode}`);
+  const conclusion = mode === 'enforce' ? decision.result : 'neutral';
+  const title = mode === 'enforce' ? decision.title : `Observe mode, would ${decision.result === 'success' ? 'pass' : 'fail'}: ${decision.title}`;
+  const summary = [
+    `**Tier ${tier}**${breakerNote(tier, decision, breakers)}: ${escapeText(reasons.join('; '))}`,
+    `**Reviews at this head:** ${REVIEWERS.map((r) => `${r} ${decision.waiting.includes(r) ? 'not finished' : 'finished'}`).join(', ')}`,
+    `**Open important findings:** ${decision.important.join(', ') || 'none'}`,
+    `**Sign-off:** ${decision.effectiveTier < 2 ? 'not needed' : 'needed (not built yet: #987 step 4)'}`,
+    `**The agent may merge this on its own:** ${decision.agentMayMerge ? 'yes' : 'no'}`,
+    ...warnings.map((w) => `> ${escapeText(w)}`),
+    ...(mode === 'observe' ? ['_Observe mode: this check is always neutral and blocks nothing._'] : []),
+  ].join('\n\n').slice(0, MAX_OUTPUT);
+  return { name: CHECK_NAME, head_sha: head, status: 'completed', conclusion, output: { title: title.slice(0, 200), summary, text: encodeGateState(state) } };
+}
+
+/** The tier, held at the floor. A failed lookup is tier 2 for this run but never raises the floor. */
+function tierOf(files, changedFiles, floor) {
+  if (!files || changedFiles === null) return { tier: 2, reasons: ['could not list the changed files (failing closed)'], failed: true };
+  try {
+    const normalized = normalizeFiles(files);
+    return { ...classify(normalized, { truncated: normalized.length < changedFiles, floor }), failed: false };
+  } catch {
+    return { tier: 2, reasons: ['could not classify the change (failing closed)'], failed: true };
+  }
+}
+
+export function evaluate({ mode, appId, head, priorRuns, files, changedFiles, comments, manifest, permissions, approvers, breakers, now }) {
+  const prior = priorState(priorRuns, appId);
+  const tiered = tierOf(files, changedFiles, prior.state.floor);
+  const warnings = prior.warning ? [prior.warning] : [];
+  const summary = update({
+    comments, prior: prior.state.summary, manifest, permissions, approvers, untrusted: reviewSelfEdits(files ?? []), head, warnings, now,
+  });
+  const decision = decide({ tier: tiered.tier, breakers, manifest, summary: summary.state });
+  const state = { v: 1, floor: tiered.failed ? prior.state.floor : tiered.tier, summary: summary.state };
+  return {
+    tier: tiered.tier, body: summary.body, commentId: summary.commentId,
+    check: checkRun({ mode, head, tier: tiered.tier, reasons: tiered.reasons, breakers, decision, state, warnings }),
+  };
+}
+
+const optionalJson = (file) => (file && existsSync(file) ? readJson(file) : null);
+
+function main(argv) {
+  const [command, ...rest] = argv;
+  if (command !== 'evaluate') throw new Error(`unknown command ${command}`);
+  const a = parseArgs(rest);
+  const appId = Number(a['app-id']);
+  if (!Number.isInteger(appId) || appId <= 0) throw new Error('--app-id must be the Gate App id');
+  if (!/^[0-9a-f]{40}$/.test(a.head ?? '')) throw new Error('--head must be a full commit SHA');
+  if (!a['out-dir']) throw new Error('--out-dir is required');
+  const result = evaluate({
+    mode: a.mode, appId, head: a.head, priorRuns: readJson(a['prior-runs']), files: optionalJson(a.files),
+    changedFiles: /^\d+$/.test(a['changed-files'] ?? '') ? Number(a['changed-files']) : null,
+    comments: normalizeComments(readJson(a.comments)), manifest: readJson(a.manifest), permissions: readJson(a.permissions),
+    approvers: String(a.approvers ?? '').split(',').map((s) => s.trim()).filter(Boolean), breakers: openBreakers(optionalJson(a.breakers)),
+  });
+  writeFileSync(join(a['out-dir'], 'body.md'), result.body);
+  writeFileSync(join(a['out-dir'], 'check.json'), JSON.stringify(result.check));
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `tier=${result.tier}\ncomment_id=${result.commentId ?? ''}\n`);
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  try {
+    main(process.argv.slice(2));
+  } catch (error) {
+    process.stderr.write(`review-gate: ${error.message}\n`);
+    process.exit(2);
+  }
+}
