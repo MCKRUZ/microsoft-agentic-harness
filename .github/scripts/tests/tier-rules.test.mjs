@@ -14,7 +14,7 @@ const SCRIPT = fileURLToPath(new URL('../tier-rules.mjs', import.meta.url));
 const CODEOWNERS = fileURLToPath(new URL('../../CODEOWNERS', import.meta.url));
 
 // One record shaped like GitHub's `pulls/{n}/files` response.
-const api = (filename, over = {}) => ({ filename, status: 'modified', additions: 3, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b', ...over });
+const api = (filename, over = {}) => ({ filename, status: 'modified', additions: 3, deletions: 1, ...over });
 const tierOf = (records, opts) => classify(normalizeFiles(records), opts).tier;
 
 test('plain documentation is tier 0', () => {
@@ -32,7 +32,7 @@ test('tests are never tier 0: a brand-new test file runs in CI once merged', () 
 
 test('prompts, skills, agents, rules and templates Markdown are tier 1, never docs', () => {
   for (const p of ['skills/research/SKILL.md', 'agents/planner/AGENT.md', 'prompts/system.md', 'docs/my-prompt-notes.md',
-    'notes/copilot-instructions.md', 'templates/pr.md', 'documentation/rules/x.md', '.claude/rules/review-cadence.md',
+    'notes/copilot-instructions.md', 'templates/pr.md', 'documentation/rules/x.md', '.claude/rules/review-cadence.md', '.oss-scanner/threat_model.md',
     '.claude/skills/pre-push-review/SKILL.md', '.claude/agents/planner.md']) {
     assert.equal(tierOf([api(p)]), 1, p);
   }
@@ -53,7 +53,7 @@ test('docs-site scripts, styles and data are not plain docs', () => {
 test('docs-site HTML is never plain docs, however small or harmless-looking the edit', () => {
   // Whether an edit makes a page run script depends on markup the diff does not show.
   for (const p of ['documentation/onboarding/chapter-01.html', 'documentation/security/08-data-protection.html', 'documentation/agentic-harness-course/index.html']) {
-    assert.equal(tierOf([api(p, { patch: '@@ -1 +1 @@\n-<p>a</p>\n+<p>b</p>' })]), 1, p);
+    assert.equal(tierOf([api(p)]), 1, p);
     assert.equal(tierOf([{ filename: p, status: 'removed' }]), 1, p);
   }
 });
@@ -120,8 +120,8 @@ test('renaming a skill into docs is not tier 0', () => {
   assert.equal(tierOf([rec]), 1);
 });
 
-test('ordinary source outside the gated folders stays tier 1 whatever it mentions', () => {
-  assert.equal(tierOf([api('src/Content/Application/Runs/RunHandler.cs', { patch: '@@ -1 +1 @@\n+[Authorize] OwnerId' })]), 1);
+test('ordinary source outside the gated folders is tier 1', () => {
+  assert.equal(tierOf([api('src/Content/Application/Runs/RunHandler.cs')]), 1);
 });
 
 test('a file list GitHub cut short is tier 2', () => {

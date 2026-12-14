@@ -47,7 +47,8 @@ const GATED_SEGMENTS = ['auth', 'authentication', 'authorization', 'identity', '
 
 // Markdown here instructs an agent or ships as code, so it is never "plain docs" (crew NEVER_DOCS).
 // Matched as whole directory names, not substrings: `documentation/agentic-harness-course/` is docs.
-const NEVER_DOCS_PREFIXES = ['.claude/', '.github/', 'src/', 'documentation/onboarding/assets/openapi/'];
+// `.oss-scanner/threat_model.md` tells the OSS security scanner what to treat as adversarial.
+const NEVER_DOCS_PREFIXES = ['.claude/', '.github/', '.oss-scanner/', 'src/', 'documentation/onboarding/assets/openapi/'];
 const NEVER_DOCS_SEGMENTS = ['prompts', 'skills', 'agents', 'rules', 'templates'];
 const NEVER_DOCS_NAMES = ['agent.md', 'skill.md', 'review.md'];
 const NEVER_DOCS_NAME_FRAGMENTS = ['prompt', 'instructions'];
@@ -56,8 +57,8 @@ const NEVER_DOCS_NAME_FRAGMENTS = ['prompt', 'instructions'];
 // docs. HTML is not, even a one-word edit: whether a diff makes a page run script depends on the
 // markup around it, which the diff does not show. Two review rounds broke every diff-based HTML
 // check tried (a quote inside an unquoted value, an attribute added to a tag opened on an unchanged
-// line), as the pr-review-crew warns by counting HTML as code. Of the 300 PRs merged up to #1131,
-// 5 docs-only PRs edited HTML; they now cost a tier-1 read.
+// line), as the pr-review-crew warns by counting HTML as code. Of the last 300 PRs merged up to
+// #1131, 5 were docs-only PRs that edited HTML; they now cost a tier-1 read.
 const DOCS_EXTENSIONS = ['.md', '.png', '.jpg', '.jpeg', '.gif', '.webp'];
 
 const fileName = (path) => path.split('/').at(-1);
