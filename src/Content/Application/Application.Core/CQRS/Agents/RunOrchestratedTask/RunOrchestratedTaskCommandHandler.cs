@@ -31,6 +31,14 @@ namespace Application.Core.CQRS.Agents.RunOrchestratedTask;
 /// (<c>AgentFramework:DefaultTokenBudget</c>, which the helpers' tokens count toward), both of which the
 /// orchestrator is told in its instructions, and the command's timeout.
 /// </para>
+/// <para>
+/// <b>One run per DI scope.</b> The handler binds the scope's <see cref="IAgentExecutionContext"/> to the
+/// command's <see cref="RunOrchestratedTaskCommand.ConversationId"/>, and that context refuses to rebind. A
+/// caller that sends several runs must send each from its own scope, as
+/// <c>OrchestratedHarnessProposer</c> does; a second run from the same scope with a different conversation id
+/// (each command gets a new one by default) fails as
+/// <see cref="OrchestrationErrors.RunFailed"/> (#1132).
+/// </para>
 /// </remarks>
 public class RunOrchestratedTaskCommandHandler : IRequestHandler<RunOrchestratedTaskCommand, OrchestratedTaskResult>
 {

@@ -18,5 +18,8 @@ public interface IHarnessProposer
     /// <exception cref="HarnessProposalParsingException">
     /// Thrown when the agent's output cannot be parsed as a valid JSON proposal.
     /// </exception>
+    /// <exception cref="HarnessProposerRunFailedException">
+    /// Thrown when the proposer's agent run failed, so there was no output to parse.
+    /// </exception>
     Task<HarnessProposal> ProposeAsync(HarnessProposerContext context, CancellationToken cancellationToken);
 }

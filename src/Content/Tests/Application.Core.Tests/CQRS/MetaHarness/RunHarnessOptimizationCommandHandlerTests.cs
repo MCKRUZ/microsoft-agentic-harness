@@ -367,6 +367,49 @@ public sealed class RunHarnessOptimizationCommandHandlerTests : IDisposable
         Assert.Contains(clientMessage, learnings);
     }
 
+    /// <summary>
+    /// A proposer run that failed outright is one failed candidate, not the end of the run, and its recorded
+    /// reason names a failed run rather than unreadable output (#1132: the two were reported alike).
+    /// </summary>
+    [Fact]
+    public async Task Handle_ProposerRunFailed_RecordsFailedCandidatesWithTheRunReasonAndContinues()
+    {
+        // Arrange
+        var runId = Guid.NewGuid();
+        CreateEvalTaskFile();
+        SetupSeedCandidate(runId);
+
+        var savedCandidates = new List<HarnessCandidate>();
+        _repository
+            .Setup(x => x.SaveAsync(It.IsAny<HarnessCandidate>(), It.IsAny<CancellationToken>()))
+            .Callback<HarnessCandidate, CancellationToken>((c, _) => savedCandidates.Add(c))
+            .Returns(Task.CompletedTask);
+        _repository
+            .Setup(x => x.GetBestAsync(runId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((HarnessCandidate?)null);
+        _repository
+            .Setup(x => x.ListAsync(runId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+
+        var failure = new HarnessProposerRunFailedException("orchestration.run_failed");
+        _proposer
+            .Setup(x => x.ProposeAsync(It.IsAny<HarnessProposerContext>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(failure);
+        _evaluator
+            .Setup(x => x.EvaluateAsync(It.IsAny<HarnessCandidate>(), It.IsAny<IReadOnlyList<EvalTask>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((HarnessCandidate c, IReadOnlyList<EvalTask> _, CancellationToken _) =>
+                new EvaluationResult(c.CandidateId, 0.5, 100, []));
+
+        // Act
+        var result = await BuildHandler().Handle(BuildCommand(runId, maxIterations: 2), default);
+
+        // Assert
+        Assert.Equal(2, result.IterationCount);
+        Assert.Equal(
+            [failure.Message, failure.Message],
+            savedCandidates.Where(c => c.Status == HarnessCandidateStatus.Failed).Select(c => c.FailureReason));
+    }
+
     [Fact]
     public async Task Handle_ScoreBelowThreshold_DoesNotUpdateBest()
     {

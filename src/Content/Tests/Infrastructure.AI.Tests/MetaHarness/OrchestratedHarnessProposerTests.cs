@@ -6,6 +6,7 @@ using Xunit;
 using Domain.Common.MetaHarness;
 using Infrastructure.AI.MetaHarness;
 using MediatR;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -21,9 +22,12 @@ public class OrchestratedHarnessProposerTests
 
     private OrchestratedHarnessProposer BuildSut()
     {
-        return new OrchestratedHarnessProposer(
-            _mediatorMock.Object,
-            NullLogger<OrchestratedHarnessProposer>.Instance);
+        // The proposer sends each run from a fresh scope; every scope resolves the scripted mediator.
+        var scopes = new ServiceCollection()
+            .AddSingleton<ISender>(_mediatorMock.Object)
+            .BuildServiceProvider()
+            .GetRequiredService<IServiceScopeFactory>();
+        return new OrchestratedHarnessProposer(scopes, NullLogger<OrchestratedHarnessProposer>.Instance);
     }
 
     private static HarnessProposerContext BuildContext() => new()
@@ -88,6 +92,29 @@ public class OrchestratedHarnessProposerTests
         Assert.Single(result.ProposedConfigChanges);
         Assert.Equal("5", result.ProposedConfigChanges["MetaHarness:MaxIterations"]);
         Assert.Null(result.ProposedSystemPromptChange);
+    }
+
+    /// <summary>
+    /// A run that failed has no output. Reporting it as unparseable output hid #1132, so it surfaces as its
+    /// own exception carrying the run's stable error code.
+    /// </summary>
+    [Fact]
+    public async Task ProposeAsync_RunFailed_ThrowsRunFailedWithTheRunsErrorCode()
+    {
+        _mediatorMock
+            .Setup(m => m.Send(It.IsAny<RunOrchestratedTaskCommand>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OrchestratedTaskResult
+            {
+                Success = false,
+                FinalSynthesis = string.Empty,
+                SubAgentResults = [],
+                Error = OrchestrationErrors.RunFailed
+            });
+
+        var ex = await Assert.ThrowsAsync<HarnessProposerRunFailedException>(
+            () => BuildSut().ProposeAsync(BuildContext(), CancellationToken.None));
+
+        Assert.Equal(OrchestrationErrors.RunFailed, ex.ErrorCode);
     }
 
     /// <summary>
