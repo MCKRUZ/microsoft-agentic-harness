@@ -61,19 +61,23 @@ export function parseGateState(text) {
  * several PRs, so a run counts only if both its external_id and its state name this PR; a run by
  * another app or under another name is ignored whatever it says. One of our own runs that cannot be
  * read is a bug in the gate, so the run stops rather than forget findings. When the workflow could
- * not list every commit the PR has had (`complete` false), the floor is held at 2.
+ * not list every commit the PR has had (`complete` false), this run is held at tier 2 (`hold`), but
+ * the floor it remembers stays the true maximum, so a one-off short list does not stick.
  */
 export function priorState(runs, appId, pr, { complete = true } = {}) {
   const mine = [runs].flat(Infinity).filter((r) => r?.app?.id === appId && r.name === CHECK_NAME && Number.isInteger(r.id)
     && r.external_id === externalId(pr));
   const read = mine.map((r) => ({ id: r.id, state: parseGateState(r.output?.text) }));
   const bad = read.filter((r) => !r.state);
-  if (bad.length) throw new Error(`the gate cannot read its own earlier check run${bad.length > 1 ? 's' : ''} ${bad.map((r) => r.id).join(', ')}`);
+  if (bad.length) {
+    throw new Error(`the gate cannot read its own earlier check run${bad.length > 1 ? 's' : ''} ${bad.map((r) => r.id).join(', ')}; `
+      + 'this is a gate bug: fix the reader on main and comment /gate (RAILS.md, "Review gate check")');
+  }
   const ours = read.filter((r) => r.state.pr === pr).sort((a, b) => a.id - b.id);
   const base = ours.length ? { ...ours.at(-1).state, floor: Math.max(...ours.map((r) => r.state.floor)) } : emptyGateState(pr);
-  if (complete) return { state: base, warning: null };
+  if (complete) return { state: base, hold: 0, warning: null };
   return {
-    state: { ...base, floor: 2 },
+    state: base, hold: 2,
     warning: 'GitHub listed fewer of this PR\'s commits or force pushes than it has, so earlier gate runs may be missing and the tier is held at 2.',
   };
 }
@@ -135,11 +139,13 @@ export function checkRun({ mode, head, tier, reasons, breakers, decision, state,
 }
 
 /** The tier, held at the floor. A failed lookup is tier 2 for this run but never raises the floor. */
-function tierOf(files, changedFiles, floor) {
+function tierOf(files, changedFiles, floor, hold) {
   if (!files || changedFiles === null) return { tier: 2, reasons: ['could not list the changed files (failing closed)'], failed: true };
   try {
     const normalized = normalizeFiles(files);
-    return { ...classify(normalized, { truncated: normalized.length < changedFiles, floor }), failed: false };
+    const remembered = classify(normalized, { truncated: normalized.length < changedFiles, floor });
+    if (hold <= remembered.tier) return { ...remembered, stored: remembered.tier, failed: false };
+    return { tier: hold, reasons: [...remembered.reasons, `held at tier ${hold} for this run: earlier gate runs may be missing`], stored: remembered.tier, failed: false };
   } catch {
     return { tier: 2, reasons: ['could not classify the change (failing closed)'], failed: true };
   }
@@ -147,13 +153,13 @@ function tierOf(files, changedFiles, floor) {
 
 export function evaluate({ mode, appId, pr, head, priorRuns, memoryComplete = true, files, changedFiles, comments, manifest, permissions, approvers, breakers, now }) {
   const prior = priorState(priorRuns, appId, pr, { complete: memoryComplete });
-  const tiered = tierOf(files, changedFiles, prior.state.floor);
+  const tiered = tierOf(files, changedFiles, prior.state.floor, prior.hold);
   const warnings = prior.warning ? [prior.warning] : [];
   const summary = update({
     comments, prior: prior.state.summary, manifest, permissions, approvers, untrusted: reviewSelfEdits(files ?? []), head, warnings, now,
   });
   const decision = decide({ tier: tiered.tier, breakers, manifest, summary: summary.state });
-  const state = { v: 1, pr, floor: tiered.failed ? prior.state.floor : tiered.tier, summary: summary.state };
+  const state = { v: 1, pr, floor: tiered.failed ? prior.state.floor : tiered.stored, summary: summary.state };
   return {
     tier: tiered.tier, body: summary.body, commentId: summary.commentId,
     check: checkRun({ mode, head, tier: tiered.tier, reasons: tiered.reasons, breakers, decision, state, warnings }),

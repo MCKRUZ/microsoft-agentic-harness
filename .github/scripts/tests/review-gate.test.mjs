@@ -72,16 +72,20 @@ test('a commit shared with another PR lends it nothing: findings and floor stay 
 });
 
 test('no earlier run starts clean; an unreadable run of our own stops the gate', () => {
-  assert.deepEqual(priorState([], APP, PR), { state: emptyGateState(PR), warning: null });
+  assert.deepEqual(priorState([], APP, PR), { state: emptyGateState(PR), hold: 0, warning: null });
   const broken = [{ id: 5, name: CHECK_NAME, app: { id: APP }, external_id: `pr-${PR}`, output: { text: 'truncated' } }];
-  assert.throws(() => priorState(broken, APP, PR), /cannot read its own earlier check run 5/);
+  assert.throws(() => priorState(broken, APP, PR), /cannot read its own earlier check run 5; this is a gate bug/);
 });
 
-test('a short list of the PR\'s commits holds the floor at 2 and says why', () => {
-  const { state, warning } = priorState([run(1, gateState(0))], APP, PR, { complete: false });
-  assert.equal(state.floor, 2);
+test('a short list of the PR\'s commits holds this run at 2 but does not raise the remembered floor', () => {
+  const { state, hold, warning } = priorState([run(1, gateState(0))], APP, PR, { complete: false });
+  assert.deepEqual([state.floor, hold], [0, 2]);
   assert.match(warning, /fewer of this PR's commits or force pushes/);
-  assert.equal(evaluate(inputs({ memoryComplete: false })).tier, 2);
+  const short = evaluate(inputs({ memoryComplete: false }));
+  assert.equal(short.tier, 2);
+  assert.match(short.check.output.summary, /held at tier 2 for this run/);
+  assert.equal(parseGateState(short.check.output.text).floor, 0);
+  assert.equal(evaluate(inputs({ priorRuns: [asRun(1, short.check)] })).tier, 0, 'the next complete run is back at the true tier');
 });
 
 test('breakers: only open, labelled issues count; a failed lookup assumes one is open', () => {

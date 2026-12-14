@@ -172,7 +172,7 @@ jobs:
           # list may hide the run that raised the floor, so the gate then holds the tier at 2.
           COMPLETE=true
           [ "$(wc -l < "$DIR/commits.txt")" -lt "$(jq -r .commits "$RUNNER_TEMP/pr.json")" ] && COMPLETE=false
-          [ "$(jq -r '.data.repository.pullRequest.timelineItems | (.nodes | length) < .filteredCount' "$DIR/force-pushes.json")" = true ] && COMPLETE=false
+          [ "$(jq -r '.data.repository.pullRequest.timelineItems | ([.nodes[] | select(.beforeCommit.oid)] | length) < .filteredCount' "$DIR/force-pushes.json")" = true ] && COMPLETE=false
 
           echo '[]' > "$DIR/prior-runs.json"
           sort -u "$DIR/commits.txt" "$DIR/force-pushed.txt" | while read -r SHA; do
