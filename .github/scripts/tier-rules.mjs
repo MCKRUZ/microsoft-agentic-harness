@@ -6,9 +6,8 @@
 // Path rules adapted from Anthropic's pr-review-crew `triage.py` (MIT; see
 // documentation/design/987-review-gate-proposal.md, "How triage.py sets the tier"):
 //
-//   tier 0 — plain documentation only. Markdown outside the never-docs areas, and docs-site HTML or
-//            images under documentation/ whose added lines are inert (no script, handler or link
-//            that can run code).
+//   tier 0 — plain documentation only: Markdown outside the never-docs areas, and Markdown or
+//            raster images under documentation/. Docs-site HTML is tier 1 (see DOCS_EXTENSIONS).
 //   tier 1 — everything else: source, tests (new or edited: merged test code runs in CI), prompts,
 //            skills, agents and rules Markdown (including .claude/rules, .claude/skills), lockfiles.
 //   tier 2 — the factory and the locks: the CODEOWNERS paths (.github/, .claude/settings*.json,
@@ -17,9 +16,9 @@
 //            file list GitHub cut short.
 //
 // Paths only, on purpose. security-gate-scope.sh's content signal is built to be broad (it decides
-// whether the security reviewer looks); replayed over the 30 PRs merged up to #1131 (2026-12-13) it fired on 21,
-// which would have put 23 of 30 in tier 2. A reviewer's finding may raise the tier later (#987
-// step 3); nothing lowers it.
+// whether the security reviewer looks); replayed over the 30 PRs merged up to #1131 (2026-12-13)
+// it fired on 21, which would have put 23 of 30 in tier 2. A reviewer's finding may raise the tier
+// later (#987 step 3); nothing lowers it.
 //
 // Rules only ever raise the tier. A renamed file is judged by its old path as well as its new one,
 // so moving a file out of a gated folder cannot lower the tier. Keep the gated paths in step with
@@ -34,7 +33,6 @@
 
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { isInertHtml } from './inert-html.mjs';
 
 // Every comparison below is case-insensitive: on Windows, where this repo is developed,
 // `.Claude/Hooks/x.ps1` is the hooks folder. The prefixes and folder names are the CODEOWNERS paths
@@ -54,10 +52,13 @@ const NEVER_DOCS_SEGMENTS = ['prompts', 'skills', 'agents', 'rules', 'templates'
 const NEVER_DOCS_NAMES = ['agent.md', 'skill.md', 'review.md'];
 const NEVER_DOCS_NAME_FRAGMENTS = ['prompt', 'instructions'];
 
-// Published to GitHub Pages as-is. Scripts, styles and data files are not plain docs; HTML is,
-// when every line the change adds AND every line it deletes is inert (inert-html.mjs). Deleted
-// lines count because deleting the `<!--` around an existing `<script>` switches the script on.
-const DOCS_SITE_EXTENSIONS = ['.md', '.html', '.png', '.jpg', '.jpeg', '.gif', '.webp'];
+// documentation/ is published to GitHub Pages as-is, so only files a browser cannot run are plain
+// docs. HTML is not, even a one-word edit: whether a diff makes a page run script depends on the
+// markup around it, which the diff does not show. Two review rounds broke every diff-based HTML
+// check tried (a quote inside an unquoted value, an attribute added to a tag opened on an unchanged
+// line), as the pr-review-crew warns by counting HTML as code. Of the 300 PRs merged up to #1131,
+// 5 docs-only PRs edited HTML; they now cost a tier-1 read.
+const DOCS_EXTENSIONS = ['.md', '.png', '.jpg', '.jpeg', '.gif', '.webp'];
 
 const fileName = (path) => path.split('/').at(-1);
 const directories = (path) => path.split('/').slice(0, -1);
@@ -81,24 +82,16 @@ function isNeverDocs(original) {
   return directories(path).some((s) => NEVER_DOCS_SEGMENTS.includes(s));
 }
 
-/**
- * True when this one path is plain documentation, given the lines the change adds and deletes
- * (null when GitHub sent no patch).
- */
-export function isPlainDocPath(original, { addedText, deletedText }) {
+/** True when a change to this one path is plain documentation. */
+export function isPlainDocPath(original) {
   if (isNeverDocs(original)) return false;
   const path = original.toLowerCase();
-  const name = fileName(path);
-  if (!path.startsWith('documentation/')) return name.endsWith('.md');
-  if (!DOCS_SITE_EXTENSIONS.some((e) => name.endsWith(e))) return false;
-  if (!name.endsWith('.html')) return true;
-  // GitHub omits the patch for very large files: unread HTML is never plain docs.
-  if (addedText === null || deletedText === null) return false;
-  return isInertHtml(addedText) && isInertHtml(deletedText);
+  if (!path.startsWith('documentation/')) return path.endsWith('.md');
+  return DOCS_EXTENSIONS.some((e) => path.endsWith(e));
 }
 
 function isPlainDoc(file) {
-  return file.paths.every((p) => isPlainDocPath(p, file));
+  return file.paths.every(isPlainDocPath);
 }
 
 function summarise(label, paths) {
@@ -135,23 +128,16 @@ function computeTier(files, opts) {
   return { tier: 0, reasons: [files.length ? 'plain documentation only' : 'no changed files'] };
 }
 
-function patchLines(patch, marker) {
-  if (typeof patch !== 'string') return null;
-  return patch.split('\n').filter((l) => l.startsWith(marker)).map((l) => l.slice(1)).join('\n');
-}
-
 /**
  * Turns GitHub's `pulls/{n}/files` records (one page, or the array of pages that
- * `gh api --paginate --slurp` prints) into { paths, status, addedText, deletedText }.
+ * `gh api --paginate --slurp` prints) into { paths, status }.
  * `paths` holds the old name of a renamed or copied file as well as the new one.
- * The texts are null when GitHub sent no patch (binary, or too large to show); unread HTML is
- * never plain docs. A removed file is judged by its deleted lines like any other change.
  */
 export function normalizeFiles(apiFiles) {
   return apiFiles.flat().map((f) => {
     if (typeof f?.filename !== 'string') throw new Error('a file record has no filename');
     const paths = f.previous_filename ? [f.filename, f.previous_filename] : [f.filename];
-    return { paths, status: f.status, addedText: patchLines(f.patch, '+'), deletedText: patchLines(f.patch, '-') };
+    return { paths, status: f.status };
   });
 }
 

@@ -18,11 +18,11 @@ const api = (filename, over = {}) => ({ filename, status: 'modified', additions:
 const tierOf = (records, opts) => classify(normalizeFiles(records), opts).tier;
 
 test('plain documentation is tier 0', () => {
-  assert.equal(tierOf([api('documentation/onboarding/chapter-03.md'), api('README.md'), api('documentation/architecture/index.html')]), 0);
+  assert.equal(tierOf([api('documentation/onboarding/chapter-03.md'), api('README.md'), api('docs/notes.md')]), 0);
 });
 
 test('a course folder whose name contains "agent" is still docs', () => {
-  assert.equal(tierOf([api('documentation/agentic-harness-course/lesson-01.md'), api('documentation/agentic-harness-course/index.html')]), 0);
+  assert.equal(tierOf([api('documentation/agentic-harness-course/briefs/05-tools.md')]), 0);
 });
 
 test('tests are never tier 0: a brand-new test file runs in CI once merged', () => {
@@ -50,28 +50,17 @@ test('docs-site scripts, styles and data are not plain docs', () => {
   }
 });
 
-test('docs-site HTML that adds something executable is not plain docs', () => {
-  const p = 'documentation/onboarding/chapter-01.html';
-  assert.equal(tierOf([api(p, { patch: '@@ -1 +1 @@\n+<p>text</p>' })]), 0);
-  for (const bad of ['<script src="x.js"></script>', '<a href="javascript:alert(1)">x</a>', '<img src=x onerror="steal()">', '<iframe src="x">']) {
-    assert.equal(tierOf([api(p, { patch: `@@ -1 +1 @@\n+${bad}` })]), 1, bad);
+test('docs-site HTML is never plain docs, however small or harmless-looking the edit', () => {
+  // Whether an edit makes a page run script depends on markup the diff does not show.
+  for (const p of ['documentation/onboarding/chapter-01.html', 'documentation/security/08-data-protection.html', 'documentation/agentic-harness-course/index.html']) {
+    assert.equal(tierOf([api(p, { patch: '@@ -1 +1 @@\n-<p>a</p>\n+<p>b</p>' })]), 1, p);
+    assert.equal(tierOf([{ filename: p, status: 'removed' }]), 1, p);
   }
 });
 
-test('HTML that GitHub sent no patch for is not plain docs (unread is never safe)', () => {
-  const { patch, ...withoutPatch } = api('documentation/onboarding/chapter-01.html');
-  assert.equal(tierOf([withoutPatch]), 1);
-  assert.equal(tierOf([{ filename: 'documentation/old.html', status: 'removed', additions: 0, deletions: 40 }]), 1);
-});
-
-test('deleted docs HTML lines count: removing comment markers can switch on a script', () => {
-  const p = 'documentation/onboarding/chapter-01.html';
-  assert.equal(tierOf([api(p, { patch: '@@ -1,3 +1,1 @@\n-<!--\n <script src="x.js"></script>\n-->' })]), 1);
-  assert.equal(tierOf([api(p, { patch: '@@ -1 +1 @@\n-<p>old</p>\n+<p>new</p>' })]), 0);
-});
-
-test('a removed docs page of inert HTML stays tier 0', () => {
-  assert.equal(tierOf([{ filename: 'documentation/old.html', status: 'removed', patch: '@@ -1 +0,0 @@\n-<p>gone</p>' }]), 0);
+test('docs-site Markdown and raster images are plain docs; SVG is not (it can carry script)', () => {
+  assert.equal(tierOf([api('documentation/design/x.md'), api('documentation/onboarding/assets/img/a.png'), api('documentation/x/b.webp')]), 0);
+  assert.equal(tierOf([api('documentation/x/diagram.svg')]), 1);
 });
 
 test('path checks ignore case: on Windows these are the gated folders', () => {
@@ -145,7 +134,7 @@ test('size alone never raises the tier: a large source change is tier 1, large d
 });
 
 test('the security guide under documentation/ is docs, not a gated security folder', () => {
-  assert.equal(tierOf([api('documentation/security/08-data-protection.html', { patch: '@@ -1 +1 @@\n+<p>x</p>' })]), 0);
+  assert.equal(tierOf([api('documentation/security/08-data-protection.md')]), 0);
   assert.equal(isGated('documentation/security/index.md'), false);
 });
 
@@ -183,10 +172,9 @@ test('a record without a filename is rejected, so the caller fails closed', () =
 });
 
 test('isPlainDocPath treats non-docs-site Markdown as docs and other files as not', () => {
-  const text = { addedText: '', deletedText: '' };
-  assert.equal(isPlainDocPath('README.md', text), true);
-  assert.equal(isPlainDocPath('LICENSE', text), false);
-  assert.equal(isPlainDocPath('docs/x.html', text), false);
+  assert.equal(isPlainDocPath('README.md'), true);
+  assert.equal(isPlainDocPath('LICENSE'), false);
+  assert.equal(isPlainDocPath('docs/x.html'), false);
 });
 
 test('parseArgs refuses an empty or non-numeric count, so a failed lookup never reads as 0', () => {
