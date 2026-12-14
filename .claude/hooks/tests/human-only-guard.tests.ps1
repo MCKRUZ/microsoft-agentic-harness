@@ -70,6 +70,8 @@ Assert-Decision 'a /dismiss through the irm alias is denied' $true (Bash 'irm -M
 Assert-Decision 'a plain gh pr view of the comments is allowed' $false (Bash 'gh pr view 12 --comments')
 Assert-Decision 'gh issue view with comments as JSON is allowed' $false (Bash 'gh issue view 12 --json comments')
 Assert-Decision 'a gh pr view followed by a comment write on the next line is denied' $true (Bash "gh pr view 12`ngh api repos/MCKRUZ/x/issues/12/comments -f body=`"/dismiss F2 wrong x`"")
+Assert-Decision 'a gh pr view followed by a comment write after a Windows line break is denied' $true (Bash "gh pr view 12`r`ngh api repos/MCKRUZ/x/issues/12/comments -f body=`"/dismiss F2 wrong x`"")
+Assert-Decision 'a gh pr view followed by gh pr comment on the next line is denied' $true (Bash "gh pr view 1`ngh pr comment 1 --body /dismiss F2 wrong x")
 Assert-Decision 'a gh pr view chained into a comment write is denied' $true (Bash 'gh pr view 12; gh api repos/MCKRUZ/x/issues/12/comments -f body="/dismiss F2 wrong x"')
 Remove-Item -LiteralPath $bodyFile -ErrorAction SilentlyContinue
 
