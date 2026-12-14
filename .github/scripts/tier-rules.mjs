@@ -7,7 +7,8 @@
 // documentation/design/987-review-gate-proposal.md, "How triage.py sets the tier"):
 //
 //   tier 0 — plain documentation only. Markdown outside the never-docs areas, and docs-site HTML or
-//            images under documentation/ whose added lines carry nothing executable.
+//            images under documentation/ whose added lines are inert (no script, handler or link
+//            that can run code).
 //   tier 1 — everything else: source, tests (new or edited: merged test code runs in CI), prompts,
 //            skills, agents and rules Markdown (including .claude/rules, .claude/skills), lockfiles.
 //   tier 2 — the factory and the locks: the CODEOWNERS paths (.github/, .claude/settings*.json,
@@ -33,6 +34,7 @@
 
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { isInertHtml } from './inert-html.mjs';
 
 const GATED_PREFIXES = ['.github/', '.claude/hooks/', 'scripts/rails/', 'infra/'];
 // Compared case-insensitively against the file's own name.
@@ -51,9 +53,8 @@ const NEVER_DOCS_NAMES = ['agent.md', 'skill.md', 'review.md'];
 const NEVER_DOCS_NAME_FRAGMENTS = ['prompt', 'instructions'];
 
 // Published to GitHub Pages as-is. Scripts, styles and data files are not plain docs; HTML is,
-// unless the change adds something executable to it.
+// when every line the change adds to it is inert (inert-html.mjs).
 const DOCS_SITE_EXTENSIONS = ['.md', '.html', '.png', '.jpg', '.jpeg', '.gif', '.webp'];
-const EXECUTABLE_HTML = /<script|javascript:|\son[a-z]+\s*=|<iframe|<object|<embed/i;
 
 const fileName = (path) => path.split('/').at(-1).toLowerCase();
 const directories = (path) => path.split('/').slice(0, -1).map((s) => s.toLowerCase());
@@ -83,7 +84,7 @@ export function isPlainDocPath(path, addedText) {
   if (!DOCS_SITE_EXTENSIONS.some((e) => name.endsWith(e))) return false;
   if (!name.endsWith('.html')) return true;
   // GitHub omits the patch for very large files: unread HTML is never plain docs.
-  return addedText !== null && !EXECUTABLE_HTML.test(addedText);
+  return addedText !== null && isInertHtml(addedText);
 }
 
 function isPlainDoc(file) {
