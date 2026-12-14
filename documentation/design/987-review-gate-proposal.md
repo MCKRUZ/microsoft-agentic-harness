@@ -1,6 +1,6 @@
 # Review gate redesign: what to borrow from pr-review-crew (#987)
 
-Status: decided by Matt on 2026-12-13 (see "Decisions"). Nothing here is built yet. Issue: #987.
+Status: decided by Matt on 2026-12-13 (see "Decisions"); being built in the order below. Issue: #987.
 
 This note answers the issue's three structural blockers. For each idea taken from Anthropic's
 `pr-review-crew` it says whether the idea fits, what it would replace, what it costs and what could
@@ -21,12 +21,16 @@ Upstream source, pinned: [`anthropics/claude-quickstarts/pr-review-crew` at `e8a
    blocker 1 goes away. So does the problem of `[Nit]` threads blocking merges.
 2. **Have our own GitHub App publish the tier gate as a check, computed by a workflow that always
    runs from `main`.** Neither a workflow on a branch nor Matt's token could then forge it. It also
-   stops the PR's own copy of the scripts from grading the PR.
+   stops the PR's own copy of the scripts from grading the PR. This Gate App is not the agent's
+   identity: the agent gets a second App (see "Decisions").
 3. **Make the tier and the sign-off requirement one-way:** across pushes they can rise but never fall.
    Compute them from GitHub's own list of changed files, including the old names of renamed files.
 4. **Port the crew's path rules for tiers, adapted to this repo.** Docs only: tier 0. Prompts,
-   skills, agent and rules Markdown, tests, lockfiles: tier 1. CI, `.claude/**`, `CLAUDE.md`,
-   CODEOWNERS and security areas: tier 2. A model may raise a tier but never lower it.
+   skills, agent and rules Markdown (including `.claude/rules`, `.claude/skills` and
+   `.claude/agents`), tests, lockfiles: tier 1. Tier 2 is the CODEOWNERS paths (`.github/`,
+   `.claude/settings.json`, `.claude/hooks/`, `scripts/rails/`, `infra/`, and the auth, identity,
+   security and migrations folders), plus `CLAUDE.md`, `AGENTS.md` and `.gitmodules`. A model may
+   raise a tier but never lower it.
 5. **Do not adopt the crew's approval counting as Matt's sign-off.** It binds approvals to the
    exact head commit, so it reproduces blocker 2, and on this solo repo it can never count Matt.
    Keep the issue's own answer instead: a sign-off comment from a configured approver, bound to a
@@ -42,10 +46,13 @@ Upstream source, pinned: [`anthropics/claude-quickstarts/pr-review-crew` at `e8a
    `review|approve` found no rule about approvals (a search, so unverified). Before enforcement,
    either the guard must also deny sign-off comments, `/dismiss` and `gh pr review --approve`, or the
    agent must work under its own identity (decision 1 below).
-2. **The App's private key becomes the master key to every gate.** Anyone holding it can post a
-   green check on any PR. The crew keeps it in an environment that only the default branch may use
-   and pins every action by commit (**Documented**, `ci/gate.yml` header). We would need the same,
-   plus a plan for rotating the key.
+2. **The Gate App's private key becomes the master key to every gate.** Anyone holding it can post
+   a green check on any PR. The crew keeps it in an environment that only the default branch may
+   use and pins every action by commit (**Documented**, `ci/gate.yml` header). We do the same: the
+   key lives only in the `crew-gate` environment, whose branch policy allows `main` alone. That is
+   also why the agent's identity is a separate App. One App for both would put the gate's key on
+   the laptop, where any agent could use it to post a passing gate. We still need a plan for
+   rotating the key.
 3. **More moving parts can wedge PRs.** The gate is a `workflow_run` that runs after the review
    workflow. If that chain does not fire, the required check stays pending and nothing merges. That
    fails closed, which is safe, but it is a new way for every PR to get stuck. The crew notes a
@@ -226,7 +233,8 @@ area. It also forces 2 when that list is cut short (GitHub stops at 3,000 files)
   - The default docs list is `docs/**` plus some well-known file names. This repo keeps its docs
     under `documentation/**`, and much of that is HTML, which the crew counts as code.
   - Every `.claude/**` change is always critical, so routine edits to rules or skills would need
-    Matt's tier-2 sign-off.
+    Matt's tier-2 sign-off. We narrow it to the CODEOWNERS paths under `.claude/` (settings and
+    hooks); other `.claude/**` Markdown is tier 1 (recommendation 4).
   - The `*agent*` pattern in `NEVER_DOCS` probably also catches paths such as
     `documentation/agentic-harness-course/` (**Inferred**: it depends on `matches()` in
     `sandbox.py`, which I did not read).
@@ -252,8 +260,18 @@ area. It also forces 2 when that list is cut short (GitHub stops at 3,000 files)
 Matt decided all three on 2026-12-13:
 
 1. **Identity: (b).** The agent opens PRs and commits under its own identity, not Matt's token.
-2. **GitHub App: create it.** The same App is the gate's check poster and the agent's identity.
-   Matt registers it himself; its private key goes in the secret store, not in the repo.
+2. **GitHub Apps: two, not one.** As first written, one App was to post the gate's check and be
+   the agent's identity. That would put the gate's key on the laptop, so any agent could forge a
+   passing gate. Matt agreed to split it and registered both himself:
+   - **Gate App** `mckruz-review-gate` (App ID 6203872): checks write, pull requests read, no
+     webhook, installed on this repository only. Its private key is the secret
+     `GATE_APP_PRIVATE_KEY` and its ID the variable `GATE_APP_ID`, both in the GitHub environment
+     `crew-gate`, whose deployment-branch policy allows `main` only. The key exists nowhere else.
+   - **Agent App** `mckruz-agent` (App ID 6204122): contents, pull requests, issues and workflows
+     write; actions, checks and statuses read only; no webhook; installed on this repository only.
+     Its key is encrypted on Matt's machine and is never committed. A local helper turns it into
+     short-lived installation tokens, so agent sessions push and open PRs as `mckruz-agent[bot]`.
+     It cannot write checks or statuses, so it cannot post the gate.
 3. **Blocker 2: fingerprint sign-off.** "Must be up to date" stays on.
 
 The options as they were put to him:
@@ -279,9 +297,13 @@ reports, but blocks nothing.
 
 1. The tier rules, ported with their tests, posting a label only.
 2. The summary comment and `/dismiss`, with `review-parsers.mjs` and the telemetry in the same PR.
-3. The App and the gate workflow in observe mode (a neutral check).
+3. The gate workflow in observe mode: it runs from `main` via `workflow_run` and posts a neutral
+   check as the Gate App. It blocks nothing.
 4. The fingerprint sign-off and the approver list.
-5. The shakedown per RAILS.md (throwaway tier 0, 1 and 2 PRs, and the breaker), then enforce mode
-   and the ruleset change.
+5. A local helper that mints short-lived Agent App installation tokens, so agent sessions push and
+   open PRs as `mckruz-agent[bot]` instead of Matt's login, plus the human-only guard update.
+6. The shakedown per RAILS.md (throwaway tier 0, 1 and 2 PRs, and the breaker), then enforce mode
+   and the ruleset change, with the required check's source pinned to the Gate App. This step
+   needs Matt's explicit yes.
 
 [crew]: https://github.com/anthropics/claude-quickstarts/tree/e8af19b80b483eb805b54e1559a3498a32006535/pr-review-crew
