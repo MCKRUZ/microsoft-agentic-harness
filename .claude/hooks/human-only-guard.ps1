@@ -52,7 +52,9 @@ $SummaryMarker = 'rail:review-summary'
 # GraphQL addComment mutation) that sends a body. A read of the same endpoint is left alone.
 $CommentCommand = '(?i)\bgh\s+(pr|issue)\s+comment\b'
 $CommentEndpoint = '(?i)(/comments\b|addComment|updateIssueComment)'
-$SendsBody = '(?i)(-X\s*(POST|PATCH|PUT)|--method\s+(POST|PATCH|PUT)|\s-[fF]\s|--field|--raw-field|--input|\bgraphql\b)'
+# Fail closed: any method flag, body flag (spaced or attached), curl/PowerShell body or GraphQL call
+# counts as sending; only a call with none of these is treated as a read.
+$SendsBody = '(?i)(-X\s*\w+|--method[\s=]+\w+|-Method\s+\w+|\s-[fF]\S|\s-[fF]\s|--(raw-)?field|--input|\s-d\b|--data\S*|-Body\b|\bgraphql\b)'
 $DismissMessage = 'a /dismiss comment closes a review finding without a fix. Deciding a finding does not matter is Matt''s call; tell him which finding and why, and let him post it.'
 $SummaryMessage = 'the review summary comment is written only by the Review Gate workflow. Do not edit it or post a copy.'
 

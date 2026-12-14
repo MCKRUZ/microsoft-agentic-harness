@@ -57,6 +57,8 @@ Assert-Decision 'reading the comments is allowed' $false (Bash 'gh api repos/MCK
 Assert-Decision 'a /dismiss body through --field with a quoted file is denied' $true (Bash "gh api repos/MCKRUZ/x/issues/12/comments --field 'body=@$bodyFile'")
 Assert-Decision 'a /dismiss through gh pr comment -F <file> is denied' $true (Bash "gh pr comment 12 -F `"$bodyFile`"")
 Assert-Decision 'a /dismiss through --body-file=<file> is denied' $true (Bash "gh issue comment 12 --body-file=$bodyFile")
+Assert-Decision 'a /dismiss with --method=POST and an attached -fbody is denied' $true (Bash 'gh api --method=POST repos/MCKRUZ/x/issues/12/comments -fbody="/dismiss F2 wrong x"')
+Assert-Decision 'a /dismiss through curl -d is denied' $true (Bash 'curl -s -d "{\"body\":\"/dismiss F2 wrong x\"}" https://api.github.com/repos/MCKRUZ/x/issues/12/comments')
 Assert-Decision 'a /dismiss through the GraphQL addComment mutation is denied' $true (Bash 'gh api graphql -f query="mutation { addComment(input: {subjectId: \"X\", body: \"/dismiss F2 wrong no\"}) { clientMutationId } }"')
 Assert-Decision 'searching the comments for the summary is allowed' $false (Bash 'gh api repos/MCKRUZ/x/issues/12/comments --jq ''.[] | select(.body | contains("rail:review-summary")) | .id''')
 Remove-Item -LiteralPath $bodyFile -ErrorAction SilentlyContinue
