@@ -131,7 +131,7 @@ $written = Invoke-SessionStart
 Assert-True 'an inherited real gh is kept' ($written -match "RAILS_REAL_GH='[^']*fakebin[/\\]gh'")
 $env:RAILS_REAL_GH = $ghWrapper
 $written = Invoke-SessionStart
-Assert-True 'an inherited shim is not' ($written -notmatch "RAILS_REAL_GH='[^']*agent-identity[/\\]shims")
+Assert-True 'an inherited shim is not' ($written -match 'RAILS_REAL_GH=' -and $written -notmatch "RAILS_REAL_GH='[^']*agent-identity[/\\]shims")
 Push-Location $repo
 $err = (sh $ghWrapper pr list 2>&1) -join "`n"
 $code = $LASTEXITCODE
@@ -139,6 +139,20 @@ Pop-Location
 Assert-True 'the wrapper refuses a RAILS_REAL_GH that is itself' ($code -ne 0 -and $err -match 'names a shim')
 Remove-Item Env:RAILS_REAL_GH
 $env:PATH = ($env:PATH -split [regex]::Escape($sep) | Where-Object { $_ -ne $shimDir }) -join $sep
+
+Write-Host 'configure.ps1 writes nothing when the App cannot be verified'
+$cfgRepo = Join-Path $root 'cfg'
+git init -q $cfgRepo
+git -C $cfgRepo remote add origin https://github.com/o/r.git
+$badKey = Join-Path $root 'bad-key.dpapi'
+Set-Content -LiteralPath $badKey -Value 'not a key'
+Push-Location $cfgRepo
+pwsh -NoProfile -NonInteractive -File (Join-Path $identity 'configure.ps1') -AppId 1 -KeyFile $badKey *> $null
+$code = $LASTEXITCODE
+Pop-Location
+$cfgWritten = (git -C $cfgRepo config --local --get-regexp '^(rails|credential)\.') -join ','
+Assert-True 'a failed verify exits non-zero and writes no config and no helper copy' (
+  $code -ne 0 -and -not $cfgWritten -and -not (Test-Path -LiteralPath (Join-Path $cfgRepo '.git/agent-identity')))
 
 Write-Host 'The token cache (Windows: the cache is DPAPI-encrypted)'
 if ($IsWindows) {

@@ -15,8 +15,9 @@
 #
 # git runs a COPY of the helper and agent-token.ps1, installed in <git common dir>/agent-identity/,
 # never the files in the working tree: otherwise checking out a branch that changed them (an outside
-# contributor's PR, or the agent's own edit) would run that branch's code on the owner's next push,
-# with the owner's credential manager in reach. Re-run this script to install a changed helper.
+# contributor's PR, say) would run that branch's code on the owner's next push, with the owner's
+# credential manager in reach. This guards against a checked-out branch only: anything that can write
+# the clone's .git folder can still change the copy. Re-run this script to install a changed helper.
 # The SessionStart hook (session-start.sh, wired in .claude/settings.json) reads the same config.
 [CmdletBinding(DefaultParameterSetName = 'On')]
 param(
@@ -49,14 +50,22 @@ if ($Remove) {
 if (-not (Test-Path -LiteralPath $KeyFile -PathType Leaf)) { throw "No key file at $KeyFile." }
 $keyPath = (Resolve-Path -LiteralPath $KeyFile).Path
 
-# Verify before writing anything, with the settings passed for this one run only.
-$env:GIT_CONFIG_COUNT = '2'
-$env:GIT_CONFIG_KEY_0 = 'rails.agentApp.id'; $env:GIT_CONFIG_VALUE_0 = $AppId
-$env:GIT_CONFIG_KEY_1 = 'rails.agentApp.keyFile'; $env:GIT_CONFIG_VALUE_1 = $keyPath
+# Verify before writing anything, with the settings passed for this one run only; any GIT_CONFIG_*
+# the caller had set is put back afterwards.
+$passed = [ordered]@{
+  GIT_CONFIG_COUNT = '2'
+  GIT_CONFIG_KEY_0 = 'rails.agentApp.id'; GIT_CONFIG_VALUE_0 = $AppId
+  GIT_CONFIG_KEY_1 = 'rails.agentApp.keyFile'; GIT_CONFIG_VALUE_1 = $keyPath
+}
+$saved = @{}
+foreach ($name in $passed.Keys) {
+  $saved[$name] = [Environment]::GetEnvironmentVariable($name)
+  [Environment]::SetEnvironmentVariable($name, $passed[$name])
+}
 try {
   $verify = pwsh -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'agent-token.ps1') -Mode verify | ConvertFrom-Json
 } finally {
-  Remove-Item Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0, Env:GIT_CONFIG_KEY_1, Env:GIT_CONFIG_VALUE_1
+  foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
 }
 if ($verify.app -notmatch '^([A-Za-z0-9-]+) \(ID (\d+)\)$' -or $Matches[2] -ne $AppId) { throw 'The key does not belong to that App.' }
 $login = "$($Matches[1])[bot]"
@@ -68,6 +77,8 @@ $script = (Join-Path $Installed 'git-credential-agent.sh').Replace('\', '/')
 if ($script.Contains("'")) { throw "The clone's path contains a quote: $script" }
 $Helper = "!f() { s='$script'; if [ -f `"`$s`" ]; then sh `"`$s`" `"`$@`"; else git credential-manager `"`$@`"; fi; }; f"
 
+# A token cached under the name used before the cache was per repository.
+Remove-Item -LiteralPath (Join-Path (Split-Path -Parent $keyPath) "agent-app-$AppId.token.dpapi") -ErrorAction SilentlyContinue
 git config --local rails.agentApp.id $AppId
 git config --local rails.agentApp.keyFile $keyPath
 git config --local rails.agentApp.login $login

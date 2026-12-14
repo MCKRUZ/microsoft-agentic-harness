@@ -8,7 +8,7 @@
 #     for that one call (RAILS_REAL_GH names the real one);
 #   * commits are authored and committed as `<app>[bot]`.
 # No token or key is ever written here: shims/gh mints one per call. PowerShell commands do not run
-# this file, so the human-only guard denies `gh` and commits there and points to Bash.
+# this file, so the human-only guard denies `gh`, commits and pushes there and points to Bash.
 [ -n "${CLAUDE_ENV_FILE:-}" ] || exit 0
 git config --get rails.agentApp.id >/dev/null 2>&1 || exit 0
 login="$(git config --get rails.agentApp.login)" || { echo "agent identity: rails.agentApp.login is not set; run configure.ps1" >&2; exit 0; }

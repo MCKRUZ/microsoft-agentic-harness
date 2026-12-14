@@ -26,7 +26,7 @@
 #   6. Reviewing a PR: approving, requesting changes or commenting as a review, by `gh pr review`, the
 #      reviews endpoint, the GraphQL review mutations or the MCP review tools (#987 step 5). Once the
 #      agent opens PRs as its own App, an approval sent with the owner's login would count as his.
-#   7. With the agent identity on in the clone, `gh` and commit-making git commands from the PowerShell
+#   7. With the agent identity on in the clone, `gh`, `git push` and commit-making git commands from the PowerShell
 #      tool, which does not get that identity (#987 step 5). The Bash tool runs them as the agent.
 #
 # The rule still to come (the tier-0 merge rule) ships with the gate step that needs it.
@@ -78,7 +78,7 @@ $ApiReadFlags = @('--jq', '-q', '--paginate', '--slurp', '--silent')
 # `gh pr review` with flags between the two words (`gh pr -R o/r review`, `--repo=o/r`), the reviews
 # endpoint, and the GraphQL mutations. It is matched against the command with its line continuations
 # joined (`\` in Bash, a backtick in PowerShell) plus the text of any file the command sends.
-$ReviewTouch = '(?i)(\bpr\s+(?:-{1,2}[\w-]+(?:(?:=|\s+)(?!-)\S+)?\s+)*review\b|/reviews\b|\b(addPullRequestReview|submitPullRequestReview)\b)'
+$ReviewTouch = '(?i)(\bpr\s+(?:-{1,2}[^\s=]+(?:(?:=|\s+)(?!-)\S+)?\s+)*review\b|/reviews\b|\b(addPullRequestReview|submitPullRequestReview)\b)'
 $ReviewMessage = 'reviewing or approving a PR is Matt''s call: an approval sent with his login counts as his. Tell him the PR is ready instead.'
 
 # One plain `gh api` read: plain characters only, and every token that starts with a dash, wherever a
@@ -107,7 +107,19 @@ $PlainView = '(?i)\A[ \t]*gh[ \t]+(pr|issue)[ \t]+view\b[^;&|`$<>\r\n]*\z'
 $DismissMessage = 'a /dismiss comment closes a review finding without a fix. Deciding a finding does not matter is Matt''s call; tell him which finding and why, and let him post it.'
 $SummaryMessage = 'the review summary comment is written only by the Review Gate workflow. Do not edit it or post a copy.'
 
-function Get-ReferencedFileText([string]$command) {
+function Resolve-CommandPath([string]$path, [string]$baseDir) {
+  # Git Bash spells C:\x as /c/x; a relative path is relative to the session's folder, not this hook's.
+  if ($path -match '^/([A-Za-z])/(.*)$') { return "$($Matches[1]):/$($Matches[2])" }
+  if ($baseDir -and -not [IO.Path]::IsPathRooted($path)) { return Join-Path $baseDir $path }
+  return $path
+}
+# The request text comes from stdin (`@-`, `--input -`, `--body-file -`) but no `<` file feeds it, so
+# the hook cannot read it (a pipe, say).
+function Test-UnreadStdin([string]$command) {
+  return $command -match '(=@-|(--input|--body-file)(\s+|=)-)(\s|$)' -and $command -notmatch '(?<![<\d])<(?![<(])'
+}
+
+function Get-ReferencedFileText([string]$command, [string]$baseDir) {
   # Comment text that reaches GitHub through a file rather than the command line.
   $paths = [System.Collections.Generic.List[string]]::new()
   # --body-file / --input (space or =), and gh pr|issue comment's short -F <file>; not gh api's -F key=value.
@@ -117,8 +129,13 @@ function Get-ReferencedFileText([string]$command) {
   foreach ($m in [regex]::Matches($command, '\s-F\s+(?![\w-]+=)("([^"]+)"|''([^'']+)''|(\S+))')) {
     $paths.Add(@($m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value | Where-Object { $_ })[0])
   }
-  foreach ($m in [regex]::Matches($command, '(?:-F|--field)\s+["'']?\w+=@(?:"([^"]+)"|''([^'']+)''|([^\s"'']+))')) {
+  # gh api -F key=@file, in every spelling pflag accepts: `-F k=@f`, `-Fk=@f`, `--field k=@f`, `--field=k=@f`.
+  foreach ($m in [regex]::Matches($command, '(?:-F|--field)(?:\s+|=)?["'']?\w+=@(?:"([^"]+)"|''([^'']+)''|([^\s"'']+))')) {
     $paths.Add(@($m.Groups[1].Value, $m.Groups[2].Value, $m.Groups[3].Value | Where-Object { $_ })[0])
+  }
+  # A `<` redirect feeds stdin, which `@-`, `--input -` and `--body-file -` send.
+  foreach ($m in [regex]::Matches($command, '(?<![<\d])<(?![<(])\s*("([^"]+)"|''([^'']+)''|([^\s;|&)]+))')) {
+    $paths.Add(@($m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value | Where-Object { $_ })[0])
   }
   # curl -d / --data* / --json @file, and PowerShell -InFile <file>.
   foreach ($m in [regex]::Matches($command, '(?:\s-d|--data(?:-\w+)?|--json)\s+["'']?@("([^"]+)"|''([^'']+)''|([^\s"'']+))')) {
@@ -128,8 +145,10 @@ function Get-ReferencedFileText([string]$command) {
     $paths.Add(@($m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value | Where-Object { $_ })[0])
   }
   $text = ''
-  foreach ($p in $paths) {
-    if ($p -and $p -ne '-' -and (Test-Path -LiteralPath $p -PathType Leaf)) {
+  foreach ($raw in $paths) {
+    if (-not $raw -or $raw -eq '-') { continue }
+    $p = Resolve-CommandPath $raw $baseDir
+    if (Test-Path -LiteralPath $p -PathType Leaf) {
       $text += "`n" + (Get-Content -LiteralPath $p -Raw -ErrorAction SilentlyContinue)
     }
   }
@@ -140,8 +159,11 @@ $OverrideMessage = 'applying an accepted-risk:* label overrides a blocking revie
 # With the agent identity on (rails.agentApp.id in the clone's git config), only Bash commands get it:
 # Claude Code runs session-start.sh's environment file before Bash commands, never PowerShell ones. So a
 # PowerShell `gh` would act with the owner's login and a PowerShell commit would be authored as him.
-# Both are denied there, fail closed on the words; the same command works from the Bash tool.
-$IdentityCommand = '(?i)((?<![\w.-])gh(\.exe)?(?![\w.-])|(?<![\w.\\/-])git(\.exe)?\s[^;|&\r\n]*\b(commit|merge|rebase|cherry-pick|revert|am|pull|tag|notes|stash)\b)'
+# Both are denied there, and so is `git push` (whether it reaches the agent's credential helper depends
+# on CLAUDECODE reaching PowerShell's child processes, which nothing here checks), fail closed on the words; the same command works from the Bash tool.
+# git by name or full path (`& 'C:\...\git.exe' commit`); `.git/COMMIT_EDITMSG` is not git. The scan
+# stops only at `;`, `|` or a line break, so a quoted `&` cannot end it early.
+$IdentityCommand = '(?i)((?<![\w.-])gh(\.exe)?(?![\w.-])|(?<![\w.-])git(\.exe)?[''"]?\s[^;|\r\n]*\b(commit|merge|rebase|cherry-pick|revert|am|pull|push|tag|notes|stash)\b)'
 $IdentityMessage = 'the agent identity is on in this clone, and PowerShell commands do not get it: gh here would act as Matt and a commit would be authored as him. Run this command with the Bash tool instead.'
 function Test-AgentIdentityOn([string]$cwd) {
   $gitArgs = @('config', '--get', 'rails.agentApp.id')
@@ -159,8 +181,11 @@ $tool = [string]$payload.tool_name
 $toolInput = $payload.tool_input
 
 if ($tool -eq 'Bash' -or $tool -eq 'PowerShell') {
-  $command = [string]$toolInput.command
-  if ($tool -eq 'PowerShell' -and $command -match $IdentityCommand -and (Test-AgentIdentityOn ([string]$payload.cwd))) {
+  $cwd = [string]$payload.cwd
+  # Join line continuations (`\` in Bash, a backtick in PowerShell) once, before every rule, so a
+  # command split across lines reads as the one command the shell runs.
+  $command = [string]$toolInput.command -replace '(\\|`)\r?\n', ' '
+  if ($tool -eq 'PowerShell' -and $command -match $IdentityCommand -and (Test-AgentIdentityOn $cwd)) {
     Deny $IdentityMessage
   }
   if (-not $command -or $command -notmatch $GitHubWriteVerb) { Allow }
@@ -169,13 +194,16 @@ if ($tool -eq 'Bash' -or $tool -eq 'PowerShell') {
     Deny $OverrideMessage
   }
   if ($command -match $ConfigTouch -and -not (Test-PlainConfigRead $command)) { Deny $ConfigMessage }
-  $reviewText = ($command + (Get-ReferencedFileText $command)) -replace '(\\|`)\r?\n', ' '
+  $reviewText = $command + (Get-ReferencedFileText $command $cwd)
   if ($reviewText -match $ReviewTouch -and -not (Test-PlainApiRead $command)) { Deny $ReviewMessage }
+  if ($command -match '(?i)\bgraphql\b' -and (Test-UnreadStdin $command)) {
+    Deny 'a GraphQL request whose text comes through a pipe cannot be checked for a PR review. Write it to a file and send it with -F query=@<file>.'
+  }
   if ($command -match '(?i)/(statuses|check-runs)\b' -and $command -match '(?i)(-X\s*POST|--method\s+POST|\s-f\s|\s-F\s|--field|--raw-field|--input)') {
     Deny 'posting a commit status or check run by hand would stand in for a rail that never ran. Only the workflows publish those.'
   }
   if (($command -match $CommentCommand -or $command -match $CommentEndpoint) -and $command -notmatch $PlainView) {
-    $text = $command + (Get-ReferencedFileText $command)
+    $text = $command + (Get-ReferencedFileText $command $cwd)
     if ($text -match $DismissPattern) { Deny $DismissMessage }
     if ($text -match $SignoffPattern) { Deny $SignoffMessage }
     if ($text -match $SummaryMarker) { Deny $SummaryMessage }

@@ -2,8 +2,8 @@
 # git-credential-agent.sh: git's credential helper for a clone with an agent identity (#987 step 5).
 #
 # Inside a Claude Code session (CLAUDECODE=1) with `rails.agentApp.id` configured, git gets a
-# short-lived token for the agent's GitHub App, so the agent pushes as `<app>[bot]`; git's `store` and
-# `erase` are ignored, so the token is never saved. Everywhere else (a human's terminal, an IDE, a
+# short-lived token for the agent's GitHub App, so the agent pushes as `<app>[bot]`; git's `store` is
+# ignored, so the token is never saved, and `erase` (git saw the token refused) drops the cached one. Everywhere else (a human's terminal, an IDE, a
 # desktop git client) every request goes unchanged to the helper named in `rails.agentApp.fallback`
 # (default `manager`, Git Credential Manager), so a human's own login is used and kept as before.
 #

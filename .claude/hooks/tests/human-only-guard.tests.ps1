@@ -150,7 +150,22 @@ Assert-Decision 'gh pr --repo o/r review is denied' $true (Bash 'gh pr --repo o/
 Assert-Decision 'a review mutation sent from a file is denied' $true (Bash "gh api graphql -F query=@$approveFile")
 Assert-Decision 'gh pr review split by a Bash line continuation is denied' $true (Bash "gh pr \`nreview 5 --approve")
 Assert-Decision 'gh pr review split by a PowerShell line continuation is denied' $true (Invoke-Guard 'PowerShell' @{ command = "gh pr ```nreview 5 --approve" })
+Assert-Decision 'gh pr -Ro/r review (value attached) is denied' $true (Bash 'gh pr -Ro/r review 5 --approve')
+Assert-Decision 'a review mutation from -Fquery=@file is denied' $true (Bash "gh api graphql -Fquery=@$approveFile")
+Assert-Decision 'a review mutation from --field=query=@file is denied' $true (Bash "gh api graphql --field=query=@$approveFile")
+Assert-Decision 'a review mutation fed by a < redirect is denied' $true (Bash "gh api graphql -F query=@- < $approveFile")
+Assert-Decision 'a GraphQL request fed by a pipe is denied (it cannot be read)' $true (Bash "cat $approveFile | gh api graphql -F query=@-")
+Copy-Item -LiteralPath $approveFile -Destination (Join-Path $plainRepo 'relative.graphql')
+Assert-Decision 'a relative file is read from the session''s folder' $true (Bash 'gh api graphql -F query=@relative.graphql')
+$readFile = Join-Path $scratch 'viewer.graphql'
+Set-Content -LiteralPath $readFile -Value 'query { viewer { login } }'
+Assert-Decision 'a GraphQL read from a file is allowed' $false (Bash "gh api graphql -F query=@$readFile")
+Assert-Decision 'an inline GraphQL read is allowed' $false (Bash "gh api graphql -f query='query { viewer { login } }'")
 Assert-Decision 'gh pr -R o/r view is allowed' $false (Bash 'gh pr -R o/r view 5')
+
+Write-Host 'Line continuations are joined before every rule'
+Assert-Decision 'a /dismiss split by a Bash continuation is denied' $true (Bash "gh pr \`ncomment 5 --body '/dismiss F1 wrong x'")
+Assert-Decision 'a variable write split by a Bash continuation is denied' $true (Bash "gh \`nvariable set RAILS_SIGNOFF_APPROVERS --body x")
 
 Write-Host 'PowerShell with the agent identity on'
 function AgentPwsh([string]$cmd) { Invoke-Guard 'PowerShell' @{ command = $cmd } $agentRepo }
@@ -158,6 +173,11 @@ Assert-Decision 'gh from PowerShell is denied' $true (AgentPwsh 'gh pr list')
 Assert-Decision 'gh.exe by full path from PowerShell is denied' $true (AgentPwsh "& 'C:\Program Files\GitHub CLI\gh.exe' pr create --fill")
 Assert-Decision 'git commit from PowerShell is denied' $true (AgentPwsh 'git commit -m "x"')
 Assert-Decision 'git -C dir merge from PowerShell is denied' $true (AgentPwsh 'git -C src merge origin/main')
+Assert-Decision 'git commit split by a backtick continuation is denied' $true (AgentPwsh "git ```n  commit -m x")
+Assert-Decision 'git.exe by full path from PowerShell is denied' $true (AgentPwsh "& 'C:\Program Files\Git\cmd\git.exe' commit -m x")
+Assert-Decision 'git.exe by short full path from PowerShell is denied' $true (AgentPwsh 'C:\PROGRA~1\Git\cmd\git.exe commit -m x')
+Assert-Decision 'a quoted & does not end the scan' $true (AgentPwsh "git -C 'a&b' commit -m x")
+Assert-Decision 'git push from PowerShell is denied' $true (AgentPwsh 'git push -u origin HEAD')
 Assert-Decision 'git status from PowerShell is allowed' $false (AgentPwsh 'git status --short')
 Assert-Decision 'reading a file named gh.txt from PowerShell is allowed' $false (AgentPwsh 'Get-Content gh.txt')
 Assert-Decision 'reading .git/COMMIT_EDITMSG from PowerShell is allowed' $false (AgentPwsh 'Get-Content .git/COMMIT_EDITMSG')
