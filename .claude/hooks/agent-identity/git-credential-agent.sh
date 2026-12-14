@@ -8,8 +8,9 @@
 # (default `manager`, Git Credential Manager), so a human's own login is used and kept as before.
 #
 # This must be the ONLY helper for github.com in the clone: git sends `store` to every helper on its
-# list, and a second one would save the agent's token as the human's login. scripts/rails/
-# agent-identity/configure.ps1 sets the list up that way. pwsh starts only in the agent branch, so a
+# list, and a second one would save the agent's token as the human's login. configure.ps1 sets the
+# list up that way, and installs a copy of this file and agent-token.ps1 in the clone's git folder for
+# git to run, so a checked-out branch cannot change them. pwsh starts only in the agent branch, so a
 # desktop client never flashes a console window.
 operation="$1"
 fallback="$(git config --get rails.agentApp.fallback 2>/dev/null)"

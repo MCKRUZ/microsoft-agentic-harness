@@ -26,6 +26,8 @@
 #   6. Reviewing a PR: approving, requesting changes or commenting as a review, by `gh pr review`, the
 #      reviews endpoint, the GraphQL review mutations or the MCP review tools (#987 step 5). Once the
 #      agent opens PRs as its own App, an approval sent with the owner's login would count as his.
+#   7. With the agent identity on in the clone, `gh` and commit-making git commands from the PowerShell
+#      tool, which does not get that identity (#987 step 5). The Bash tool runs them as the agent.
 #
 # The rule still to come (the tier-0 merge rule) ships with the gate step that needs it.
 #
@@ -72,8 +74,11 @@ $PlainChars = '[A-Za-z0-9 \t_./:=@,''"-]*\z'
 $PlainApiRead = '(?i)\A[ \t]*gh[ \t]+api\b' + $PlainChars
 $PlainVariableRead = '(?i)\A[ \t]*gh[ \t]+variable[ \t]+(list|get)\b' + $PlainChars
 $ApiReadFlags = @('--jq', '-q', '--paginate', '--slurp', '--silent')
-# Approving or reviewing a PR, by any route the text can name (fail closed, like the rules above).
-$ReviewTouch = '(?i)(\bpr\s+review\b|/reviews\b|\b(addPullRequestReview|submitPullRequestReview)\b)'
+# Approving or reviewing a PR, by any route the text can name (fail closed, like the rules above):
+# `gh pr review` with flags between the two words (`gh pr -R o/r review`, `--repo=o/r`), the reviews
+# endpoint, and the GraphQL mutations. It is matched against the command with its line continuations
+# joined (`\` in Bash, a backtick in PowerShell) plus the text of any file the command sends.
+$ReviewTouch = '(?i)(\bpr\s+(?:-{1,2}[\w-]+(?:(?:=|\s+)(?!-)\S+)?\s+)*review\b|/reviews\b|\b(addPullRequestReview|submitPullRequestReview)\b)'
 $ReviewMessage = 'reviewing or approving a PR is Matt''s call: an approval sent with his login counts as his. Tell him the PR is ready instead.'
 
 # One plain `gh api` read: plain characters only, and every token that starts with a dash, wherever a
@@ -132,6 +137,19 @@ function Get-ReferencedFileText([string]$command) {
 }
 $OverrideMessage = 'applying an accepted-risk:* label overrides a blocking review finding. Accepting a known risk is Matt''s decision; surface the finding to him instead.'
 
+# With the agent identity on (rails.agentApp.id in the clone's git config), only Bash commands get it:
+# Claude Code runs session-start.sh's environment file before Bash commands, never PowerShell ones. So a
+# PowerShell `gh` would act with the owner's login and a PowerShell commit would be authored as him.
+# Both are denied there, fail closed on the words; the same command works from the Bash tool.
+$IdentityCommand = '(?i)((?<![\w.-])gh(\.exe)?(?![\w.-])|(?<![\w.\\/-])git(\.exe)?\s[^;|&\r\n]*\b(commit|merge|rebase|cherry-pick|revert|am|pull|tag|notes|stash)\b)'
+$IdentityMessage = 'the agent identity is on in this clone, and PowerShell commands do not get it: gh here would act as Matt and a commit would be authored as him. Run this command with the Bash tool instead.'
+function Test-AgentIdentityOn([string]$cwd) {
+  $gitArgs = @('config', '--get', 'rails.agentApp.id')
+  if ($cwd -and (Test-Path -LiteralPath $cwd -PathType Container)) { $gitArgs = @('-C', $cwd) + $gitArgs }
+  $null = git @gitArgs 2>$null
+  return $LASTEXITCODE -eq 0
+}
+
 try {
   $payload = [Console]::In.ReadToEnd() | ConvertFrom-Json
 } catch {
@@ -142,13 +160,17 @@ $toolInput = $payload.tool_input
 
 if ($tool -eq 'Bash' -or $tool -eq 'PowerShell') {
   $command = [string]$toolInput.command
+  if ($tool -eq 'PowerShell' -and $command -match $IdentityCommand -and (Test-AgentIdentityOn ([string]$payload.cwd))) {
+    Deny $IdentityMessage
+  }
   if (-not $command -or $command -notmatch $GitHubWriteVerb) { Allow }
 
   if ($command -match '(?i)accepted-risk:' -and $command -match '(?i)(--add-label|/labels\b|label(s)?\s*=)' -and $command -notmatch '(?i)\bgh\s+label\s+(create|list|view|edit)\b') {
     Deny $OverrideMessage
   }
   if ($command -match $ConfigTouch -and -not (Test-PlainConfigRead $command)) { Deny $ConfigMessage }
-  if ($command -match $ReviewTouch -and -not (Test-PlainApiRead $command)) { Deny $ReviewMessage }
+  $reviewText = ($command + (Get-ReferencedFileText $command)) -replace '(\\|`)\r?\n', ' '
+  if ($reviewText -match $ReviewTouch -and -not (Test-PlainApiRead $command)) { Deny $ReviewMessage }
   if ($command -match '(?i)/(statuses|check-runs)\b' -and $command -match '(?i)(-X\s*POST|--method\s+POST|\s-f\s|\s-F\s|--field|--raw-field|--input)') {
     Deny 'posting a commit status or check run by hand would stand in for a rail that never ran. Only the workflows publish those.'
   }

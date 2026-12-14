@@ -17,8 +17,9 @@
 #   agent-token.ps1 -Mode verify                     checks the App and its installation and prints
 #                                                    what the token may do; never the token itself
 #
-# The key is read into memory only. A minted token is cached, DPAPI-encrypted, next to the key, and
-# reused until 10 minutes before it expires (GitHub gives an hour). Nothing here writes a token or
+# The key is read into memory only. A minted token is cached, DPAPI-encrypted, next to the key (one
+# file per App and repository), and reused until 10 minutes before it expires (GitHub gives an hour)
+# or until git reports it refused (`erase`). Nothing here writes a token or
 # the key to a log, the console or an error message; only `-Mode token` and `-Mode git-credential get`
 # write a token, and only to stdout.
 [CmdletBinding()]
@@ -90,24 +91,29 @@ function New-InstallationToken {
   return @{ Minted = $minted; Installation = $installation; AppId = $appId; KeyFile = $keyFile; Jwt = $jwt; Repo = $repo }
 }
 
-function Get-CachePath([string]$keyFile, [string]$appId) {
-  return Join-Path (Split-Path -Parent $keyFile) "agent-app-$appId.token.dpapi"
+function Get-CachePath {
+  # One cache per App and repository: a token works for the one repository it was minted for.
+  $appId = Get-Config 'rails.agentApp.id'
+  $keyFile = Get-Config 'rails.agentApp.keyFile'
+  $repo = Get-Repository
+  return Join-Path (Split-Path -Parent $keyFile) "agent-app-$appId-$($repo.Owner)-$($repo.Name).token.dpapi"
 }
 
 function Get-Token {
-  $appId = Get-Config 'rails.agentApp.id'
-  $keyFile = Get-Config 'rails.agentApp.keyFile'
-  $cache = Get-CachePath $keyFile $appId
+  $cache = Get-CachePath
   if (Test-Path -LiteralPath $cache) {
     try {
       $cached = [System.Net.NetworkCredential]::new('', ((Get-Content -LiteralPath $cache -Raw).Trim() | ConvertTo-SecureString)).Password | ConvertFrom-Json
-      if ([DateTimeOffset]::Parse($cached.expires_at) -gt [DateTimeOffset]::UtcNow.AddMinutes(10)) { return $cached.token }
+      # Unix seconds, so no time-zone reading can stretch the token's life.
+      if ([long]$cached.expires_unix -gt [DateTimeOffset]::UtcNow.AddMinutes(10).ToUnixTimeSeconds()) { return $cached.token }
     } catch {
       Remove-Item -LiteralPath $cache -ErrorAction SilentlyContinue  # unreadable: mint a fresh one
     }
   }
   $result = New-InstallationToken
-  $record = @{ token = $result.Minted.token; expires_at = $result.Minted.expires_at } | ConvertTo-Json -Compress
+  # Invoke-RestMethod may hand back expires_at as a DateTime of either Kind; the cast honours it.
+  $expires = ([DateTimeOffset]$result.Minted.expires_at).ToUnixTimeSeconds()
+  $record = @{ token = $result.Minted.token; expires_unix = $expires } | ConvertTo-Json -Compress
   ConvertTo-SecureString $record -AsPlainText -Force | ConvertFrom-SecureString | Set-Content -LiteralPath $cache -NoNewline
   return $result.Minted.token
 }
@@ -125,10 +131,15 @@ switch ($Mode) {
     [Console]::Out.Write((Get-Token))
   }
   'git-credential' {
-    # store and erase do nothing: the token is minted, never saved by git.
-    if ($Operation -ne 'get') { exit 0 }
+    # store does nothing: the token is minted, never saved by git. erase (git saw the token
+    # refused) drops the cached token, so the next request mints a fresh one.
+    if ($Operation -eq 'store') { exit 0 }
     $request = Read-CredentialRequest
     if ($request.protocol -ne 'https' -or $request.host -ne 'github.com') { exit 0 }
+    if ($Operation -eq 'erase') {
+      try { Remove-Item -LiteralPath (Get-CachePath) -ErrorAction SilentlyContinue } catch { }  # not configured: nothing cached
+      exit 0
+    }
     [Console]::Out.Write("username=x-access-token`npassword=$(Get-Token)`n")
   }
   'verify' {

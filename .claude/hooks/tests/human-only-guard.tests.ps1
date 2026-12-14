@@ -15,8 +15,15 @@ $guard = Join-Path (Split-Path -Parent $PSScriptRoot) 'human-only-guard.ps1'
 $script:Failures = 0
 $script:Ran = 0
 
-function Invoke-Guard([string]$ToolName, [hashtable]$ToolInput) {
-  $payload = @{ tool_name = $ToolName; tool_input = $ToolInput } | ConvertTo-Json -Compress -Depth 5
+# Two throwaway repositories, so rule 7 does not depend on how this clone is configured.
+$scratch = Join-Path ([IO.Path]::GetTempPath()) "guard-tests-$PID"
+$plainRepo = Join-Path $scratch 'plain'
+$agentRepo = Join-Path $scratch 'agent'
+foreach ($repo in $plainRepo, $agentRepo) { git init -q $repo }
+git -C $agentRepo config rails.agentApp.id 1
+
+function Invoke-Guard([string]$ToolName, [hashtable]$ToolInput, [string]$Cwd = $plainRepo) {
+  $payload = @{ tool_name = $ToolName; tool_input = $ToolInput; cwd = $Cwd } | ConvertTo-Json -Compress -Depth 5
   $out = $payload | pwsh -NoProfile -File $guard
   return [bool]($out -match '"permissionDecision":"deny"')
 }
@@ -135,11 +142,34 @@ Assert-Decision 'reading a PR''s reviews through the API is allowed' $false (Bas
 Assert-Decision 'reading a PR through MCP is allowed' $false (Invoke-Guard 'mcp__github__pull_request_read' @{ method = 'get_reviews'; pullNumber = 12 })
 Assert-Decision 'gh pr view with reviews is allowed' $false (Bash 'gh pr view 12 --json reviews')
 
+$approveFile = Join-Path $scratch 'approve.graphql'
+Set-Content -LiteralPath $approveFile -Value 'mutation { addPullRequestReview(input: {pullRequestId: "x", event: APPROVE}) { clientMutationId } }'
+Assert-Decision 'gh pr -R o/r review is denied' $true (Bash 'gh pr -R o/r review 5 --approve')
+Assert-Decision 'gh pr --repo=o/r review is denied' $true (Bash 'gh pr --repo=o/r review 5 --approve')
+Assert-Decision 'gh pr --repo o/r review is denied' $true (Bash 'gh pr --repo o/r review 5 --approve')
+Assert-Decision 'a review mutation sent from a file is denied' $true (Bash "gh api graphql -F query=@$approveFile")
+Assert-Decision 'gh pr review split by a Bash line continuation is denied' $true (Bash "gh pr \`nreview 5 --approve")
+Assert-Decision 'gh pr review split by a PowerShell line continuation is denied' $true (Invoke-Guard 'PowerShell' @{ command = "gh pr ```nreview 5 --approve" })
+Assert-Decision 'gh pr -R o/r view is allowed' $false (Bash 'gh pr -R o/r view 5')
+
+Write-Host 'PowerShell with the agent identity on'
+function AgentPwsh([string]$cmd) { Invoke-Guard 'PowerShell' @{ command = $cmd } $agentRepo }
+Assert-Decision 'gh from PowerShell is denied' $true (AgentPwsh 'gh pr list')
+Assert-Decision 'gh.exe by full path from PowerShell is denied' $true (AgentPwsh "& 'C:\Program Files\GitHub CLI\gh.exe' pr create --fill")
+Assert-Decision 'git commit from PowerShell is denied' $true (AgentPwsh 'git commit -m "x"')
+Assert-Decision 'git -C dir merge from PowerShell is denied' $true (AgentPwsh 'git -C src merge origin/main')
+Assert-Decision 'git status from PowerShell is allowed' $false (AgentPwsh 'git status --short')
+Assert-Decision 'reading a file named gh.txt from PowerShell is allowed' $false (AgentPwsh 'Get-Content gh.txt')
+Assert-Decision 'reading .git/COMMIT_EDITMSG from PowerShell is allowed' $false (AgentPwsh 'Get-Content .git/COMMIT_EDITMSG')
+Assert-Decision 'the same gh from Bash is allowed' $false (Invoke-Guard 'Bash' @{ command = 'gh pr list' } $agentRepo)
+Assert-Decision 'gh from PowerShell without the identity is allowed' $false (Invoke-Guard 'PowerShell' @{ command = 'gh pr list' })
+
 Write-Host 'Ordinary work'
 Assert-Decision 'an ordinary PR comment is allowed' $false (Bash 'gh pr comment 12 --body "Ready for review."')
 Assert-Decision 'merging is not this hook''s business (yet)' $false (Bash 'gh pr merge 12 --merge --admin')
 Assert-Decision 'git commands are untouched' $false (Bash 'git merge origin/main')
 
+Remove-Item -LiteralPath $scratch -Recurse -Force
 Write-Host ''
 Write-Host "$($script:Ran - $script:Failures)/$($script:Ran) passed"
 if ($script:Failures -gt 0) { exit 1 }

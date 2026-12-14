@@ -99,10 +99,10 @@ git -C $repo config rails.agentApp.id 123
 git -C $repo config rails.agentApp.login "evil'; touch pwned; '[bot]"
 git -C $repo config rails.agentApp.userId 42
 Assert-True 'writes nothing when the recorded login is not a bot login' ((Invoke-SessionStart) -eq '')
-git -C $repo config rails.agentApp.login 'mckruz-agent[bot]'
+git -C $repo config rails.agentApp.login 'example-agent[bot]'
 $written = Invoke-SessionStart
 Assert-True 'puts its gh first on PATH and names the real gh' ($written -match 'RAILS_REAL_GH=' -and $written -match 'agent-identity/shims')
-Assert-True 'commits as the bot''s noreply address' ($written -match "GIT_AUTHOR_EMAIL='42\+mckruz-agent\[bot\]@users\.noreply\.github\.com'")
+Assert-True 'commits as the bot''s noreply address' ($written -match "GIT_AUTHOR_EMAIL='42\+example-agent\[bot\]@users\.noreply\.github\.com'")
 $resolved = sh -c ". '$($envFile -replace '\\', '/')'; command -v gh"
 Assert-True 'after the env file runs, gh is the wrapper' ($resolved -match 'agent-identity/shims/gh$')
 
@@ -120,6 +120,56 @@ sh $ghWrapper pr list 2>$null | Out-Null
 $code = $LASTEXITCODE
 Pop-Location
 Assert-True 'with no real gh named it fails' ($code -ne 0)
+
+Write-Host 'A session started from an agent command never takes a shim for the real gh'
+$shimDir = Split-Path -Parent $ghWrapper
+$env:PATH = "$shimDir$sep$env:PATH"
+$written = Invoke-SessionStart
+Assert-True 'with a shims folder first on PATH, the recorded real gh is not a shim' ($written -match 'RAILS_REAL_GH=' -and $written -notmatch "RAILS_REAL_GH='[^']*agent-identity[/\\]shims")
+$env:RAILS_REAL_GH = (Join-Path $fakeBin 'gh')
+$written = Invoke-SessionStart
+Assert-True 'an inherited real gh is kept' ($written -match "RAILS_REAL_GH='[^']*fakebin[/\\]gh'")
+$env:RAILS_REAL_GH = $ghWrapper
+$written = Invoke-SessionStart
+Assert-True 'an inherited shim is not' ($written -notmatch "RAILS_REAL_GH='[^']*agent-identity[/\\]shims")
+Push-Location $repo
+$err = (sh $ghWrapper pr list 2>&1) -join "`n"
+$code = $LASTEXITCODE
+Pop-Location
+Assert-True 'the wrapper refuses a RAILS_REAL_GH that is itself' ($code -ne 0 -and $err -match 'names a shim')
+Remove-Item Env:RAILS_REAL_GH
+$env:PATH = ($env:PATH -split [regex]::Escape($sep) | Where-Object { $_ -ne $shimDir }) -join $sep
+
+Write-Host 'The token cache (Windows: the cache is DPAPI-encrypted)'
+if ($IsWindows) {
+  $keyFile = Join-Path $root 'key.dpapi'
+  Set-Content -LiteralPath $keyFile -Value 'not a key'  # so a token can come only from the cache
+  git -C $repo config rails.agentApp.keyFile $keyFile
+  git -C $repo remote add origin https://github.com/o/r.git
+  $cacheFile = Join-Path $root 'agent-app-123-o-r.token.dpapi'
+  function Set-Cache([string]$path, [hashtable]$record) {
+    ConvertTo-SecureString ($record | ConvertTo-Json -Compress) -AsPlainText -Force | ConvertFrom-SecureString | Set-Content -LiteralPath $path -NoNewline
+  }
+  function Get-CachedToken {
+    Push-Location $repo
+    try { return (pwsh -NoProfile -NonInteractive -File (Join-Path $identity 'agent-token.ps1') -Mode token 2>$null) } finally { Pop-Location }
+  }
+  $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+  Set-Cache $cacheFile @{ token = 'cached-token'; expires_unix = $now + 3000 }
+  Assert-True 'a live cached token for this repository is reused' ((Get-CachedToken) -eq 'cached-token')
+  Set-Cache $cacheFile @{ token = 'cached-token'; expires_unix = $now - 60 }
+  Assert-True 'an expired cached token is not used' (-not (Get-CachedToken))
+  Set-Cache $cacheFile @{ token = 'cached-token'; expires_at = [DateTime]::UtcNow.AddMinutes(50).ToString('o') }
+  Assert-True 'a cache entry without unix expiry is not used' (-not (Get-CachedToken))
+  Remove-Item -LiteralPath $cacheFile -ErrorAction SilentlyContinue
+  Set-Cache (Join-Path $root 'agent-app-123-o-other.token.dpapi') @{ token = 'other-repo-token'; expires_unix = $now + 3000 }
+  Assert-True 'another repository''s cached token is not used' (-not (Get-CachedToken))
+  Set-Cache $cacheFile @{ token = 'cached-token'; expires_unix = $now + 3000 }
+  Invoke-Helper erase | Out-Null
+  Assert-True 'erase (git saw the token refused) drops the cached token' (-not (Test-Path -LiteralPath $cacheFile))
+} else {
+  Write-Host '  SKIP  not Windows'
+}
 
 Remove-Item Env:CLAUDE_ENV_FILE, Env:CLAUDECODE -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
