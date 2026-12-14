@@ -54,7 +54,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: CLAUDE.md budget and standing-rule pointers
+      - name: Rails script tests, CLAUDE.md budget and standing-rule pointers
         run: |
           node --test .github/scripts/tests/*.test.mjs
           node .github/scripts/check-claude-md-budget.mjs

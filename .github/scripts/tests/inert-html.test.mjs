@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isInertHtml } from '../inert-html.mjs';
 
-const added = (...lines) => lines.map((l) => `+${l}`).join('\n');
+const added = (...lines) => lines.join('\n');
 
 test('ordinary docs markup is inert', () => {
   assert.equal(isInertHtml(added(
@@ -73,6 +73,13 @@ test('a tag left open at the end of the added lines is not inert', () => {
 test('a tag split across added lines is still read whole', () => {
   assert.equal(isInertHtml(added('<img src="x.png"', '  onerror="steal()">')), false);
   assert.equal(isInertHtml(added('<img src="x.png"', '  alt="ok">')), true);
+});
+
+test('a tag closed on a line outside the change, or an attribute fragment, is not inert', () => {
+  // Deleting `">` or `"` from the middle of a tag changes how the rest of the line is read.
+  assert.equal(isInertHtml(added('">')), false);
+  assert.equal(isInertHtml(added('  title="x"')), false);
+  assert.equal(isInertHtml(added('-->')), false);
 });
 
 test('a quoted ">" inside an attribute does not end the tag early', () => {

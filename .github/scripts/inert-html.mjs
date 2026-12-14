@@ -1,9 +1,9 @@
-// inert-html.mjs — can the HTML a change adds run anything? Used by tier-rules.mjs (#987): docs-site
-// HTML is tier 0 only when every line it adds is inert.
+// inert-html.mjs — can these lines of HTML run anything? Used by tier-rules.mjs (#987): docs-site
+// HTML is tier 0 only when every line a change adds or deletes is inert.
 //
 // An allowlist, not a denylist. A list of bad patterns misses the next spelling (`<img/onerror=…>`,
 // `&#106;avascript:`, `<meta http-equiv=refresh>`), and a miss here lets a change skip Matt's
-// review. So every tag and attribute the added lines contain must be a known-inert one, every link
+// review. So every tag and attribute the lines contain must be a known-inert one, every link
 // must use a known-safe scheme, and anything the parser cannot account for (a tag left open or
 // continued from an unchanged line) counts as not inert. A false "not inert" costs one tier-1 read;
 // a false "inert" costs an unreviewed script on the published docs site.
@@ -25,13 +25,12 @@ const SAFE_SCHEMES = ['http:', 'https:', 'mailto:'];
 
 const TAG = /<\/?([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
 const ATTRIBUTE = /([^\s"'=<>/]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?/g;
-// What is left once every whole tag is removed must not hold the start of another one. This also
-// rejects comments (`<!`): browsers end a comment at `--!>` as well as `-->`, so stripping comments
-// with a pattern would hide whatever a browser reads after the early end.
-const STRAY_TAG_START = /<[a-zA-Z/!?]/;
-// Once whole tags are removed, a line holding an `=` and then a `>` continues a tag opened on a
-// line this change did not add, so its attributes cannot be read here.
-const TAG_CONTINUATION = /^[^<]*=[^<]*>/;
+// Once every whole tag is removed, what is left must be plain text. A leftover `<` or `>` is part
+// of a tag this text does not hold in full (opened or closed on a line outside the change), and a
+// leftover `="` or `='` is an attribute of one; neither can be judged here. This also rejects
+// comments (`<!`): browsers end a comment at `--!>` as well as `-->`, so stripping comments with a
+// pattern would hide whatever a browser reads after the early end.
+const UNACCOUNTED = /[<>]|=\s*["']/;
 // CSS that can reach a script or a URL fetch.
 const ACTIVE_STYLE = /expression\s*\(|javascript:|vbscript:|url\s*\(/i;
 
@@ -69,17 +68,13 @@ function isInertTag(name, attributeText) {
 }
 
 /**
- * True when the added HTML (added lines joined by newlines, with or without their `+` markers)
- * contains only inert tags, attributes and link schemes.
+ * True when the HTML lines (joined by newlines, without the diff's `+`/`-` markers) contain only
+ * inert tags, attributes and link schemes, and nothing they cannot account for.
  */
-export function isInertHtml(addedText) {
-  // Drop the diff's `+` markers, or a tag split over two added lines reads `+` as an attribute.
-  const text = addedText.split('\n').map((line) => line.replace(/^\+/, '')).join('\n');
+export function isInertHtml(text) {
   for (const m of text.matchAll(TAG)) {
     if (!isInertTag(m[1], m[2])) return false;
   }
-  // Whole tags (a tag split over added lines included) are accounted for; judge what is left.
-  const rest = text.replace(TAG, '');
-  if (STRAY_TAG_START.test(rest)) return false;
-  return !rest.split('\n').some((line) => TAG_CONTINUATION.test(line));
+  // Whole tags (a tag split over several lines included) are accounted for; judge what is left.
+  return !UNACCOUNTED.test(text.replace(TAG, ''));
 }

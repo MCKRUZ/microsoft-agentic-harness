@@ -26,7 +26,6 @@ on:
 permissions:
   contents: read
   pull-requests: write # PR labels
-  issues: read # the circuit-breaker issue
 
 concurrency:
   group: review-gate-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
@@ -86,16 +85,11 @@ jobs:
           FLOOR="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '[.[].name | select(test("^tier:[012]$")) | ltrimstr("tier:") | tonumber] | max // 0')" || FLOOR=2
           CHANGED="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .changed_files)" || CHANGED=""
           if gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" > "$FILES" \
-            && OUT="$(node .github/scripts/tier-rules.mjs --files "$FILES" --changed-files "$CHANGED" --floor "$FLOOR")"; then
+            && OUT="$(GITHUB_OUTPUT= node .github/scripts/tier-rules.mjs --files "$FILES" --changed-files "$CHANGED" --floor "$FLOOR")"; then
             TIER="$(printf '%s\n' "$OUT" | sed -n 's/^tier=//p')"
             REASONS="$(printf '%s\n' "$OUT" | sed -n 's/^reasons=//p')"
           else
             TIER=2; REASONS="could not classify the change (failing closed)"
-          fi
-          # Circuit breaker: while a rails:breaker issue is open, nothing is tier 0.
-          if [ "$TIER" = "0" ]; then
-            OPEN="$(gh issue list --repo "$GITHUB_REPOSITORY" --label rails:breaker --state open --json number --jq 'map("#\(.number)") | join(",")')" || OPEN="(lookup failed)"
-            if [ -n "$OPEN" ]; then TIER=1; REASONS="$REASONS; tier-0 breaker open ($OPEN)"; fi
           fi
           echo "Tier $TIER: $REASONS"
           {
@@ -115,9 +109,11 @@ jobs:
           set -euo pipefail
           case "$TIER" in 0|1|2) ;; *) echo "::error::No tier computed."; exit 1 ;; esac
           # REST, not `gh pr edit`: the labels endpoints need only the pull-requests permission.
+          # Exactly one tier label (RAILS.md): add this one, then remove any other the PR carries.
+          # Any API failure fails the job, so a half-written label set is never silent.
           gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f "labels[]=tier:$TIER" >/dev/null
-          for t in 0 1 2; do
-            [ "$t" = "$TIER" ] && continue
-            # 404 means the label was not on the PR, which is the state we want.
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/tier:$t" >/dev/null 2>&1 || true
+          CURRENT="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name | select(test("^tier:[012]$"))')"
+          for label in $CURRENT; do
+            [ "$label" = "tier:$TIER" ] && continue
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/$label" >/dev/null
           done

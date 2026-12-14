@@ -3,7 +3,15 @@
 // Run: node --test .github/scripts/tests/*.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, normalizeFiles, isGated, isPlainDocPath } from '../tier-rules.mjs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { classify, normalizeFiles, isGated, isPlainDocPath, parseArgs } from '../tier-rules.mjs';
+
+const SCRIPT = fileURLToPath(new URL('../tier-rules.mjs', import.meta.url));
+const CODEOWNERS = fileURLToPath(new URL('../../CODEOWNERS', import.meta.url));
 
 // One record shaped like GitHub's `pulls/{n}/files` response.
 const api = (filename, over = {}) => ({ filename, status: 'modified', additions: 3, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b', ...over });
@@ -51,13 +59,37 @@ test('docs-site HTML that adds something executable is not plain docs', () => {
 });
 
 test('HTML that GitHub sent no patch for is not plain docs (unread is never safe)', () => {
-  const rec = api('documentation/onboarding/chapter-01.html');
-  delete rec.patch;
-  assert.equal(tierOf([rec]), 1);
+  const { patch, ...withoutPatch } = api('documentation/onboarding/chapter-01.html');
+  assert.equal(tierOf([withoutPatch]), 1);
+  assert.equal(tierOf([{ filename: 'documentation/old.html', status: 'removed', additions: 0, deletions: 40 }]), 1);
 });
 
-test('a removed docs-site HTML file needs no patch to stay tier 0', () => {
-  assert.equal(tierOf([{ filename: 'documentation/old.html', status: 'removed', additions: 0, deletions: 40 }]), 0);
+test('deleted docs HTML lines count: removing comment markers can switch on a script', () => {
+  const p = 'documentation/onboarding/chapter-01.html';
+  assert.equal(tierOf([api(p, { patch: '@@ -1,3 +1,1 @@\n-<!--\n <script src="x.js"></script>\n-->' })]), 1);
+  assert.equal(tierOf([api(p, { patch: '@@ -1 +1 @@\n-<p>old</p>\n+<p>new</p>' })]), 0);
+});
+
+test('a removed docs page of inert HTML stays tier 0', () => {
+  assert.equal(tierOf([{ filename: 'documentation/old.html', status: 'removed', patch: '@@ -1 +0,0 @@\n-<p>gone</p>' }]), 0);
+});
+
+test('path checks ignore case: on Windows these are the gated folders', () => {
+  for (const p of ['.Claude/Hooks/x.ps1', 'Scripts/Rails/run-gates.sh', '.GitHub/workflows/ci.yml', '.Claude/Settings.json', 'Claude.md']) {
+    assert.equal(tierOf([api(p)]), 2, p);
+  }
+  assert.equal(tierOf([api('.Claude/Rules/x.md')]), 1);
+});
+
+test('every CODEOWNERS path is gated, so the two lists cannot drift apart', () => {
+  const patterns = readFileSync(CODEOWNERS, 'utf8').split('\n')
+    .map((l) => l.trim().split(/\s+/)[0])
+    .filter((p) => p && !p.startsWith('#') && p !== '*');
+  assert.ok(patterns.length >= 10, `read ${patterns.length} CODEOWNERS paths`);
+  for (const pattern of patterns) {
+    const sample = pattern.replace(/^\*\*\//, 'src/Content/').replace(/^\//, '').replace(/\/$/, '/x.cs');
+    assert.equal(isGated(sample), true, `${pattern} -> ${sample}`);
+  }
 });
 
 test('the published OpenAPI contract is not plain docs', () => {
@@ -151,7 +183,37 @@ test('a record without a filename is rejected, so the caller fails closed', () =
 });
 
 test('isPlainDocPath treats non-docs-site Markdown as docs and other files as not', () => {
-  assert.equal(isPlainDocPath('README.md', ''), true);
-  assert.equal(isPlainDocPath('LICENSE', ''), false);
-  assert.equal(isPlainDocPath('docs/x.html', ''), false);
+  const text = { addedText: '', deletedText: '' };
+  assert.equal(isPlainDocPath('README.md', text), true);
+  assert.equal(isPlainDocPath('LICENSE', text), false);
+  assert.equal(isPlainDocPath('docs/x.html', text), false);
+});
+
+test('parseArgs refuses an empty or non-numeric count, so a failed lookup never reads as 0', () => {
+  assert.throws(() => parseArgs(['--files', 'f.json', '--changed-files', '']), /changed-files/);
+  assert.throws(() => parseArgs(['--files', 'f.json', '--changed-files', 'x']), /changed-files/);
+  assert.throws(() => parseArgs(['--files', 'f.json']), /changed-files/);
+  assert.throws(() => parseArgs(['--files', 'f.json', '--changed-files', '3', '--floor', '']), /floor/);
+  assert.throws(() => parseArgs(['--changed-files', '3']), /files/);
+  assert.deepEqual(parseArgs(['--files', 'f.json', '--changed-files', '3']), { files: 'f.json', changedFiles: 3, floor: 0 });
+});
+
+function runCli(records, ...args) {
+  const dir = mkdtempSync(join(tmpdir(), 'tier-rules-'));
+  const file = join(dir, 'files.json');
+  writeFileSync(file, JSON.stringify(records));
+  const env = { ...process.env, GITHUB_OUTPUT: '' };
+  try {
+    return { code: 0, out: execFileSync(process.execPath, [SCRIPT, '--files', file, ...args], { encoding: 'utf8', env, stdio: 'pipe' }) };
+  } catch (err) {
+    return { code: err.status, out: err.stdout };
+  }
+}
+
+test('the CLI prints the tier and fails with exit 2 on bad input (the workflow then uses tier 2)', () => {
+  assert.match(runCli([[api('README.md')]], '--changed-files', '1').out, /^tier=0$/m);
+  assert.match(runCli([[api('README.md')]], '--changed-files', '5000').out, /^tier=2$/m);
+  assert.match(runCli([[api('README.md')]], '--changed-files', '1', '--floor', '1').out, /^tier=1$/m);
+  assert.equal(runCli([[api('README.md')]], '--changed-files', '').code, 2);
+  assert.equal(runCli([[{ status: 'modified' }]], '--changed-files', '1').code, 2);
 });

@@ -36,13 +36,15 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { isInertHtml } from './inert-html.mjs';
 
+// Every comparison below is case-insensitive: on Windows, where this repo is developed,
+// `.Claude/Hooks/x.ps1` is the hooks folder. The prefixes and folder names are the CODEOWNERS paths
+// (a test holds the two lists together); the file names and `.env*` are the crew's always-critical
+// additions, and `Authentication/`, `Authorization/` the repo's other spellings of `Auth/`.
 const GATED_PREFIXES = ['.github/', '.claude/hooks/', 'scripts/rails/', 'infra/'];
-// Compared case-insensitively against the file's own name.
 const GATED_NAMES = ['claude.md', 'claude.local.md', 'agents.md', 'codeowners', '.gitmodules'];
-const GATED_NAME_PATTERNS = [/^\.claude\/settings[^/]*\.json$/i, /(^|\/)\.env[^/]*$/i];
-// Directory names, compared case-insensitively: the repo has both `Auth/` and `auth/`, plus
-// `Authentication/` and `Authorization/`. Keep in step with .github/CODEOWNERS. Not applied under
-// documentation/: `documentation/security/` is the security guide, not security code.
+const GATED_NAME_PATTERNS = [/^\.claude\/settings[^/]*\.json$/, /(^|\/)\.env[^/]*$/];
+// Directory names. Not applied under documentation/: `documentation/security/` is the security
+// guide, not security code.
 const GATED_SEGMENTS = ['auth', 'authentication', 'authorization', 'identity', 'security', 'securityattributes', 'migrations'];
 
 // Markdown here instructs an agent or ships as code, so it is never "plain docs" (crew NEVER_DOCS).
@@ -53,14 +55,16 @@ const NEVER_DOCS_NAMES = ['agent.md', 'skill.md', 'review.md'];
 const NEVER_DOCS_NAME_FRAGMENTS = ['prompt', 'instructions'];
 
 // Published to GitHub Pages as-is. Scripts, styles and data files are not plain docs; HTML is,
-// when every line the change adds to it is inert (inert-html.mjs).
+// when every line the change adds AND every line it deletes is inert (inert-html.mjs). Deleted
+// lines count because deleting the `<!--` around an existing `<script>` switches the script on.
 const DOCS_SITE_EXTENSIONS = ['.md', '.html', '.png', '.jpg', '.jpeg', '.gif', '.webp'];
 
-const fileName = (path) => path.split('/').at(-1).toLowerCase();
-const directories = (path) => path.split('/').slice(0, -1).map((s) => s.toLowerCase());
+const fileName = (path) => path.split('/').at(-1);
+const directories = (path) => path.split('/').slice(0, -1);
 
 /** True when a change to this path needs tier 2. */
-export function isGated(path) {
+export function isGated(original) {
+  const path = original.toLowerCase();
   if (GATED_PREFIXES.some((p) => path.startsWith(p))) return true;
   if (GATED_NAMES.includes(fileName(path))) return true;
   if (GATED_NAME_PATTERNS.some((re) => re.test(path))) return true;
@@ -68,7 +72,8 @@ export function isGated(path) {
   return directories(path).some((s) => GATED_SEGMENTS.includes(s));
 }
 
-function isNeverDocs(path) {
+function isNeverDocs(original) {
+  const path = original.toLowerCase();
   const name = fileName(path);
   if (NEVER_DOCS_PREFIXES.some((p) => path.startsWith(p))) return true;
   if (NEVER_DOCS_NAMES.includes(name)) return true;
@@ -76,19 +81,24 @@ function isNeverDocs(path) {
   return directories(path).some((s) => NEVER_DOCS_SEGMENTS.includes(s));
 }
 
-/** True when this one path, with these added lines, is plain documentation. */
-export function isPlainDocPath(path, addedText) {
-  if (isNeverDocs(path)) return false;
+/**
+ * True when this one path is plain documentation, given the lines the change adds and deletes
+ * (null when GitHub sent no patch).
+ */
+export function isPlainDocPath(original, { addedText, deletedText }) {
+  if (isNeverDocs(original)) return false;
+  const path = original.toLowerCase();
   const name = fileName(path);
   if (!path.startsWith('documentation/')) return name.endsWith('.md');
   if (!DOCS_SITE_EXTENSIONS.some((e) => name.endsWith(e))) return false;
   if (!name.endsWith('.html')) return true;
   // GitHub omits the patch for very large files: unread HTML is never plain docs.
-  return addedText !== null && isInertHtml(addedText);
+  if (addedText === null || deletedText === null) return false;
+  return isInertHtml(addedText) && isInertHtml(deletedText);
 }
 
 function isPlainDoc(file) {
-  return file.paths.every((p) => isPlainDocPath(p, file.addedText));
+  return file.paths.every((p) => isPlainDocPath(p, file));
 }
 
 function summarise(label, paths) {
@@ -97,11 +107,11 @@ function summarise(label, paths) {
 }
 
 function tier2Reasons(files, { truncated }) {
-  const reasons = [];
-  const gated = files.flatMap((f) => f.paths).filter(isGated);
-  if (gated.length) reasons.push(summarise('gated path', [...new Set(gated)]));
-  if (truncated) reasons.push('GitHub cut the changed-file list short');
-  return reasons;
+  const gated = [...new Set(files.flatMap((f) => f.paths).filter(isGated))];
+  return [
+    gated.length ? summarise('gated path', gated) : null,
+    truncated ? 'GitHub cut the changed-file list short' : null,
+  ].filter(Boolean);
 }
 
 /**
@@ -125,34 +135,34 @@ function computeTier(files, opts) {
   return { tier: 0, reasons: [files.length ? 'plain documentation only' : 'no changed files'] };
 }
 
-function addedLines(patch) {
+function patchLines(patch, marker) {
   if (typeof patch !== 'string') return null;
-  return patch.split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).join('\n');
+  return patch.split('\n').filter((l) => l.startsWith(marker)).map((l) => l.slice(1)).join('\n');
 }
 
 /**
  * Turns GitHub's `pulls/{n}/files` records (one page, or the array of pages that
- * `gh api --paginate --slurp` prints) into { paths, status, addedText }.
+ * `gh api --paginate --slurp` prints) into { paths, status, addedText, deletedText }.
  * `paths` holds the old name of a renamed or copied file as well as the new one.
- * `addedText` is null when GitHub sent no patch (binary, or too large to show).
+ * The texts are null when GitHub sent no patch (binary, or too large to show); unread HTML is
+ * never plain docs. A removed file is judged by its deleted lines like any other change.
  */
 export function normalizeFiles(apiFiles) {
   return apiFiles.flat().map((f) => {
     if (typeof f?.filename !== 'string') throw new Error('a file record has no filename');
     const paths = f.previous_filename ? [f.filename, f.previous_filename] : [f.filename];
-    return { paths, status: f.status, addedText: f.status === 'removed' ? '' : addedLines(f.patch) };
+    return { paths, status: f.status, addedText: patchLines(f.patch, '+'), deletedText: patchLines(f.patch, '-') };
   });
 }
 
-function parseArgs(argv) {
-  const opts = { floor: '0' };
-  for (let i = 0; i < argv.length; i += 2) opts[argv[i].replace(/^--/, '')] = argv[i + 1];
+/** Strict: an empty or non-numeric value is an error, never 0, so a failed lookup fails closed. */
+export function parseArgs(argv) {
+  const pairs = argv.flatMap((arg, i) => (i % 2 === 0 ? [[arg.replace(/^--/, ''), argv[i + 1]]] : []));
+  const opts = { floor: '0', ...Object.fromEntries(pairs) };
   if (!opts.files) throw new Error('missing --files');
-  const changedFiles = Number(opts['changed-files']);
-  if (!Number.isInteger(changedFiles) || changedFiles < 0) throw new Error('missing or bad --changed-files');
-  const floor = Number(opts.floor);
-  if (![0, 1, 2].includes(floor)) throw new Error('--floor must be 0, 1 or 2');
-  return { files: opts.files, changedFiles, floor };
+  if (!/^\d+$/.test(opts['changed-files'] ?? '')) throw new Error('missing or bad --changed-files');
+  if (!/^[012]$/.test(opts.floor ?? '')) throw new Error('--floor must be 0, 1 or 2');
+  return { files: opts.files, changedFiles: Number(opts['changed-files']), floor: Number(opts.floor) };
 }
 
 function main(argv) {

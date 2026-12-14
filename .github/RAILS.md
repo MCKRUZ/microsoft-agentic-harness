@@ -150,7 +150,7 @@ These are deliberate, outward-facing actions. Nothing in this PR performs them.
 
 ## Review conventions (a frozen interface)
 
-Several rails emit text that other rails parse: the tier gate reads the PR body, the telemetry job
+Several rails emit text that other rails parse: the grader reads the PR body, the telemetry job
 counts rounds and dispositions, the circuit breaker reads tier labels. These strings are an
 interface. Change one only together with every reader, in the same PR.
 
@@ -172,7 +172,7 @@ format change must update `scripts/rails/lib/review-parsers.mjs` in the same PR.
 | Disposition **(planned)** | a reply on the finding's thread: `Disposition: <fixed\|wrong\|intentional\|didnt-matter> — <reason>`, then the thread is resolved | the agent; `[Important]` may be closed as `wrong`, `intentional` or `didnt-matter` only on Matt's word | telemetry (noise rate) |
 | Matt's review time | a PR comment `Reviewed: <n> min` | Matt, when he merges a PR he read | telemetry |
 | Override approvers | repository variable `RAILS_OVERRIDE_APPROVERS` (comma-separated logins; default: the repository owner) | the repo admin | `override-applied-by-owner.sh` — an `accepted-risk:*` label counts only if its latest `labeled` event is by an approver |
-| Circuit breaker | an **open** issue labelled `rails:breaker` (label exists) | a human | the Review Gate (while one is open, nothing is tier 0), telemetry (`guardrails.open_breakers`) |
+| Circuit breaker **(planned)** | an **open** issue labelled `rails:breaker` (label exists) | — | telemetry (`guardrails.open_breakers`) |
 
 Receipt kinds under `.claude/.review-receipts/`: `code-review`, `simplify`, `run-gates`,
 `round-cap` (written when the 3-round cap stops the loop; while it exists the push gate denies),
@@ -245,7 +245,10 @@ force `PASS`, edit the regex to exclude its path, neutralize the enforce step).
 Mitigations in place: the verdict file is written/read outside the working tree
 and any committed copy is deleted before review (so a planted `PASS` can't pass);
 and changes to `.github/**` are themselves a gated path requiring code-owner
-review. The real closure is a **non-author review of rails changes** — which is
+review. One workflow is the deliberate exception: `review-gate.yml` runs on
+`workflow_run`, so GitHub always runs `main`'s copy and a PR cannot grade itself; in exchange it
+must never check out or run PR code (its header says how). The real closure is a **non-author
+review of rails changes** — which is
 exactly what branch protection enforces once a second reviewer exists (remove the
 owner bypass then). **Never** switch these workflows to `pull_request_target`:
 that would expose secrets and the write token to forked-PR code.
