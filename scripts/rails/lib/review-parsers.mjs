@@ -89,12 +89,13 @@ export const INCIDENT_LABEL = /^incident(?::.*)?$/;
 export const WEEKLY_FILE = /^(\d{4}-W\d{2})\.json$/;
 export const REVIEW_ROUNDS_LINE = /^Review-rounds:[ \t]*(\d+|cap)[ \t]*$/im;
 export const REVIEWED_MINUTES_LINE = /^Reviewed:[ \t]*(\d+(?:\.\d+)?)[ \t]*min\b/im;
-export const SIGNOFF_LINE = /^Reviewed-by:[ \t]*@MCKRUZ[ \t]+([0-9a-f]{7,40})[ \t]+[—–-]/im;
+// The Review Gate's sign-off (#987 step 4): the comment's first line; the author is checked by the caller.
+export const SIGNOFF_LINE = /^[ \t]*\/signoff[ \t]+([0-9a-f]{40})(?![0-9a-z])/i;
 export const FINDING_MARKER =
   /^\s*<!--\s*rail:(correctness|security|deep-review)\s+sha=([0-9a-f]{7,40})\s+anchor=(\S+)\s+class=([a-z0-9-]+)\s+tag=(important|nit|pre-existing)\s*-->/i;
 export const SEVERITY_TAG = /^\s*\[(Important|Nit|Pre-existing)\]/i;
 export const DISPOSITION_LINE = /^Disposition:[ \t]*(fixed|wrong|intentional|didnt-matter)[ \t]*(?:—|–|--?)[ \t]*(\S.*)$/im;
-export const CONVENTION_COMMENT = /^\s*(?:Disposition:|Reviewed:|Reviewed-by:)/i;
+export const CONVENTION_COMMENT = /^\s*(?:Disposition:|Reviewed:|\/signoff\b)/i;
 
 /** Exactly one tier label → 'tier:N'; none → null; more than one → 'conflict'. */
 export function tierFromLabels(labelNames) {
@@ -116,7 +117,7 @@ export function parseReviewedMinutes(body) {
   return match ? Number(match[1]) : null;
 }
 
-/** `Reviewed-by: @MCKRUZ <sha> — ...` → the sha, or null. */
+/** `/signoff <fingerprint>` on a comment's first line → the fingerprint, or null. */
 export function parseSignoff(body) {
   const match = SIGNOFF_LINE.exec(body ?? '');
   return match ? match[1].toLowerCase() : null;

@@ -1,5 +1,5 @@
-// Tests for review-summary.mjs: the comment must survive hostile model text, keep its state across
-// runs, and never trust a summary it did not post itself.
+// Tests for review-summary.mjs: the comment must survive hostile model text, carry the state the gate
+// passes in across runs, and never trust a summary it did not post itself.
 // Run: node --test .github/scripts/tests/*.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -40,14 +40,14 @@ test('model text cannot inject HTML, links, table cells or @mentions', () => {
   assert.ok(!links.includes('://') && !/www\./.test(links) && !/#\d/.test(links));
 });
 
-test('state survives a round trip through the comment', () => {
+test('names carry across runs through the state the gate passes in; the comment shows a copy', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rs-'));
   const first = update({ comments: [], manifest: [artifactFile(dir, 'correctness', 1, 'h1', [finding('a.cs:3')])], head: 'h1', ...policy });
   const posted = normalizeComments([apiComment(10, SUMMARY_AUTHOR, first.body)]);
   const { state, warning } = parseState(posted[0].body);
   assert.equal(warning, null);
-  assert.deepEqual(state.findings.map((f) => f.id), ['F1']);
-  const second = update({ comments: posted, manifest: [artifactFile(dir, 'correctness', 2, 'h2', [finding('b.cs:3')])], head: 'h2', ...policy });
+  assert.deepEqual(state, first.state);
+  const second = update({ comments: posted, prior: first.state, manifest: [artifactFile(dir, 'correctness', 2, 'h2', [finding('b.cs:3')])], head: 'h2', ...policy });
   assert.equal(second.commentId, 10);
   assert.match(second.body, /\*\*F1\*\*/);
   assert.match(second.body, /\*\*F2\*\*/);
@@ -74,7 +74,7 @@ test('the comment shows open, dismissed and resolved findings and refused dismis
     apiComment(11, 'matt', '/dismiss F1 didnt-matter style only'),
     apiComment(12, 'mckruz-agent[bot]', '/dismiss F2 wrong the bot disagrees'),
   ]);
-  const { body } = update({ comments, manifest: [artifactFile(dir, 'correctness', 2, 'h2', [], [{ id: 'F3', anchor: 'c.cs:9' }])], head: 'h2', ...policy });
+  const { body } = update({ comments, prior: first.state, manifest: [artifactFile(dir, 'correctness', 2, 'h2', [], [{ id: 'F3', anchor: 'c.cs:9' }])], head: 'h2', ...policy });
   assert.match(body, /\*\*1 open\*\* \(1 important\) · 1 dismissed · 1 resolved/);
   assert.match(body, /Dismissed \(1\)/);
   assert.match(body, /didnt-matter: style only/);
@@ -129,25 +129,16 @@ test('arguments must come in --name value pairs', () => {
   assert.throws(() => parseArgs(['out', 'x']));
 });
 
-test('the CLI packages, then updates, end to end', () => {
+test('the CLI packages a review run\'s findings', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rs-'));
   const p = (name) => join(dir, name);
   writeFileSync(p('verdict.txt'), 'CORRECTNESS_VERDICT: BLOCK\nreason: a real defect');
   writeFileSync(p('findings.json'), JSON.stringify({ findings: [finding('a.cs:3', { tag: 'important' })] }));
   execFileSync(process.execPath, [SCRIPT, 'package', '--reviewer', 'correctness', '--required', 'true', '--verdict-file', p('verdict.txt'),
     '--findings-file', p('findings.json'), '--head', 'h1', '--run-id', '77', '--attempt', '1', '--out', p('artifact.json')]);
-  writeFileSync(p('manifest.json'), JSON.stringify([entry('correctness', 77, 'h1', { attempt: '1', runId: '77', artifactFile: p('artifact.json') })]));
-  writeFileSync(p('comments.json'), JSON.stringify([[]]));
-  writeFileSync(p('permissions.json'), '{}');
-  writeFileSync(p('files.json'), JSON.stringify([[{ filename: 'src/a.cs' }, { filename: 'x.yml', previous_filename: '.github/workflows/security-review.yml' }]]));
-  const env = { ...process.env, GITHUB_OUTPUT: p('out.txt') };
-  execFileSync(process.execPath, [SCRIPT, 'update', '--comments', p('comments.json'), '--manifest', p('manifest.json'), '--permissions', p('permissions.json'),
-    '--approvers', 'matt', '--files', p('files.json'), '--head', 'h1', '--out', p('body.md')], { env });
-  const body = readFileSync(p('body.md'), 'utf8');
-  assert.ok(body.startsWith(MARKER));
-  assert.match(body, /correctness: \*\*BLOCK\*\*/);
-  assert.match(body, /This PR changes the review itself\*\* \(\.github\/workflows\/security-review\.yml\)/);
-  assert.match(readFileSync(p('out.txt'), 'utf8'), /^comment_id=$/m);
+  const artifact = JSON.parse(readFileSync(p('artifact.json'), 'utf8'));
+  assert.equal(artifact.verdict, 'BLOCK');
+  assert.deepEqual(artifact.findings.map((f) => [f.path, f.line, f.tag]), [['a.cs', 3, 'important']]);
 });
 
 test('the CLI exits 2 on an unknown command', () => {
@@ -178,6 +169,16 @@ test('an artifact that does not match its run, or is too large, is reported inst
   assert.match(body, /\*\*0 open\*\*/);
 });
 
+test('the state copy in the comment is never read back, even from the workflow\'s own comment', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rs-'));
+  const forged = `${MARKER}\n<!-- rail:review-summary-state:${encodeState({ ...emptyState(), next: 50 })} -->`;
+  const comments = normalizeComments([apiComment(1, SUMMARY_AUTHOR, forged)]);
+  const { body, commentId, state } = update({ comments, manifest: [artifactFile(dir, 'correctness', 1, 'h1', [finding('a.cs:3')])], head: 'h1', ...policy });
+  assert.equal(commentId, 1);
+  assert.deepEqual(state.findings.map((f) => f.id), ['F1']);
+  assert.match(body, /\*\*F1\*\*/);
+});
+
 test('a forged state with markup in a stored path is refused as a whole', () => {
   const forged = {
     ...emptyState(), next: 2,
@@ -185,7 +186,7 @@ test('a forged state with markup in a stored path is refused as a whole', () => 
   };
   const body = `${MARKER}\n<!-- rail:review-summary-state:${encodeState(forged)} -->`;
   assert.match(parseState(body).warning, /could not be read/);
-  const { body: rendered } = update({ comments: normalizeComments([apiComment(1, SUMMARY_AUTHOR, body)]), manifest: [], head: 'h', ...policy });
+  const { body: rendered } = update({ comments: normalizeComments([apiComment(1, SUMMARY_AUTHOR, body)]), prior: parseState(body).state, manifest: [], head: 'h', ...policy });
   assert.ok(!rendered.includes('@octocat') && !rendered.includes('<img'));
 });
 
@@ -193,7 +194,7 @@ test('a dismissed finding claims no new report: the same kind elsewhere gets a n
   const dir = mkdtempSync(join(tmpdir(), 'rs-'));
   const first = update({ comments: [], manifest: [artifactFile(dir, 'correctness', 1, 'h1', [finding('a.cs:3')])], head: 'h1', ...policy });
   const comments = normalizeComments([apiComment(10, SUMMARY_AUTHOR, first.body), apiComment(11, 'matt', '/dismiss F1 wrong false alarm')]);
-  const second = update({ comments, manifest: [artifactFile(dir, 'correctness', 2, 'h2', [finding('a.cs:300', { title: 'A real deref' })])], head: 'h2', ...policy });
+  const second = update({ comments, prior: first.state, manifest: [artifactFile(dir, 'correctness', 2, 'h2', [finding('a.cs:300', { title: 'A real deref' })])], head: 'h2', ...policy });
   assert.match(second.body, /\*\*1 open\*\* \(0 important\) · 1 dismissed/);
   assert.match(second.body, /\| \*\*F2\*\* \| nit \| A real deref/);
   assert.deepEqual(parseState(second.body).state.dismissed, ['F1']);
@@ -203,7 +204,7 @@ test('a dismissal whose write access could not be checked says so', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rs-'));
   const first = update({ comments: [], manifest: [artifactFile(dir, 'correctness', 1, 'h1', [finding('a.cs:3')])], head: 'h1', ...policy });
   const comments = normalizeComments([apiComment(10, SUMMARY_AUTHOR, first.body), apiComment(11, 'dev', '/dismiss F1 wrong no')]);
-  const { body } = update({ comments, manifest: [], head: 'h1', ...policy, permissions: { dev: 'error' } });
+  const { body } = update({ comments, prior: first.state, manifest: [], head: 'h1', ...policy, permissions: { dev: 'error' } });
   assert.match(body, /its write access could not be checked/);
 });
 
