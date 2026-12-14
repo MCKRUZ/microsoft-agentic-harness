@@ -63,7 +63,13 @@ Assert-Decision 'a /dismiss through curl --json is denied' $true (Bash 'curl --j
 Assert-Decision 'a /dismiss through curl --data-binary @file is denied' $true (Bash "curl --data-binary @$bodyFile https://api.github.com/repos/MCKRUZ/x/issues/12/comments")
 Assert-Decision 'a /dismiss through Invoke-RestMethod -InFile is denied' $true (Bash "Invoke-RestMethod -Method Post -Uri https://api.github.com/repos/MCKRUZ/x/issues/12/comments -InFile $bodyFile")
 Assert-Decision 'a /dismiss through the GraphQL addComment mutation is denied' $true (Bash 'gh api graphql -f query="mutation { addComment(input: {subjectId: \"X\", body: \"/dismiss F2 wrong no\"}) { clientMutationId } }"')
-Assert-Decision 'searching the comments for the summary is allowed' $false (Bash 'gh api repos/MCKRUZ/x/issues/12/comments --jq ''.[] | select(.body | contains("rail:review-summary")) | .id''')
+Assert-Decision 'a read of the comments that names the summary marker is denied (the accepted cost of failing closed)' $true (Bash 'gh api repos/MCKRUZ/x/issues/12/comments --jq ''.[] | select(.body | contains("rail:review-summary")) | .id''')
+Assert-Decision 'a /dismiss through wget --post-data is denied' $true (Bash 'wget --post-data "{\"body\":\"/dismiss F2 wrong x\"}" https://api.github.com/repos/MCKRUZ/x/issues/12/comments')
+Assert-Decision 'a /dismiss through abbreviated PowerShell parameters is denied' $true (Bash 'Invoke-RestMethod -Meth Post -Bod "{\"body\":\"/dismiss F2 wrong x\"}" -Uri https://api.github.com/repos/MCKRUZ/x/issues/12/comments')
+Assert-Decision 'a /dismiss through the irm alias is denied' $true (Bash 'irm -Meth Post -Bod "{\"body\":\"/dismiss F2 wrong x\"}" https://api.github.com/repos/MCKRUZ/x/issues/12/comments')
+Assert-Decision 'a plain gh pr view of the comments is allowed' $false (Bash 'gh pr view 12 --comments')
+Assert-Decision 'gh issue view with comments as JSON is allowed' $false (Bash 'gh issue view 12 --json comments')
+Assert-Decision 'a gh pr view chained into a comment write is denied' $true (Bash 'gh pr view 12; gh api repos/MCKRUZ/x/issues/12/comments -f body="/dismiss F2 wrong x"')
 Remove-Item -LiteralPath $bodyFile -ErrorAction SilentlyContinue
 
 Write-Host 'Ordinary work'

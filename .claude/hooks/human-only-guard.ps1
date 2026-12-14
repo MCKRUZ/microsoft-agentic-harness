@@ -45,16 +45,19 @@ function Deny([string]$reason) {
   exit 0
 }
 
-$GitHubWriteVerb = '(?i)(\bgh\b|\bcurl\b|Invoke-RestMethod|Invoke-WebRequest|api\.github\.com)'
+$GitHubWriteVerb = '(?i)(\bgh\b|\bcurl\b|\bwget\b|Invoke-RestMethod|Invoke-WebRequest|\birm\b|\biwr\b|api\.github\.com)'
 $DismissPattern = '(?i)/dismiss\s+F\d'
 $SummaryMarker = 'rail:review-summary'
-# A comment is written by `gh pr|issue comment`, or by an API call to a comments endpoint (or the
-# GraphQL addComment mutation) that sends a body. A read of the same endpoint is left alone.
+# Fail closed (Matt's call, 2026-12-13, after the third review round): any command that touches a
+# comments endpoint (or `gh pr|issue comment`, or the GraphQL comment mutations) and whose text names
+# a finding to dismiss or the summary's marker is denied, whatever tool or flags it uses. Telling a
+# read from a write by its flags missed `wget --post-data` and abbreviated PowerShell parameters. The
+# one exception is a plain `gh pr view` / `gh issue view`, which cannot write. Some harmless reads
+# that name the marker are denied too; that is the accepted cost. The hard stop arrives with the
+# agent's own identity (#987 step 5): the Review Gate already refuses any dismissal posted by a bot.
 $CommentCommand = '(?i)\bgh\s+(pr|issue)\s+comment\b'
 $CommentEndpoint = '(?i)(/comments\b|addComment|updateIssueComment)'
-# Fail closed: any method flag, body flag (spaced or attached), curl/PowerShell body or GraphQL call
-# counts as sending; only a call with none of these is treated as a read.
-$SendsBody = '(?i)(-X\s*\w+|--method[\s=]+\w+|-Method\s+\w+|\s-[fF]\S|\s-[fF]\s|--(raw-)?field|--input|\s-d\b|--data\S*|--json\b|-Body\b|-InFile\b|\bgraphql\b)'
+$PlainView = '(?i)^\s*gh\s+(pr|issue)\s+view\b[^;&|`$<>]*$'
 $DismissMessage = 'a /dismiss comment closes a review finding without a fix. Deciding a finding does not matter is Matt''s call; tell him which finding and why, and let him post it.'
 $SummaryMessage = 'the review summary comment is written only by the Review Gate workflow. Do not edit it or post a copy.'
 
@@ -106,7 +109,7 @@ if ($tool -eq 'Bash') {
   if ($command -match '(?i)/(statuses|check-runs)\b' -and $command -match '(?i)(-X\s*POST|--method\s+POST|\s-f\s|\s-F\s|--field|--raw-field|--input)') {
     Deny 'posting a commit status or check run by hand would stand in for a rail that never ran. Only the workflows publish those.'
   }
-  if ($command -match $CommentCommand -or ($command -match $CommentEndpoint -and $command -match $SendsBody)) {
+  if (($command -match $CommentCommand -or $command -match $CommentEndpoint) -and $command -notmatch $PlainView) {
     $text = $command + (Get-ReferencedFileText $command)
     if ($text -match $DismissPattern) { Deny $DismissMessage }
     if ($text -match $SummaryMarker) { Deny $SummaryMessage }
