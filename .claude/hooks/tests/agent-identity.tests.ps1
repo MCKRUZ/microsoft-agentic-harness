@@ -35,14 +35,15 @@ git init -q $repo
 $fakeBin = Join-Path $root 'fakebin'
 New-Item -ItemType Directory -Path $fakeBin -Force | Out-Null
 $calls = Join-Path $root 'fallback-calls.txt'
-# A stand-in for the human's credential manager: it records each call and answers `get`.
-Set-Content -LiteralPath (Join-Path $fakeBin 'git-credential-fake') -NoNewline -Value @"
+# A stand-in for the human's credential manager: it records each call and answers `get`. The `r is
+# stripped because this file is checked out with CRLF everywhere, and `#!/bin/sh<CR>` will not run.
+Set-Content -LiteralPath (Join-Path $fakeBin 'git-credential-fake') -NoNewline -Value (@"
 #!/bin/sh
 echo "`$1" >> '$($calls -replace '\\', '/')'
 cat > /dev/null
 [ "`$1" = get ] && printf 'username=human\npassword=human-secret\n'
 exit 0
-"@
+"@ -replace "`r", '')
 $realGhCalls = Join-Path $root 'real-gh-calls.txt'
 Set-Content -LiteralPath (Join-Path $fakeBin 'gh') -NoNewline -Value "#!/bin/sh`necho called >> '$($realGhCalls -replace '\\', '/')'`n"
 if (-not $IsWindows) { chmod +x (Join-Path $fakeBin 'git-credential-fake') (Join-Path $fakeBin 'gh') }
