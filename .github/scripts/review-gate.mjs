@@ -11,13 +11,15 @@
 // Every input is a file the workflow fetched from GitHub's API. Nothing here reads PR code.
 //
 // CLI:
-//   node review-gate.mjs evaluate --mode observe|enforce --app-id <id> --head <sha>
-//        --prior-runs runs.json --files files.json --changed-files <n> --comments comments.json
+//   node review-gate.mjs evaluate --mode observe|enforce --app-id <id> --pr <n> --head <sha>
+//        --prior-runs runs.json --memory-complete true|false --files files.json --changed-files <n> --comments comments.json
 //        --manifest manifest.json --permissions perms.json --approvers "a,b" --breakers issues.json
 //        --out-dir <dir>
 //   Writes <dir>/body.md (the summary comment) and <dir>/check.json (the check run to POST), and
 //   appends tier=<n> and comment_id=<id> to $GITHUB_OUTPUT. A missing --files, --changed-files or
-//   --breakers file means that lookup failed, and the gate fails closed for it.
+//   --breakers file means that lookup failed, and the gate fails closed for it. --memory-complete
+//   false means GitHub listed fewer of the PR's commits or force pushes than it has, so earlier runs
+//   may be missing and the tier is held at 2.
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
@@ -32,7 +34,8 @@ export const BREAKER_LABEL = 'rails:breaker';
 const STATE = /<!-- rail:review-gate-state:([A-Za-z0-9+/=]+) -->/;
 const MAX_OUTPUT = 65_000; // GitHub caps a check run's output summary and text at 65,535 characters each
 
-export const emptyGateState = () => ({ v: 1, floor: 0, summary: emptyState() });
+export const emptyGateState = (pr) => ({ v: 1, pr, floor: 0, summary: emptyState() });
+export const externalId = (pr) => `pr-${pr}`;
 
 export function encodeGateState(state) {
   const line = `<!-- rail:review-gate-state:${deflateRawSync(Buffer.from(JSON.stringify(state))).toString('base64')} -->`;
@@ -46,26 +49,32 @@ export function parseGateState(text) {
   if (!match) return null;
   try {
     const state = JSON.parse(inflateRawSync(Buffer.from(match[1], 'base64')).toString('utf8'));
-    return state?.v === 1 && [0, 1, 2].includes(state.floor) && isSummaryState(state.summary) ? state : null;
+    return state?.v === 1 && Number.isInteger(state.pr) && [0, 1, 2].includes(state.floor) && isSummaryState(state.summary) ? state : null;
   } catch {
     return null;
   }
 }
 
 /**
- * The Gate App's earlier check runs (any nesting the workflow collected) → the state to start from:
- * the newest readable run's findings and the highest floor any run holds. A run by another app or
- * under another name is ignored whatever it says. Runs of ours that cannot be read mean a bug, so
- * the floor fails closed at 2.
+ * The Gate App's earlier check runs for THIS PR (any nesting the workflow collected) → the state to
+ * start from: the newest run's findings and the highest floor any run holds. A commit can belong to
+ * several PRs, so a run counts only if both its external_id and its state name this PR; a run by
+ * another app or under another name is ignored whatever it says. One of our own runs that cannot be
+ * read is a bug in the gate, so the run stops rather than forget findings. When the workflow could
+ * not list every commit the PR has had (`complete` false), the floor is held at 2.
  */
-export function priorState(runs, appId) {
-  const mine = [runs].flat(Infinity).filter((r) => r?.app?.id === appId && r.name === CHECK_NAME && Number.isInteger(r.id));
-  const read = mine.map((r) => ({ id: r.id, state: parseGateState(r.output?.text) })).filter((r) => r.state).sort((a, b) => a.id - b.id);
-  if (read.length) return { state: { ...read.at(-1).state, floor: Math.max(...read.map((r) => r.state.floor)) }, warning: null };
-  if (!mine.length) return { state: emptyGateState(), warning: null };
+export function priorState(runs, appId, pr, { complete = true } = {}) {
+  const mine = [runs].flat(Infinity).filter((r) => r?.app?.id === appId && r.name === CHECK_NAME && Number.isInteger(r.id)
+    && r.external_id === externalId(pr));
+  const read = mine.map((r) => ({ id: r.id, state: parseGateState(r.output?.text) }));
+  const bad = read.filter((r) => !r.state);
+  if (bad.length) throw new Error(`the gate cannot read its own earlier check run${bad.length > 1 ? 's' : ''} ${bad.map((r) => r.id).join(', ')}`);
+  const ours = read.filter((r) => r.state.pr === pr).sort((a, b) => a.id - b.id);
+  const base = ours.length ? { ...ours.at(-1).state, floor: Math.max(...ours.map((r) => r.state.floor)) } : emptyGateState(pr);
+  if (complete) return { state: base, warning: null };
   return {
-    state: { ...emptyGateState(), floor: 2 },
-    warning: 'The gate could not read its earlier state, so finding names restarted and the tier is held at 2.',
+    state: { ...base, floor: 2 },
+    warning: 'GitHub listed fewer of this PR\'s commits or force pushes than it has, so earlier gate runs may be missing and the tier is held at 2.',
   };
 }
 
@@ -119,7 +128,10 @@ export function checkRun({ mode, head, tier, reasons, breakers, decision, state,
     ...warnings.map((w) => `> ${escapeText(w)}`),
     ...(mode === 'observe' ? ['_Observe mode: this check is always neutral and blocks nothing._'] : []),
   ].join('\n\n').slice(0, MAX_OUTPUT);
-  return { name: CHECK_NAME, head_sha: head, status: 'completed', conclusion, output: { title: title.slice(0, 200), summary, text: encodeGateState(state) } };
+  return {
+    name: CHECK_NAME, head_sha: head, external_id: externalId(state.pr), status: 'completed', conclusion,
+    output: { title: title.slice(0, 200), summary, text: encodeGateState(state) },
+  };
 }
 
 /** The tier, held at the floor. A failed lookup is tier 2 for this run but never raises the floor. */
@@ -133,15 +145,15 @@ function tierOf(files, changedFiles, floor) {
   }
 }
 
-export function evaluate({ mode, appId, head, priorRuns, files, changedFiles, comments, manifest, permissions, approvers, breakers, now }) {
-  const prior = priorState(priorRuns, appId);
+export function evaluate({ mode, appId, pr, head, priorRuns, memoryComplete = true, files, changedFiles, comments, manifest, permissions, approvers, breakers, now }) {
+  const prior = priorState(priorRuns, appId, pr, { complete: memoryComplete });
   const tiered = tierOf(files, changedFiles, prior.state.floor);
   const warnings = prior.warning ? [prior.warning] : [];
   const summary = update({
     comments, prior: prior.state.summary, manifest, permissions, approvers, untrusted: reviewSelfEdits(files ?? []), head, warnings, now,
   });
   const decision = decide({ tier: tiered.tier, breakers, manifest, summary: summary.state });
-  const state = { v: 1, floor: tiered.failed ? prior.state.floor : tiered.tier, summary: summary.state };
+  const state = { v: 1, pr, floor: tiered.failed ? prior.state.floor : tiered.tier, summary: summary.state };
   return {
     tier: tiered.tier, body: summary.body, commentId: summary.commentId,
     check: checkRun({ mode, head, tier: tiered.tier, reasons: tiered.reasons, breakers, decision, state, warnings }),
@@ -156,10 +168,13 @@ function main(argv) {
   const a = parseArgs(rest);
   const appId = Number(a['app-id']);
   if (!Number.isInteger(appId) || appId <= 0) throw new Error('--app-id must be the Gate App id');
+  const pr = Number(a.pr);
+  if (!Number.isInteger(pr) || pr <= 0) throw new Error('--pr must be the PR number');
+  if (!['true', 'false'].includes(a['memory-complete'])) throw new Error('--memory-complete must be true or false');
   if (!/^[0-9a-f]{40}$/.test(a.head ?? '')) throw new Error('--head must be a full commit SHA');
   if (!a['out-dir']) throw new Error('--out-dir is required');
   const result = evaluate({
-    mode: a.mode, appId, head: a.head, priorRuns: readJson(a['prior-runs']), files: optionalJson(a.files),
+    mode: a.mode, appId, pr, head: a.head, priorRuns: readJson(a['prior-runs']), memoryComplete: a['memory-complete'] === 'true', files: optionalJson(a.files),
     changedFiles: /^\d+$/.test(a['changed-files'] ?? '') ? Number(a['changed-files']) : null,
     comments: normalizeComments(readJson(a.comments)), manifest: readJson(a.manifest), permissions: readJson(a.permissions),
     approvers: String(a.approvers ?? '').split(',').map((s) => s.trim()).filter(Boolean), breakers: openBreakers(optionalJson(a.breakers)),
