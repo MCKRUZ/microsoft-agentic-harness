@@ -1521,7 +1521,7 @@
       <div class="quiz-question-block"
            data-correct="option-2c"
            data-explanation-right="Exactly. Tool calls happen inside a single turn, in the UseFunctionInvocation middleware, which the agent factory caps at 40 rounds per turn by default (AgentFramework:MaxToolRoundsPerRequest in config; the agent is told the number). MaxTurns would not help: it limits how many user messages the outer loop handles, not how many tools one turn calls. An agent that keeps hitting the cap usually needs better instructions to converge on an answer."
-           data-explanation-wrong="Not quite. The scenario describes an agent that keeps calling tools inside one turn but never produces a final answer. The limit that stops this is the per-turn tool-call cap &mdash; at most 40 rounds of tool calls by default, set by AgentFramework:MaxToolRoundsPerRequest.">
+           data-explanation-wrong="Not quite. The scenario describes an agent that keeps calling tools inside one turn but never produces a final answer. Two per-turn limits stop this, and whichever is reached first removes the tools so the agent has to answer: at most 40 rounds of tool calls by default (AgentFramework:MaxToolRoundsPerRequest) and at most 200,000 tokens by default (AgentFramework:DefaultTokenBudget).">
         <h3 class="quiz-question">2. Scenario: Your agent keeps asking for tools, round after round, and never finishes answering. Which limit stops it?</h3>
         <div class="quiz-options">
           <button class="quiz-option" data-value="option-2a" onclick="selectOption(this)">

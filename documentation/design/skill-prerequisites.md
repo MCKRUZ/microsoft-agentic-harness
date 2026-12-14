@@ -109,12 +109,14 @@ ChatClientAgent
 
 On each LLM call:
 1. Read `SkillPrerequisiteMap` from context
-2. For each skill with prerequisites, check if all prerequisites are completed via `ISkillCompletionTracker`
-3. Build a set of blocked tool names (tools belonging to skills whose prerequisites aren't met)
-4. Clone `ChatOptions`, filter `Tools` to exclude blocked tools
-5. Forward to inner client
-6. After response, scan `FunctionCallContent` in response messages for completion tool matches
-7. If a completion tool was invoked, mark the skill as completed
+2. Mark complete each skill whose completion tool the loop has just run: a completion call from the model's previous reply (remembered by this middleware) whose `FunctionResultContent` is among the tool messages that end this call's history
+3. For each skill with prerequisites, check if all prerequisites are completed via `ISkillCompletionTracker`
+4. Build a set of blocked tool names (tools belonging to skills whose prerequisites aren't met)
+5. Clone `ChatOptions`, filter `Tools` to exclude blocked tools
+6. Forward to inner client
+7. Remember the response's completion-tool calls for step 2, skipping any call to a withheld tool. Such a call is tagged by `OfferedToolsGuardMiddleware` below this middleware and answered "not available" by the tool loop's invoker instead of being run, because the tool loop above matches calls against its own, unfiltered tool list
+
+A completion tool counts only once the loop has run it; its result counts whatever it says, an error or a refusal included, except the "not available" answer a withheld tool gets in place of running. Asking for it is not enough: the tool loop does not run calls made on its last round, after the token budget is spent, or to a withheld tool. Nor is a result elsewhere in the history: a saved conversation replays an unrun call with a placeholder result, and a caller could supply one.
 
 ### Why not a MediatR behavior?
 

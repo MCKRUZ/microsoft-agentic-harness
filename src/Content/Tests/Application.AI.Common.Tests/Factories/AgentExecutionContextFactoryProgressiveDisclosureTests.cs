@@ -9,6 +9,7 @@ using Application.AI.Common.Services.Context;
 using Application.AI.Common.Services.Skills;
 using Application.AI.Common.Services.Tools;
 using Application.AI.Common.Tests.Helpers;
+using Domain.AI.Agents;
 using Domain.AI.Skills;
 using Domain.AI.Telemetry.Conventions;
 using Domain.Common.Config;
@@ -183,17 +184,18 @@ public sealed class AgentExecutionContextFactoryProgressiveDisclosureTests : IDi
     }
 
     [Fact]
-    public async Task MapToAgentContext_SkillCoveredByProvider_InstructionEndsByStatingTheToolRoundLimit()
+    public async Task MapToAgentContext_SkillCoveredByProvider_InstructionEndsByStatingTheTurnLimits()
     {
-        // The skills provider gives the agent load_skill, so it has a tool and is told its round limit. The sentence
+        // The skills provider gives the agent load_skill, so it has a tool and is told its turn limits. The sentence
         // must be in the instruction this factory returns, because that string is what it budgets and what
         // PerTurnBudgetContextProvider compares the sent instructions against; adding it later only in AgentFactory
         // makes every turn look like a provider rewrote the instructions.
         var context = await CreateFactory().MapToAgentContextAsync([MakeSkill()], new SkillAgentOptions());
 
-        var configured = new AgentFrameworkConfig().MaxToolRoundsPerRequest;
-        context.Instruction.Should().EndWith(ToolRoundLimitInstruction.For(configured));
-        context.MaxToolRounds.Should().Be(configured, "AgentFactory enforces the number the instruction states");
+        var configured = new AgentFrameworkConfig();
+        var limits = new TurnLimits(configured.MaxToolRoundsPerRequest, configured.DefaultTokenBudget);
+        context.Instruction.Should().EndWith(TurnLimitInstruction.For(limits));
+        context.TurnLimits.Should().Be(limits, "AgentFactory enforces the limits the instruction states");
     }
 
     [Fact]

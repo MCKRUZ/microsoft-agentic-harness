@@ -55,14 +55,15 @@ public sealed class FakeChatClient : IChatClient
     /// The call's arguments. Defaults to empty — pass a populated dictionary when a test needs to
     /// prove arguments specifically survive a round trip (an empty dictionary never exercises that).
     /// </param>
+    /// <param name="usage">The usage the call reports, or <see langword="null"/> for none.</param>
     public FakeChatClient EnqueueResponseWithToolCall(
-        string toolName, string callId, IDictionary<string, object?>? arguments = null)
+        string toolName, string callId, IDictionary<string, object?>? arguments = null, UsageDetails? usage = null)
     {
         var message = new ChatMessage(ChatRole.Assistant, new List<AIContent>
         {
             new FunctionCallContent(callId, toolName, arguments ?? new Dictionary<string, object?>())
         });
-        _responses.Enqueue(new ChatResponse(message));
+        _responses.Enqueue(new ChatResponse(message) { Usage = usage });
         return this;
     }
 

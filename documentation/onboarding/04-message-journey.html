@@ -249,20 +249,21 @@ skillIds = AgentDefinition.ResolveSkillIds(agentDef, request.AgentName);</code><
                                 <li>Read the skill's <code>allowed-tools</code> declaration. Resolve each one from the keyed DI container.</li>
                                 <li>Convert internal <code>ITool</code> implementations to <code>AITool</code> via <code>AIToolConverter</code> — see <a href="06-tools.html">Tools &amp; Keyed DI</a>.</li>
                                 <li>Create the chat client through <code>IChatClientFactory.GetChatClientAsync</code> (the client type comes from config).</li>
-                                <li>Wrap the chat client in a middleware tower, outermost first: function invocation (the tool loop: <code>MaximumIterationsPerRequest</code> from <code>AgentFramework:MaxToolRoundsPerRequest</code>, 40 by default, <code>MaximumConsecutiveErrorsPerRequest = 3</code>, <code>TerminateOnUnknownCalls = true</code>), <code>ToolCallEvidenceObserver</code>, OpenTelemetry, <code>ObservabilityMiddleware</code> (token usage), <code>ToolDiagnosticsMiddleware</code>, then optional compaction, cache-stats and skill-prerequisite middleware, and a caller-scoped response cache. (Content safety already ran on the request, in the MediatR pipeline.)</li>
+                                <li>Wrap the chat client in a middleware tower, outermost first: <code>TurnTokenScopeMiddleware</code> (opens the message's token total, or joins the parent's for a helper run inside a tool), function invocation (the tool loop: <code>MaximumIterationsPerRequest</code> from <code>AgentFramework:MaxToolRoundsPerRequest</code>, 40 by default, <code>MaximumConsecutiveErrorsPerRequest = 3</code>, <code>TerminateOnUnknownCalls = true</code>, and an invoker that answers a withheld call instead of running it), <code>TurnTokenCeilingMiddleware</code> (once the message has spent <code>AgentFramework:DefaultTokenBudget</code>, the next call goes out without tools), <code>ToolCallEvidenceObserver</code>, OpenTelemetry, <code>ObservabilityMiddleware</code> (token usage), <code>ToolDiagnosticsMiddleware</code>, then optional compaction, cache-stats and skill-prerequisite middleware, <code>OfferedToolsGuardMiddleware</code> (a call to a tool the model was not offered on that call is answered &ldquo;not available&rdquo; instead of being run, and the model carries on; when no tool was offered at all, the loop ends), and a caller-scoped response cache. (Content safety already ran on the request, in the MediatR pipeline.)</li>
                                 <li>Construct a <code>Microsoft.Agents.AI.AIAgent</code> with the system prompt (assembled from skill instructions + any override) and the tool list.</li>
                             </ul>
                             <div class="callout callout-warn">
                                 <span class="callout-icon">!</span>
                                 <div class="callout-body">
-                                    <div class="callout-title">Lower the round limit for untrusted callers</div>
+                                    <div class="callout-title">Lower the turn limits for untrusted callers</div>
                                     <p style="margin: 0">
-                                        <code>AgentFramework:MaxToolRoundsPerRequest</code> is the only count-based bound on
-                                        spend inside one turn: <code>DefaultTokenBudget</code> is checked once before the turn
-                                        and <code>ConversationTokenBudget</code> only between turns. At the defaults (40 rounds,
-                                        <code>ClaudeMaxOutputTokens</code> 16,000) one message can drive 40 model calls, and a
-                                        caller who steers the agent, for example through text a tool returns, can make it use
-                                        them all. A host that serves callers it does not trust should set a lower value; the turn
+                                        Two limits bound spend inside one turn, and whichever is reached first ends the tool
+                                        loop with a final answer: <code>AgentFramework:MaxToolRoundsPerRequest</code> (40 rounds)
+                                        and <code>AgentFramework:DefaultTokenBudget</code> (200,000 tokens, counted across every
+                                        model call of the message, helpers run through a tool included).
+                                        <code>ConversationTokenBudget</code> applies only between turns. A caller who steers the
+                                        agent, for example through text a tool returns, can make one message spend up to those
+                                        limits. A host that serves callers it does not trust should set lower values; the turn
                                         timeout and, when enabled, ProgressGuard still apply.
                                     </p>
                                 </div>
