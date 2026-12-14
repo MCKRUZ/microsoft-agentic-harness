@@ -23,10 +23,11 @@ const INERT_ATTRIBUTE_PREFIXES = ['aria-', 'data-'];
 const URL_ATTRIBUTES = new Set(['href', 'src']);
 const SAFE_SCHEMES = ['http:', 'https:', 'mailto:'];
 
-const COMMENT = /<!--[\s\S]*?-->/g;
 const TAG = /<\/?([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
 const ATTRIBUTE = /([^\s"'=<>/]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?/g;
-// What is left once every whole tag is removed must not hold the start of another one.
+// What is left once every whole tag is removed must not hold the start of another one. This also
+// rejects comments (`<!`): browsers end a comment at `--!>` as well as `-->`, so stripping comments
+// with a pattern would hide whatever a browser reads after the early end.
 const STRAY_TAG_START = /<[a-zA-Z/!?]/;
 // Once whole tags are removed, a line holding an `=` and then a `>` continues a tag opened on a
 // line this change did not add, so its attributes cannot be read here.
@@ -73,7 +74,7 @@ function isInertTag(name, attributeText) {
  */
 export function isInertHtml(addedText) {
   // Drop the diff's `+` markers, or a tag split over two added lines reads `+` as an attribute.
-  const text = addedText.split('\n').map((line) => line.replace(/^\+/, '')).join('\n').replace(COMMENT, '');
+  const text = addedText.split('\n').map((line) => line.replace(/^\+/, '')).join('\n');
   for (const m of text.matchAll(TAG)) {
     if (!isInertTag(m[1], m[2])) return false;
   }

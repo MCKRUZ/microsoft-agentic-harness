@@ -15,7 +15,6 @@ test('ordinary docs markup is inert', () => {
     '<table><thead><tr><th scope="col">A</th></tr></thead><tbody><tr><td colspan="2">1 &lt; 2</td></tr></tbody></table>',
     '<a href="#setup">back</a> <a href="../index.html">home</a> <a href="mailto:x@example.com">mail</a>',
     '<img src="assets/diagram.png" alt="diagram">',
-    '<!-- a comment with <script> inside is inert -->',
     'Plain text line with no markup.',
   )), true);
 });
@@ -59,6 +58,12 @@ test('a tag continued from a line the change did not add is not inert', () => {
   // The tag opened on an unchanged line; only its attributes were added.
   assert.equal(isInertHtml(added('  onerror="steal()">')), false);
   assert.equal(isInertHtml(added('  class="x" onclick="y()">')), false);
+});
+
+test('an added comment is not inert: a browser may end it early', () => {
+  assert.equal(isInertHtml(added('<!-- note -->')), false);
+  assert.equal(isInertHtml(added('<!-- x --!><script>steal()</script> -->')), false);
+  assert.equal(isInertHtml(added('<!--><img src=x onerror=steal()>-->')), false);
 });
 
 test('a tag left open at the end of the added lines is not inert', () => {
