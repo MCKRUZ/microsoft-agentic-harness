@@ -4,6 +4,7 @@ using Application.AI.Common.Interfaces.Agent;
 using Application.AI.Common.Interfaces.Governance;
 using Application.AI.Common.Interfaces.MetaHarness;
 using Application.AI.Common.Services.Agent;
+using Application.Common.Logging;
 using Application.Core.CQRS.Agents.RunOrchestratedTask;
 using Application.Core.CQRS.MetaHarness;
 using Domain.AI.Governance;
@@ -44,10 +45,10 @@ public sealed class OrchestratedHarnessProposer_IterationScopeTests
         }
         """;
 
-    private readonly RecordingLoggerProvider _logs = new();
+    private readonly ConcurrentQueue<Exception> _loggedExceptions = new();
 
     [Fact]
-    public async Task ProposeAsync_SecondIterationInOneRunScope_ReturnsAProposal()
+    public async Task ProposeAsync_SecondIterationInOneRunScope_ReturnsAProposalAndLogsNoException()
     {
         await using var provider = BuildProvider();
         await using var runScope = provider.CreateAsyncScope();
@@ -57,20 +58,7 @@ public sealed class OrchestratedHarnessProposer_IterationScopeTests
         var second = await proposer.ProposeAsync(Context(iteration: 2), CancellationToken.None);
 
         Assert.Equal("Tighten the skill.", second.Reasoning);
-    }
-
-    [Fact]
-    public async Task ProposeAsync_SecondIterationInOneRunScope_LogsNoException()
-    {
-        await using var provider = BuildProvider();
-        await using var runScope = provider.CreateAsyncScope();
-        var proposer = runScope.ServiceProvider.GetRequiredService<IHarnessProposer>();
-        await proposer.ProposeAsync(Context(iteration: 1), CancellationToken.None);
-
-        try { await proposer.ProposeAsync(Context(iteration: 2), CancellationToken.None); }
-        catch (Exception) { /* the assertion below names the cause */ }
-
-        Assert.Empty(_logs.Exceptions);
+        Assert.Empty(_loggedExceptions);
     }
 
     /// <summary>
@@ -169,7 +157,11 @@ public sealed class OrchestratedHarnessProposer_IterationScopeTests
     private ServiceProvider BuildProvider()
     {
         var services = new ServiceCollection();
-        services.AddLogging(b => b.AddProvider(_logs));
+        services.AddLogging(b => b.AddProvider(new CallbackLoggerProvider(entry =>
+        {
+            if (entry.Exception is not null)
+                _loggedExceptions.Enqueue(entry.Exception);
+        })));
         services.AddMediatR(cfg => cfg.RegisterServicesFromAssemblyContaining<RunOrchestratedTaskCommandHandler>());
         services.AddScoped<IAgentExecutionContext, AgentExecutionContext>();
 
@@ -203,28 +195,4 @@ public sealed class OrchestratedHarnessProposer_IterationScopeTests
         PriorCandidateIds = [],
         Iteration = iteration
     };
-
-    /// <summary>Records every exception any logger in the provider is handed.</summary>
-    private sealed class RecordingLoggerProvider : ILoggerProvider, ILogger
-    {
-        public ConcurrentQueue<Exception> Exceptions { get; } = new();
-
-        public ILogger CreateLogger(string categoryName) => this;
-
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel, EventId eventId, TState state, Exception? exception,
-            Func<TState, Exception?, string> formatter)
-        {
-            if (exception is not null)
-                Exceptions.Enqueue(exception);
-        }
-
-        public void Dispose()
-        {
-        }
-    }
 }
