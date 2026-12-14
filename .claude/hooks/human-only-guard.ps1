@@ -55,13 +55,25 @@ $DismissPattern = '(?i)/dismiss\s+F\d'
 $SignoffPattern = '(?i)/signoff\b'
 $SignoffMessage = 'a /signoff comment is Matt''s approval of a tier-2 change. Tell him the PR is ready and show him the fingerprint the gate printed; he posts it.'
 # Fail closed, as for comments: any command that names `gh variable` or a variables or environments
-# endpoint is denied, unless it is one plain read on one line (`gh variable list|get`, or `gh api`
-# with no method, field or input flag). Telling a write by its flags missed `curl --request DELETE`,
-# `-d@file` and quoted PowerShell methods. Reads through curl or PowerShell are denied too: the
-# accepted cost.
+# endpoint is denied, unless it is one plain read on one line: `gh variable list|get`, or `gh api`
+# whose every flag is on a short read-only list. Telling a write by its flags missed
+# `curl --request DELETE`, `-d@file`, quoted PowerShell methods, and bundled or quoted short flags
+# (`-iXPATCH`, `'-XDELETE'`), so `gh api` flags are allowed by name, never denied by name. Reads
+# through curl or PowerShell, and any command whose text merely mentions these words (a commit message,
+# a search), are denied too: the accepted cost.
 $ConfigTouch = '(?i)(/(variables|environments)\b|\bgh\s+variable\b)'
 $PlainConfigRead = '(?i)\A[ \t]*gh[ \t]+(variable[ \t]+(list|get)|api)\b[^;&|`$<>\r\n]*\z'
-$ApiWriteFlag = '(?i)(\s-X|--method|\s-f|\s-F|--field|--raw-field|--input)'
+$ApiReadFlags = @('--jq', '-q', '--paginate', '--slurp', '--silent')
+
+function Test-PlainConfigRead([string]$command) {
+  if ($command -notmatch $PlainConfigRead) { return $false }
+  if ($command -match '(?i)\A[ \t]*gh[ \t]+variable\b') { return $true }
+  # Every token that starts with a dash, wherever a quote or `=` puts it, must be a read-only flag.
+  foreach ($m in [regex]::Matches($command, '(?:^|[\s''"=])(-[^\s''"=]*)')) {
+    if ($ApiReadFlags -notcontains $m.Groups[1].Value.ToLowerInvariant()) { return $false }
+  }
+  return $true
+}
 $ConfigMessage = 'repository and environment variables, and environments, decide who may sign off or dismiss and which branches may use the Gate App''s key. Changing them is Matt''s call; tell him what you would change and why.'
 $SummaryMarker = 'rail:review-summary'
 # Fail closed (Matt's call, 2026-12-13, after the third review round): any command that touches a
@@ -123,7 +135,7 @@ if ($tool -eq 'Bash') {
   if ($command -match '(?i)accepted-risk:' -and $command -match '(?i)(--add-label|/labels\b|label(s)?\s*=)' -and $command -notmatch '(?i)\bgh\s+label\s+(create|list|view|edit)\b') {
     Deny $OverrideMessage
   }
-  if ($command -match $ConfigTouch -and -not ($command -match $PlainConfigRead -and $command -notmatch $ApiWriteFlag)) { Deny $ConfigMessage }
+  if ($command -match $ConfigTouch -and -not (Test-PlainConfigRead $command)) { Deny $ConfigMessage }
   if ($command -match '(?i)/(statuses|check-runs)\b' -and $command -match '(?i)(-X\s*POST|--method\s+POST|\s-f\s|\s-F\s|--field|--raw-field|--input)') {
     Deny 'posting a commit status or check run by hand would stand in for a rail that never ran. Only the workflows publish those.'
   }
