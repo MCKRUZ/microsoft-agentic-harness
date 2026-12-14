@@ -18,8 +18,13 @@
 #      matter is a human call. The Review Gate refuses bot authors itself, but while the agent's `gh`
 #      is Matt's login only this hook tells the two apart. Comment text sent through a file
 #      (`--body-file`, `--input`, `-F body=@file`) is read too.
+#   4. Posting a `/signoff` comment (#987 step 4). A sign-off is Matt's approval of a tier-2 change;
+#      any comment text naming the command is denied, well formed or not.
+#   5. Changing a repository or environment variable, or an environment. They decide who may sign off
+#      or dismiss (`RAILS_SIGNOFF_APPROVERS`, `RAILS_OVERRIDE_APPROVERS`) and which branches may use
+#      the Gate App's key (the `crew-gate` environment). Reading them stays allowed.
 #
-# The rules still to come (sign-offs, the tier-0 merge rule) ship with the gate steps that need them.
+# The rule still to come (the tier-0 merge rule) ships with the gate step that needs it.
 #
 # Residual risk, stated plainly (do not describe this hook as stronger than it is): it inspects
 # the tool call's own text. An agent determined to evade it could still build the request some
@@ -47,6 +52,13 @@ function Deny([string]$reason) {
 
 $GitHubWriteVerb = '(?i)(\bgh\b|\bcurl\b|\bwget\b|Invoke-RestMethod|Invoke-WebRequest|\birm\b|\biwr\b|api\.github\.com)'
 $DismissPattern = '(?i)/dismiss\s+F\d'
+$SignoffPattern = '(?i)/signoff\b'
+$SignoffMessage = 'a /signoff comment is Matt''s approval of a tier-2 change. Tell him the PR is ready and show him the fingerprint the gate printed; he posts it.'
+# `gh variable set|delete`, or a write to a variables or environments endpoint (any method but GET).
+$ConfigCommand = '(?i)\bgh\s+variable\s+(set|delete|remove)\b'
+$ConfigEndpoint = '(?i)/(variables|environments)\b'
+$WriteFlag = '(?i)(-X\s*(POST|PATCH|PUT|DELETE)|--method[\s=]+(POST|PATCH|PUT|DELETE)|\s-f|\s-F|--field|--raw-field|--input|-Method\s+(Post|Patch|Put|Delete)|\s-d\s|--data|--json)'
+$ConfigMessage = 'repository and environment variables, and environments, decide who may sign off or dismiss and which branches may use the Gate App''s key. Changing them is Matt''s call; tell him what you would change and why.'
 $SummaryMarker = 'rail:review-summary'
 # Fail closed (Matt's call, 2026-12-13, after the third review round): any command that touches a
 # comments endpoint (or `gh pr|issue comment`, or the GraphQL comment mutations) and whose text names
@@ -107,12 +119,14 @@ if ($tool -eq 'Bash') {
   if ($command -match '(?i)accepted-risk:' -and $command -match '(?i)(--add-label|/labels\b|label(s)?\s*=)' -and $command -notmatch '(?i)\bgh\s+label\s+(create|list|view|edit)\b') {
     Deny $OverrideMessage
   }
+  if ($command -match $ConfigCommand -or ($command -match $ConfigEndpoint -and $command -match $WriteFlag)) { Deny $ConfigMessage }
   if ($command -match '(?i)/(statuses|check-runs)\b' -and $command -match '(?i)(-X\s*POST|--method\s+POST|\s-f\s|\s-F\s|--field|--raw-field|--input)') {
     Deny 'posting a commit status or check run by hand would stand in for a rail that never ran. Only the workflows publish those.'
   }
   if (($command -match $CommentCommand -or $command -match $CommentEndpoint) -and $command -notmatch $PlainView) {
     $text = $command + (Get-ReferencedFileText $command)
     if ($text -match $DismissPattern) { Deny $DismissMessage }
+    if ($text -match $SignoffPattern) { Deny $SignoffMessage }
     if ($text -match $SummaryMarker) { Deny $SummaryMessage }
   }
   Allow
@@ -123,6 +137,7 @@ if ($tool -like 'mcp__github__*') {
   if ($text -match '(?i)accepted-risk:' -and $text -match '(?i)"labels"') { Deny $OverrideMessage }
   if ($tool -match '(?i)comment') {
     if ($text -match $DismissPattern) { Deny $DismissMessage }
+    if ($text -match $SignoffPattern) { Deny $SignoffMessage }
     if ($text -match $SummaryMarker) { Deny $SummaryMessage }
   }
   Allow

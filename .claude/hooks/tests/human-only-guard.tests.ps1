@@ -75,6 +75,29 @@ Assert-Decision 'a gh pr view followed by gh pr comment on the next line is deni
 Assert-Decision 'a gh pr view chained into a comment write is denied' $true (Bash 'gh pr view 12; gh api repos/MCKRUZ/x/issues/12/comments -f body="/dismiss F2 wrong x"')
 Remove-Item -LiteralPath $bodyFile -ErrorAction SilentlyContinue
 
+Write-Host 'Signing off a tier-2 change'
+$signoffFile = Join-Path ([IO.Path]::GetTempPath()) "hog-signoff-$PID.md"
+Set-Content -LiteralPath $signoffFile -Value "/signoff 7bd389e5c851fb1438d7de249a5ccabb31ba4cd4"
+Assert-Decision 'a /signoff comment is denied' $true (Bash 'gh pr comment 12 --body "/signoff 7bd389e5c851fb1438d7de249a5ccabb31ba4cd4"')
+Assert-Decision 'a malformed /signoff is denied too' $true (Bash 'gh pr comment 12 --body "/signoff please"')
+Assert-Decision 'a /signoff through a body file is denied' $true (Bash "gh pr comment 12 --body-file `"$signoffFile`"")
+Assert-Decision 'a /signoff through the API is denied' $true (Bash 'gh api repos/MCKRUZ/x/issues/12/comments -f body="/SignOff 7bd389e5c851fb1438d7de249a5ccabb31ba4cd4"')
+Assert-Decision 'a /signoff through the MCP tool is denied' $true (Invoke-Guard 'mcp__github__add_issue_comment' @{ issue_number = 12; body = '/signoff 7bd389e5c851fb1438d7de249a5ccabb31ba4cd4' })
+Assert-Decision 'a PR body that explains /signoff is allowed' $false (Bash 'gh pr create --title t --body "Matt signs off with /signoff <fingerprint>."')
+Assert-Decision 'a /gate comment is allowed' $false (Bash 'gh pr comment 12 --body "/gate"')
+Remove-Item -LiteralPath $signoffFile -ErrorAction SilentlyContinue
+
+Write-Host 'Variables and environments'
+Assert-Decision 'setting a variable is denied' $true (Bash 'gh variable set RAILS_SIGNOFF_APPROVERS --body mckruz-agent')
+Assert-Decision 'deleting a variable is denied' $true (Bash 'gh variable delete RAILS_OVERRIDE_APPROVERS')
+Assert-Decision 'setting an environment variable through the API is denied' $true (Bash 'gh api -X POST repos/MCKRUZ/x/environments/crew-gate/variables -f name=GATE_APP_ID -f value=1')
+Assert-Decision 'changing a variable through the API is denied' $true (Bash 'gh api --method PATCH repos/MCKRUZ/x/actions/variables/RAILS_SIGNOFF_APPROVERS -f value=x')
+Assert-Decision 'opening an environment to other branches is denied' $true (Bash 'gh api -X PUT repos/MCKRUZ/x/environments/crew-gate --input env.json')
+Assert-Decision 'adding a branch policy through curl is denied' $true (Bash 'curl -X POST -d "{\"name\":\"*\"}" https://api.github.com/repos/MCKRUZ/x/environments/crew-gate/deployment-branch-policies')
+Assert-Decision 'listing variables is allowed' $false (Bash 'gh variable list')
+Assert-Decision 'reading an environment is allowed' $false (Bash 'gh api repos/MCKRUZ/x/environments/crew-gate --jq .protection_rules')
+Assert-Decision 'reading the variables is allowed' $false (Bash 'gh api repos/MCKRUZ/x/actions/variables')
+
 Write-Host 'Ordinary work'
 Assert-Decision 'an ordinary PR comment is allowed' $false (Bash 'gh pr comment 12 --body "Ready for review."')
 Assert-Decision 'merging is not this hook''s business (yet)' $false (Bash 'gh pr merge 12 --merge --admin')

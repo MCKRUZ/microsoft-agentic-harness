@@ -93,8 +93,12 @@ test('Reviewed minutes and the tier-2 sign-off parse from comment lines', () => 
   assert.equal(parseReviewedMinutes('Reviewed: 4 min — read evidence'), 4);
   assert.equal(parseReviewedMinutes('Reviewed: 2.5 min'), 2.5);
   assert.equal(parseReviewedMinutes('I Reviewed: 4 min'), null);
-  assert.equal(parseSignoff('Reviewed-by: @MCKRUZ 0540d109 — read the redaction path'), '0540d109');
-  assert.equal(parseSignoff('Reviewed-by: @someone 0540d109 — x'), null);
+  const fp = '7bd389e5c851fb1438d7de249a5ccabb31ba4cd4';
+  assert.equal(parseSignoff(`/signoff ${fp}`), fp);
+  assert.equal(parseSignoff(`  /SignOff ${fp.toUpperCase()}`), fp);
+  assert.equal(parseSignoff(`looks good\n/signoff ${fp}`), null, 'only the first line is the command');
+  assert.equal(parseSignoff('/signoff 0540d109'), null, 'a short sha is not a fingerprint');
+  assert.equal(parseSignoff('Reviewed-by: @MCKRUZ 0540d109 — read the redaction path'), null, 'the retired format');
 });
 
 test('tier comes from exactly one tier label', () => {
@@ -107,6 +111,7 @@ test('tier comes from exactly one tier label', () => {
 test('convention lines are recognised so they are not counted as review conversation', () => {
   assert.equal(isConventionComment('Disposition: fixed — x'), true);
   assert.equal(isConventionComment('Reviewed: 3 min'), true);
+  assert.equal(isConventionComment('/signoff 7bd389e5c851fb1438d7de249a5ccabb31ba4cd4'), true, 'a sign-off is not counted as a review comment');
   assert.equal(isConventionComment('Looks fine to me'), false);
 });
 
