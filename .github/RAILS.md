@@ -26,6 +26,7 @@ them live, and how to prove they actually catch things.
 | **Hook tests** | `workflows/hook-tests.yml` | PRs touching `.claude/hooks/**` or `.claude/settings.json` | Fails the run when any `.claude/hooks/tests/*.tests.ps1` suite fails; not required |
 | **Reviewer Eval** | `workflows/reviewer-eval.yml` | PRs touching `.github/*-rubric.md`, `workflows/correctness-review.yml`, `workflows/security-review.yml`, `.github/reviewer-eval/**` or the workflow itself; weekly (Mondays); manual runs | Replays historical cases through the correctness reviewer and scores them in the job summary; on a PR it fails the run if recall drops below the last scheduled run's; not required |
 | **Security Gate Vocabulary Check** | `workflows/security-gate-vocabulary-check.yml` | monthly (the 1st); manual runs; never on PRs | Replays `.github/scripts/security-gate-scope.test.sh` against fixed historical PRs; a failure means the gate's vocabulary needs attention, not that a PR did something wrong; not required |
+| **Review Gate** | `workflows/review-gate.yml` | when Correctness Review or Security Review finishes on a PR (`workflow_run`, so `main`'s copy runs) | Observe mode: labels each PR `tier:0`, `tier:1` or `tier:2` from its changed paths (`scripts/tier-rules.mjs`); blocks nothing; not required. Being built in steps (#987, `documentation/design/987-review-gate-proposal.md`) |
 | **Rails Telemetry** | `workflows/rails-telemetry.yml` | weekly (Mondays); manual runs; PRs touching `scripts/rails/collect-review-metrics.mjs`, `scripts/rails/lib/**`, `scripts/rails/tests/**` or the workflow itself | Collects review metrics into the job summary and, outside PRs, commits them to the `rails-telemetry` data branch; not required |
 
 > **All five AI rails (security-review, correctness-review, grader, docs-drift, reviewer-eval) run on
@@ -163,7 +164,7 @@ format change must update `scripts/rails/lib/review-parsers.mjs` in the same PR.
 
 | What | Exact form | Written by | Read by |
 | --- | --- | --- | --- |
-| Risk tier label **(planned)** | exactly one of `tier:0`, `tier:1`, `tier:2` (labels exist) | the tier gate, computed from the change, never the author | telemetry |
+| Risk tier label | exactly one of `tier:0`, `tier:1`, `tier:2` | the Review Gate (`review-gate.yml`), from the PR's changed paths including the old names of renamed files, never the author; a tier never falls across pushes | telemetry |
 | PR body sections | `## Intent`, `## Testing evidence`, `## Risk`, `## How to revert`, `## Explainer` | the agent, from `PULL_REQUEST_TEMPLATE.md` | grader (empty Testing evidence or How to revert = `INSUFFICIENT SPEC`), telemetry |
 | Local review rounds | a line `Review-rounds: <n>` in the PR body (`<n>` = local `/code-review` rounds before the push; `cap` when the 3-round cap was hit) | `pre-push-review` skill | telemetry |
 | Finding marker **(planned)** | hidden `<!-- rail:<reviewer> sha=<head7> anchor=<path>:<line> class=<kebab-class> tag=<important\|nit\|pre-existing> -->` as the first line of each inline review comment; `<reviewer>` is `correctness`, `security` or `deep-review` | the CI reviewers | the next review round (no repeats), telemetry |
@@ -171,7 +172,7 @@ format change must update `scripts/rails/lib/review-parsers.mjs` in the same PR.
 | Disposition **(planned)** | a reply on the finding's thread: `Disposition: <fixed\|wrong\|intentional\|didnt-matter> — <reason>`, then the thread is resolved | the agent; `[Important]` may be closed as `wrong`, `intentional` or `didnt-matter` only on Matt's word | telemetry (noise rate) |
 | Matt's review time | a PR comment `Reviewed: <n> min` | Matt, when he merges a PR he read | telemetry |
 | Override approvers | repository variable `RAILS_OVERRIDE_APPROVERS` (comma-separated logins; default: the repository owner) | the repo admin | `override-applied-by-owner.sh` — an `accepted-risk:*` label counts only if its latest `labeled` event is by an approver |
-| Circuit breaker **(planned)** | an **open** issue labelled `rails:breaker` (label exists) | — | telemetry (`guardrails.open_breakers`) |
+| Circuit breaker | an **open** issue labelled `rails:breaker` (label exists) | a human | the Review Gate (while one is open, nothing is tier 0), telemetry (`guardrails.open_breakers`) |
 
 Receipt kinds under `.claude/.review-receipts/`: `code-review`, `simplify`, `run-gates`,
 `round-cap` (written when the 3-round cap stops the loop; while it exists the push gate denies),

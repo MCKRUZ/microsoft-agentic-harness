@@ -1,0 +1,157 @@
+// Tests for tier-rules.mjs. The dangerous direction is a change classed too LOW, so most cases
+// prove that something which could weaken a guard never lands in tier 0 or tier 1.
+// Run: node --test .github/scripts/tests/*.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { classify, normalizeFiles, isGated, isPlainDocPath } from '../tier-rules.mjs';
+
+// One record shaped like GitHub's `pulls/{n}/files` response.
+const api = (filename, over = {}) => ({ filename, status: 'modified', additions: 3, deletions: 1, patch: '@@ -1 +1 @@\n-a\n+b', ...over });
+const tierOf = (records, opts) => classify(normalizeFiles(records), opts).tier;
+
+test('plain documentation is tier 0', () => {
+  assert.equal(tierOf([api('documentation/onboarding/chapter-03.md'), api('README.md'), api('documentation/architecture/index.html')]), 0);
+});
+
+test('a course folder whose name contains "agent" is still docs', () => {
+  assert.equal(tierOf([api('documentation/agentic-harness-course/lesson-01.md'), api('documentation/agentic-harness-course/index.html')]), 0);
+});
+
+test('tests are never tier 0: a brand-new test file runs in CI once merged', () => {
+  assert.equal(tierOf([api('src/Content/Tests/App.Tests/WidgetTests.cs', { status: 'added', deletions: 0 })]), 1);
+  assert.equal(tierOf([api('src/Content/Tests/App.Tests/WidgetTests.cs')]), 1);
+});
+
+test('prompts, skills, agents, rules and templates Markdown are tier 1, never docs', () => {
+  for (const p of ['skills/research/SKILL.md', 'agents/planner/AGENT.md', 'prompts/system.md', 'docs/my-prompt-notes.md',
+    'notes/copilot-instructions.md', 'templates/pr.md', 'documentation/rules/x.md', '.claude/rules/review-cadence.md',
+    '.claude/skills/pre-push-review/SKILL.md', '.claude/agents/planner.md']) {
+    assert.equal(tierOf([api(p)]), 1, p);
+  }
+});
+
+test('agent instruction files at any depth are tier 2', () => {
+  for (const p of ['CLAUDE.md', 'AGENTS.md', 'src/Content/CLAUDE.md', 'documentation/agents.md', 'CLAUDE.local.md']) {
+    assert.equal(tierOf([api(p)]), 2, p);
+  }
+});
+
+test('docs-site scripts, styles and data are not plain docs', () => {
+  for (const p of ['documentation/onboarding/assets/js/main.js', 'documentation/onboarding/assets/css/site.css', 'documentation/build.sh', 'documentation/reference/data.json', 'documentation/x/diagram.svg']) {
+    assert.equal(tierOf([api(p)]), 1, p);
+  }
+});
+
+test('docs-site HTML that adds something executable is not plain docs', () => {
+  const p = 'documentation/onboarding/chapter-01.html';
+  assert.equal(tierOf([api(p, { patch: '@@ -1 +1 @@\n+<p>text</p>' })]), 0);
+  for (const bad of ['<script src="x.js"></script>', '<a href="javascript:alert(1)">x</a>', '<img src=x onerror="steal()">', '<iframe src="x">']) {
+    assert.equal(tierOf([api(p, { patch: `@@ -1 +1 @@\n+${bad}` })]), 1, bad);
+  }
+});
+
+test('HTML that GitHub sent no patch for is not plain docs (unread is never safe)', () => {
+  const rec = api('documentation/onboarding/chapter-01.html');
+  delete rec.patch;
+  assert.equal(tierOf([rec]), 1);
+});
+
+test('a removed docs-site HTML file needs no patch to stay tier 0', () => {
+  assert.equal(tierOf([{ filename: 'documentation/old.html', status: 'removed', additions: 0, deletions: 40 }]), 0);
+});
+
+test('the published OpenAPI contract is not plain docs', () => {
+  assert.equal(tierOf([api('documentation/onboarding/assets/openapi/bundle-api.yaml')]), 1);
+});
+
+test('ordinary source and lockfiles are tier 1', () => {
+  assert.equal(tierOf([api('src/Content/Application/Widget.cs')]), 1);
+  assert.equal(tierOf([api('src/Content/Presentation/Presentation.WebUI/package-lock.json')]), 1);
+});
+
+test('the factory and the locks are tier 2', () => {
+  for (const p of ['.github/workflows/ci.yml', '.github/correctness-review-rubric.md', '.github/CODEOWNERS', '.claude/hooks/review-gate.ps1',
+    '.claude/settings.json', '.claude/settings.local.json', 'scripts/rails/run-gates.sh', 'infra/main.bicep', '.gitmodules', '.env',
+    'src/Presentation/.env.production', 'src/Content/Infrastructure/Auth/JwtOptions.cs', 'src/Content/Domain/Identity/User.cs', 'src/X/Migrations/0001_init.cs']) {
+    assert.equal(tierOf([api(p)]), 2, p);
+  }
+});
+
+test("the repo's other auth folder spellings are gated too", () => {
+  for (const p of ['src/Content/Infrastructure/Infrastructure.AI.MCPServer/Authentication/JwtSetup.cs', 'src/Content/Infrastructure/Infrastructure.AI.MCPServer/Authorization/Policy.cs', 'src/Content/Presentation/Presentation.Dashboard/src/auth/token.ts']) {
+    assert.equal(tierOf([api(p)]), 2, p);
+  }
+});
+
+test('a gated segment must be a directory, not a file-name fragment', () => {
+  assert.equal(isGated('src/Content/Domain/AuthorName.cs'), false);
+  assert.equal(isGated('src/Content/Auth.cs'), false);
+  assert.equal(isGated('documentation/security-guide.md'), false);
+});
+
+test('renaming a file out of a gated folder keeps tier 2: the old name counts too', () => {
+  const rec = api('documentation/moved.md', { status: 'renamed', previous_filename: '.github/correctness-review-rubric.md' });
+  assert.equal(tierOf([rec]), 2);
+});
+
+test('renaming a skill into docs is not tier 0', () => {
+  const rec = api('documentation/notes.md', { status: 'renamed', previous_filename: 'skills/research/SKILL.md' });
+  assert.equal(tierOf([rec]), 1);
+});
+
+test('ordinary source outside the gated folders stays tier 1 whatever it mentions', () => {
+  assert.equal(tierOf([api('src/Content/Application/Runs/RunHandler.cs', { patch: '@@ -1 +1 @@\n+[Authorize] OwnerId' })]), 1);
+});
+
+test('a file list GitHub cut short is tier 2', () => {
+  assert.equal(tierOf([api('README.md')], { truncated: true }), 2);
+});
+
+test('size alone never raises the tier: a large source change is tier 1, large docs tier 0', () => {
+  assert.equal(tierOf([api('src/A.cs', { additions: 9000, deletions: 4000 })]), 1);
+  assert.equal(tierOf([api('documentation/guide.md', { additions: 5000, deletions: 0 })]), 0);
+});
+
+test('the security guide under documentation/ is docs, not a gated security folder', () => {
+  assert.equal(tierOf([api('documentation/security/08-data-protection.html', { patch: '@@ -1 +1 @@\n+<p>x</p>' })]), 0);
+  assert.equal(isGated('documentation/security/index.md'), false);
+});
+
+test('one higher-tier file lifts the whole change', () => {
+  assert.equal(tierOf([api('README.md'), api('.github/workflows/ci.yml')]), 2);
+  assert.equal(tierOf([api('README.md'), api('src/A.cs')]), 1);
+});
+
+test('the floor holds a tier up across pushes and says so', () => {
+  const { tier, reasons } = classify(normalizeFiles([api('README.md')]), { floor: 2 });
+  assert.equal(tier, 2);
+  assert.match(reasons.at(-1), /held at tier 2/);
+});
+
+test('a floor below the computed tier changes nothing', () => {
+  assert.equal(tierOf([api('src/A.cs')], { floor: 0 }), 1);
+});
+
+test('reasons say why', () => {
+  const { reasons } = classify(normalizeFiles([api('.github/workflows/ci.yml')]));
+  assert.match(reasons[0], /gated path: \.github\/workflows\/ci\.yml/);
+});
+
+test('an empty change is tier 0 with a reason', () => {
+  assert.deepEqual(classify([]), { tier: 0, reasons: ['no changed files'] });
+});
+
+test('gh --paginate --slurp output (an array of pages) is flattened', () => {
+  const files = normalizeFiles([[api('README.md')], [api('src/A.cs')]]);
+  assert.deepEqual(files.map((f) => f.paths[0]), ['README.md', 'src/A.cs']);
+});
+
+test('a record without a filename is rejected, so the caller fails closed', () => {
+  assert.throws(() => normalizeFiles([{ status: 'modified' }]), /no filename/);
+});
+
+test('isPlainDocPath treats non-docs-site Markdown as docs and other files as not', () => {
+  assert.equal(isPlainDocPath('README.md', ''), true);
+  assert.equal(isPlainDocPath('LICENSE', ''), false);
+  assert.equal(isPlainDocPath('docs/x.html', ''), false);
+});

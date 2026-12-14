@@ -1,0 +1,174 @@
+#!/usr/bin/env node
+//
+// tier-rules.mjs — the risk tier of a pull request, computed from the change itself (#987).
+//
+// The change sets the tier, never the author: the PR's title and description are never read.
+// Path rules adapted from Anthropic's pr-review-crew `triage.py` (MIT; see
+// documentation/design/987-review-gate-proposal.md, "How triage.py sets the tier"):
+//
+//   tier 0 — plain documentation only. Markdown outside the never-docs areas, and docs-site HTML or
+//            images under documentation/ whose added lines carry nothing executable.
+//   tier 1 — everything else: source, tests (new or edited: merged test code runs in CI), prompts,
+//            skills, agents and rules Markdown (including .claude/rules, .claude/skills), lockfiles.
+//   tier 2 — the factory and the locks: the CODEOWNERS paths (.github/, .claude/settings*.json,
+//            .claude/hooks/, scripts/rails/, infra/, and auth, identity, security and migrations
+//            folders outside documentation/), CLAUDE.md, AGENTS.md, .gitmodules, .env files; or a
+//            file list GitHub cut short.
+//
+// Paths only, on purpose. security-gate-scope.sh's content signal is built to be broad (it decides
+// whether the security reviewer looks); replayed over the 30 PRs merged up to #1131 (2026-12-13) it fired on 21,
+// which would have put 23 of 30 in tier 2. A reviewer's finding may raise the tier later (#987
+// step 3); nothing lowers it.
+//
+// Rules only ever raise the tier. A renamed file is judged by its old path as well as its new one,
+// so moving a file out of a gated folder cannot lower the tier. Keep the gated paths in step with
+// .github/CODEOWNERS.
+//
+// CLI (used by .github/workflows/review-gate.yml):
+//   node .github/scripts/tier-rules.mjs --files <pulls-files.json> --changed-files <n>
+//        [--floor <0|1|2>]
+// <pulls-files.json> is `gh api --paginate --slurp repos/{repo}/pulls/{n}/files` output; <n> is the
+// PR's `changed_files`. Prints `tier=<n>` and `reasons=<...>`; appends both to $GITHUB_OUTPUT when
+// set. Exit 2 when the input cannot be read: callers must fail closed to tier 2.
+
+import { appendFileSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+const GATED_PREFIXES = ['.github/', '.claude/hooks/', 'scripts/rails/', 'infra/'];
+// Compared case-insensitively against the file's own name.
+const GATED_NAMES = ['claude.md', 'claude.local.md', 'agents.md', 'codeowners', '.gitmodules'];
+const GATED_NAME_PATTERNS = [/^\.claude\/settings[^/]*\.json$/i, /(^|\/)\.env[^/]*$/i];
+// Directory names, compared case-insensitively: the repo has both `Auth/` and `auth/`, plus
+// `Authentication/` and `Authorization/`. Keep in step with .github/CODEOWNERS. Not applied under
+// documentation/: `documentation/security/` is the security guide, not security code.
+const GATED_SEGMENTS = ['auth', 'authentication', 'authorization', 'identity', 'security', 'securityattributes', 'migrations'];
+
+// Markdown here instructs an agent or ships as code, so it is never "plain docs" (crew NEVER_DOCS).
+// Matched as whole directory names, not substrings: `documentation/agentic-harness-course/` is docs.
+const NEVER_DOCS_PREFIXES = ['.claude/', '.github/', 'src/', 'documentation/onboarding/assets/openapi/'];
+const NEVER_DOCS_SEGMENTS = ['prompts', 'skills', 'agents', 'rules', 'templates'];
+const NEVER_DOCS_NAMES = ['agent.md', 'skill.md', 'review.md'];
+const NEVER_DOCS_NAME_FRAGMENTS = ['prompt', 'instructions'];
+
+// Published to GitHub Pages as-is. Scripts, styles and data files are not plain docs; HTML is,
+// unless the change adds something executable to it.
+const DOCS_SITE_EXTENSIONS = ['.md', '.html', '.png', '.jpg', '.jpeg', '.gif', '.webp'];
+const EXECUTABLE_HTML = /<script|javascript:|\son[a-z]+\s*=|<iframe|<object|<embed/i;
+
+const fileName = (path) => path.split('/').at(-1).toLowerCase();
+const directories = (path) => path.split('/').slice(0, -1).map((s) => s.toLowerCase());
+
+/** True when a change to this path needs tier 2. */
+export function isGated(path) {
+  if (GATED_PREFIXES.some((p) => path.startsWith(p))) return true;
+  if (GATED_NAMES.includes(fileName(path))) return true;
+  if (GATED_NAME_PATTERNS.some((re) => re.test(path))) return true;
+  if (path.startsWith('documentation/')) return false;
+  return directories(path).some((s) => GATED_SEGMENTS.includes(s));
+}
+
+function isNeverDocs(path) {
+  const name = fileName(path);
+  if (NEVER_DOCS_PREFIXES.some((p) => path.startsWith(p))) return true;
+  if (NEVER_DOCS_NAMES.includes(name)) return true;
+  if (NEVER_DOCS_NAME_FRAGMENTS.some((f) => name.includes(f))) return true;
+  return directories(path).some((s) => NEVER_DOCS_SEGMENTS.includes(s));
+}
+
+/** True when this one path, with these added lines, is plain documentation. */
+export function isPlainDocPath(path, addedText) {
+  if (isNeverDocs(path)) return false;
+  const name = fileName(path);
+  if (!path.startsWith('documentation/')) return name.endsWith('.md');
+  if (!DOCS_SITE_EXTENSIONS.some((e) => name.endsWith(e))) return false;
+  if (!name.endsWith('.html')) return true;
+  // GitHub omits the patch for very large files: unread HTML is never plain docs.
+  return addedText !== null && !EXECUTABLE_HTML.test(addedText);
+}
+
+function isPlainDoc(file) {
+  return file.paths.every((p) => isPlainDocPath(p, file.addedText));
+}
+
+function summarise(label, paths) {
+  const more = paths.length > 3 ? ` (+${paths.length - 3})` : '';
+  return `${label}: ${paths.slice(0, 3).join(', ')}${more}`;
+}
+
+function tier2Reasons(files, { truncated }) {
+  const reasons = [];
+  const gated = files.flatMap((f) => f.paths).filter(isGated);
+  if (gated.length) reasons.push(summarise('gated path', [...new Set(gated)]));
+  if (truncated) reasons.push('GitHub cut the changed-file list short');
+  return reasons;
+}
+
+/**
+ * files: normalized records from {@link normalizeFiles}.
+ * floor: the highest tier this PR has held before; the result never drops below it.
+ * Returns { tier, reasons }.
+ */
+export function classify(files, { truncated = false, floor = 0 } = {}) {
+  const computed = computeTier(files, { truncated });
+  if (floor > computed.tier) {
+    return { tier: floor, reasons: [...computed.reasons, `held at tier ${floor}: a tier never falls across pushes`] };
+  }
+  return computed;
+}
+
+function computeTier(files, opts) {
+  const reasons = tier2Reasons(files, opts);
+  if (reasons.length) return { tier: 2, reasons };
+  const notDocs = files.filter((f) => !isPlainDoc(f)).map((f) => f.paths[0]);
+  if (notDocs.length) return { tier: 1, reasons: [summarise('not plain docs', notDocs)] };
+  return { tier: 0, reasons: [files.length ? 'plain documentation only' : 'no changed files'] };
+}
+
+function addedLines(patch) {
+  if (typeof patch !== 'string') return null;
+  return patch.split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).join('\n');
+}
+
+/**
+ * Turns GitHub's `pulls/{n}/files` records (one page, or the array of pages that
+ * `gh api --paginate --slurp` prints) into { paths, status, addedText }.
+ * `paths` holds the old name of a renamed or copied file as well as the new one.
+ * `addedText` is null when GitHub sent no patch (binary, or too large to show).
+ */
+export function normalizeFiles(apiFiles) {
+  return apiFiles.flat().map((f) => {
+    if (typeof f?.filename !== 'string') throw new Error('a file record has no filename');
+    const paths = f.previous_filename ? [f.filename, f.previous_filename] : [f.filename];
+    return { paths, status: f.status, addedText: f.status === 'removed' ? '' : addedLines(f.patch) };
+  });
+}
+
+function parseArgs(argv) {
+  const opts = { floor: '0' };
+  for (let i = 0; i < argv.length; i += 2) opts[argv[i].replace(/^--/, '')] = argv[i + 1];
+  if (!opts.files) throw new Error('missing --files');
+  const changedFiles = Number(opts['changed-files']);
+  if (!Number.isInteger(changedFiles) || changedFiles < 0) throw new Error('missing or bad --changed-files');
+  const floor = Number(opts.floor);
+  if (![0, 1, 2].includes(floor)) throw new Error('--floor must be 0, 1 or 2');
+  return { files: opts.files, changedFiles, floor };
+}
+
+function main(argv) {
+  const args = parseArgs(argv);
+  const files = normalizeFiles(JSON.parse(readFileSync(args.files, 'utf8')));
+  const truncated = files.length < args.changedFiles;
+  const { tier, reasons } = classify(files, { truncated, floor: args.floor });
+  const out = `tier=${tier}\nreasons=${reasons.join('; ').replace(/[\r\n]+/g, ' ')}\n`;
+  process.stdout.write(out);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, out);
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  try {
+    main(process.argv.slice(2));
+  } catch (err) {
+    console.error(`tier-rules: ${err.message}`);
+    process.exit(2); // callers must fail closed: unable to classify is never below tier 2
+  }
+}
