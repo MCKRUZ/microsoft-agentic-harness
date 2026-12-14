@@ -302,7 +302,7 @@ tools:
                         </li>
                         <li class="step">
                             <div class="step-title">Selection and assembly per turn</div>
-                            <p>When <code>ExecuteAgentTurnCommandHandler</code> runs, it looks up the agent's skill references. For a single-skill agent, one skill is selected. For a <strong>multi-skill agent</strong>, <code>AgentExecutionContextFactory</code> merges instructions and combines tool lists from all referenced skills into one unified <code>AgentExecutionContext</code>. If any skill has <strong>prerequisites</strong>, <code>SkillPrerequisiteMiddleware</code> withholds that skill's tools from each model call until the prerequisite skill's <code>CompletionTool</code> has been called.</p>
+                            <p>When <code>ExecuteAgentTurnCommandHandler</code> runs, it looks up the agent's skill references. For a single-skill agent, one skill is selected. For a <strong>multi-skill agent</strong>, <code>AgentExecutionContextFactory</code> merges instructions and combines tool lists from all referenced skills into one unified <code>AgentExecutionContext</code>. If any skill has <strong>prerequisites</strong>, <code>SkillPrerequisiteMiddleware</code> withholds that skill's tools from each model call until the prerequisite skill's <code>CompletionTool</code> has run. A call the model makes to a withheld tool anyway is not run: the model is told the tool is not available yet and carries on with the tools it has. That answer never counts as the completion tool having run.</p>
                         </li>
                         <li class="step">
                             <div class="step-title">Tier-2 promotion</div>
@@ -351,7 +351,7 @@ tools:
                     </p>
                     <ul>
                         <li><strong><code>Prerequisites</code></strong> — a list of skill IDs that must complete before this skill's tools are offered to the model.</li>
-                        <li><strong><code>CompletionTool</code></strong> — the tool name whose invocation marks this skill as complete. When the agent calls this tool, the harness records the skill as done, and dependent skills' tools are offered from the next model call. A skill with no <code>completion_tool</code> counts as complete from the start.</li>
+                        <li><strong><code>CompletionTool</code></strong> — the tool name whose run marks this skill as complete. When the tool loop has run this tool and sent its result back to the model, the harness records the skill as done, and dependent skills' tools are offered from the next model call. The result counts whatever it says, an error or a refusal included. Asking for the tool is not enough: a call the tool loop does not run (on its last round, or after the token budget is spent) does not complete the skill, and neither does a result that only appears in a saved or supplied history. A completion tool whose run is the last thing in a turn, with no model call after it (the loop stopping on repeated errors, or the turn being cancelled), is not counted either. A skill with no <code>completion_tool</code> counts as complete from the start.</li>
                     </ul>
                     <div class="code-block">
                         <div class="code-block-header"><span class="code-block-lang">markdown · SKILL.md frontmatter</span></div>
@@ -370,7 +370,7 @@ allowed-tools:
                             <div class="callout-title">Ordering is skill-level, not step-level</div>
                             <p style="margin: 0">
                                 Prerequisites hold back a dependent skill's <em>tools</em> until the prerequisite's
-                                completion tool has been called — they don't hide its instructions, and they don't
+                                completion tool has run — they don't hide its instructions, and they don't
                                 control the order of tool calls within a skill. The agent still decides how to use
                                 its tools on each turn. For fine-grained step control, use the DAG plan executor instead.
                             </p>
@@ -431,10 +431,11 @@ skills: [data-gathering, analysis, code-reviewer]
                         <div class="callout-body">
                             <div class="callout-title">Two budgets: per-turn vs whole-conversation</div>
                             <p style="margin: 0">
-                                The per-turn ceiling is <code>ITokenBudgetTracker</code> (scoped, enforced by
-                                <code>TokenBudgetBehavior</code>), seeded from
-                                <code>AppConfig:AI:AgentFramework:DefaultTokenBudget</code> (default
-                                <strong>200,000</strong> tokens). A separate <code>IConversationBudgetTracker</code>
+                                The per-turn ceiling is <code>AppConfig:AI:AgentFramework:DefaultTokenBudget</code>
+                                (default <strong>200,000</strong> tokens). <code>TokenBudgetBehavior</code> checks it
+                                against an estimate before the turn starts, and the agent's tool loop enforces it while
+                                the turn runs: once the message has spent it, the tools are removed and the agent
+                                answers. A separate <code>IConversationBudgetTracker</code>
                                 (a singleton) enforces a <em>cross-turn</em> ceiling for the whole conversation
                                 (<code>ConversationTokenBudget</code>, default <strong>1,000,000</strong>
                                 tokens) and gracefully breaks the loop when a long session runs out. If a run stops cleanly after many turns, that's

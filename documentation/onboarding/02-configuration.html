@@ -430,8 +430,11 @@
                                 <td><code>200000</code></td>
                                 <td>
                                     Cap on tokens the agent can spend per <strong>turn</strong> — across system prompt,
-                                    loaded skills, tool schemas, and history. <code>TokenBudgetBehavior</code> enforces
-                                    it. Bound at <code>AppConfig:AI:AgentFramework:DefaultTokenBudget</code>. See
+                                    loaded skills, tool schemas, and history, re-sent on every model call of the turn.
+                                    <code>TokenBudgetBehavior</code> checks an estimate before the turn;
+                                    <code>TurnTokenCeilingMiddleware</code> enforces the real usage while it runs, removing
+                                    the tools so the agent answers once the turn has spent it. The agent is told the
+                                    number. Bound at <code>AppConfig:AI:AgentFramework:DefaultTokenBudget</code>. See
                                     <a href="05-skills.html">Skills</a> for how budget interacts with progressive
                                     disclosure.
                                 </td>

@@ -29,6 +29,8 @@ public static class TokenConventions
     public const string CacheHitRate = "agent.tokens.cache_hit_rate";
     /// <summary>Model replies that stopped because they reached their output-token limit, so were cut off.</summary>
     public const string OutputLimitReached = "agent.tokens.output_limit_reached";
+    /// <summary>User messages whose tool loop spent its whole token ceiling, so its tools were removed for the final answer.</summary>
+    public const string TurnTokenCeilingReached = "agent.tokens.turn_ceiling_reached";
     /// <summary>Estimated cost per conversation turn in USD.</summary>
     public const string CostPerTurn = "agent.tokens.cost_per_turn";
     /// <summary>Total tokens consumed per conversation turn.</summary>

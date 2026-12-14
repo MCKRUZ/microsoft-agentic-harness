@@ -55,4 +55,13 @@ public static class TokenUsageMetrics
     public static Counter<long> OutputLimitReached { get; } =
         AppInstrument.Meter.CreateCounter<long>(
             TokenConventions.OutputLimitReached, "{response}", "Model replies cut off at their output-token limit");
+
+    /// <summary>
+    /// User messages whose tool loop reached its token ceiling (<c>AgentFramework:DefaultTokenBudget</c>), so the
+    /// next model call went out without tools and the agent answered with the work done so far. Tags: agent name.
+    /// Counted once per message, helpers included. A rising count means the ceiling is cutting real work short.
+    /// </summary>
+    public static Counter<long> TurnTokenCeilingReached { get; } =
+        AppInstrument.Meter.CreateCounter<long>(
+            TokenConventions.TurnTokenCeilingReached, "{message}", "Messages whose tool loop reached its token ceiling");
 }

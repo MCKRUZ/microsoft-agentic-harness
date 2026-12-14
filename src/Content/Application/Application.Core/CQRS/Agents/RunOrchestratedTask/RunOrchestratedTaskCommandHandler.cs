@@ -27,8 +27,9 @@ namespace Application.Core.CQRS.Agents.RunOrchestratedTask;
 /// </para>
 /// <para>
 /// How long the run may go on is bounded the way every agent's turn is: the tool-round limit
-/// (<c>AgentFramework:MaxToolRoundsPerRequest</c>), which the orchestrator is told in its instructions,
-/// and the command's timeout.
+/// (<c>AgentFramework:MaxToolRoundsPerRequest</c>) and the turn's token budget
+/// (<c>AgentFramework:DefaultTokenBudget</c>, which the helpers' tokens count toward), both of which the
+/// orchestrator is told in its instructions, and the command's timeout.
 /// </para>
 /// </remarks>
 public class RunOrchestratedTaskCommandHandler : IRequestHandler<RunOrchestratedTaskCommand, OrchestratedTaskResult>
