@@ -155,6 +155,18 @@ them.
   - It changed on all 6 resolved conflicts here, but a sample of 6 proves nothing in general. So the
     gate also checks every merge commit added since the sign-off, and one whose tree differs from
     git's own automatic merge (`git merge-tree`) voids the sign-off.
+  - **That conflict check, tested on the same 73 merges (Verified, 2026-12-14).** It flagged all 6
+    resolved conflicts, including the 2 that kept the `-U0` fingerprint, and none of the 67 clean
+    merges. In all 6, `git merge-tree` itself stopped on a textual conflict (exit 1), so none was a
+    false alarm. A merge with more than two parents is treated as a conflict, since this check
+    cannot replay it.
+  - **Built in step 4.** The gate shows the fingerprint on a tier-2 PR. An approver signs off with
+    `/signoff <fingerprint>`. The sign-off is bound to the newest head the gate had shown with that
+    fingerprint before the comment. It stays valid while the fingerprint is unchanged, that head is
+    still in the PR's history, and no merge since it resolved a conflict. So a force push, even one
+    that keeps the same diff, needs a fresh sign-off. The gate remembers the last 50 heads it showed.
+    If a sign-off's head has dropped out of that list, the sign-off no longer counts and a fresh one
+    is needed.
 - **A merge queue is an alternative, possibly unavailable here.** A queue makes "must be up to
   date" unnecessary, and the crew supports one (**Documented**, "Merge queues"). This repository is
   owned by a user account (**Verified**, `owner.type=User`). I believe GitHub offers merge queues only
