@@ -1,41 +1,48 @@
 name: Review Gate
 
 # The review gate (#987; design: documentation/design/987-review-gate-proposal.md). Observe mode:
-# it labels and reports, and blocks nothing. Step 1 of the build sets each PR's risk tier label.
+# it labels and reports, and blocks nothing. Step 1 sets each PR's risk tier label; step 2 keeps one
+# review summary comment per PR, where findings have stable names and humans `/dismiss` them.
 #
-# WHY workflow_run (read before changing the trigger)
+# WHY workflow_run AND issue_comment (read before changing a trigger)
 # Every other rail runs on `pull_request`, i.e. the PR's OWN copy of the workflow and scripts, which
-# a PR could edit to grade itself (RAILS.md, "Gate integrity"). A workflow_run workflow always runs
-# the DEFAULT BRANCH's copy, so a PR cannot change how its own tier is computed. That holds only
-# while this workflow never executes anything from the PR:
+# a PR could edit to grade itself (RAILS.md, "Gate integrity"). workflow_run and issue_comment always
+# run the DEFAULT BRANCH's copy, so a PR cannot change how it is judged. That holds only while this
+# workflow never executes anything from the PR:
 #   * it checks out the default branch, never the PR;
 #   * it learns what changed from GitHub's API (`pulls/{n}/files`), never from a PR checkout;
-#   * PR-supplied values reach scripts through `env:`, never interpolated into a shell line;
-#   * its token is scoped below to reading code and editing PR labels.
+#   * PR-supplied values reach scripts through `env:` or files, never interpolated into a shell line;
+#   * review artifacts are DATA written by the PR's own review run: the summary job checks each one
+#     against the run it came from and treats every field in it as untrusted text;
+#   * its token is scoped below to reading code and runs, and editing PR labels and comments.
 # Do not add a step that checks out, builds, installs or runs PR code here.
 #
-# It fires when either review rail finishes on a PR. Both run on every PR event, so every push is
-# seen. The tier is recomputed from the PR's current state each time, so the order of runs does not
-# matter. Labels applied with GITHUB_TOKEN start no workflow, so labelling cannot loop.
+# It fires when either review rail finishes on a PR (both run on every PR event, so every push is
+# seen) and when someone comments `/dismiss` on a PR. Each run recomputes from the PR's current
+# state, so the order of runs does not matter. Labels and comments written with GITHUB_TOKEN start no
+# workflow, so the gate cannot trigger itself.
 
 on:
   workflow_run:
     workflows: ["Correctness Review", "Security Review"]
     types: [completed]
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: read
-  pull-requests: write # PR labels
-
-concurrency:
-  group: review-gate-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
-  cancel-in-progress: true
+  actions: read # find the review runs for a head and download their findings artifacts
+  pull-requests: write # PR labels and the summary comment
 
 jobs:
   tier:
     name: tier
-    if: github.event.workflow_run.event == 'pull_request'
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
+    # Job-level, so a comment that starts no job here cannot cancel a run in progress.
+    concurrency:
+      group: review-gate-tier-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: true
     steps:
       - name: Resolve the pull request
         id: pr
@@ -117,3 +124,124 @@ jobs:
             [ "$label" = "tier:$TIER" ] && continue
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/$label" >/dev/null
           done
+
+  summary:
+    name: summary
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/dismiss'))
+    runs-on: ubuntu-latest
+    # One summary writer per PR at a time; a queued run replaces an older queued one, and each run
+    # rebuilds from the PR's current state. A fork PR's review runs carry no PR number, so they group
+    # by commit instead and may race a /dismiss run; the summary self-corrects on the next run.
+    concurrency:
+      group: review-gate-summary-${{ github.event.workflow_run.pull_requests[0].number || github.event.issue.number || github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Resolve the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_FROM_RUN: ${{ github.event.workflow_run.pull_requests[0].number }}
+          PR_FROM_COMMENT: ${{ github.event.issue.number }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          PR="${PR_FROM_RUN:-${PR_FROM_COMMENT:-}}"
+          if [ -z "$PR" ] && [ -n "${RUN_SHA:-}" ]; then
+            PR="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RUN_SHA/pulls" --jq '[.[] | select(.state == "open")][0].number // empty')"
+          fi
+          if [ -z "$PR" ]; then echo "No open pull request found; nothing to summarise."; exit 0; fi
+          case "$PR" in *[!0-9]*) echo "::error::Unexpected PR number '$PR'."; exit 1 ;; esac
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/pr.json"
+          if [ "$(jq -r .state "$RUNNER_TEMP/pr.json")" != "open" ]; then echo "PR #$PR is closed; nothing to summarise."; exit 0; fi
+          HEAD="$(jq -r .head.sha "$RUNNER_TEMP/pr.json")"
+          case "$HEAD" in *[!0-9a-f]*|"") echo "::error::Unexpected head SHA '$HEAD'."; exit 1 ;; esac
+          { echo "number=$PR"; echo "head=$HEAD"; } >> "$GITHUB_OUTPUT"
+
+      - name: Check out the default branch (never the PR)
+        if: steps.pr.outputs.number
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Setup Node
+        if: steps.pr.outputs.number
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+
+      - name: Collect the review runs, comments and permissions
+        if: steps.pr.outputs.number
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.pr.outputs.number }}
+          HEAD: ${{ steps.pr.outputs.head }}
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/gate"; mkdir -p "$DIR"
+          HEAD_REPO="$(jq -r .head.repo.full_name "$RUNNER_TEMP/pr.json")"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" > "$DIR/comments.json"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" > "$DIR/files.json"
+
+          # The newest completed run of each review workflow for the PR's current head. Its artifact
+          # is checked against these API facts (reviewer, head, run id) before anything is read.
+          echo '[]' > "$DIR/manifest.json"
+          for REVIEWER in correctness security; do
+            RUN_ID="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$REVIEWER-review.yml/runs?head_sha=$HEAD&event=pull_request&status=completed&per_page=50" \
+              | jq -r --arg repo "$HEAD_REPO" --arg head "$HEAD" \
+                '[.workflow_runs[] | select(.head_sha == $head and .head_repository.full_name == $repo)] | sort_by(.run_number) | last | if . == null then empty else "\(.id) \(.conclusion)" end')"
+            [ -z "$RUN_ID" ] && { echo "No completed $REVIEWER review for $HEAD yet."; continue; }
+            CONCLUSION="${RUN_ID#* }"; RUN_ID="${RUN_ID%% *}"
+            case "$RUN_ID" in *[!0-9]*|"") echo "::error::Unexpected run id '$RUN_ID'."; exit 1 ;; esac
+            ARTIFACT=""
+            if gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "review-findings-$REVIEWER" -D "$DIR/$REVIEWER"; then
+              ARTIFACT="$DIR/$REVIEWER/findings.json"
+            else
+              echo "::warning::The $REVIEWER review run $RUN_ID left no findings artifact."
+            fi
+            jq --arg r "$REVIEWER" --arg id "$RUN_ID" --arg head "$HEAD" --arg file "$ARTIFACT" --arg c "$CONCLUSION" \
+              '. + [{reviewer: $r, runId: $id, headSha: $head, conclusion: $c, artifactFile: (if $file == "" then null else $file end)}]' \
+              "$DIR/manifest.json" > "$DIR/manifest.next" && mv "$DIR/manifest.next" "$DIR/manifest.json"
+          done
+
+          # Who may dismiss: write access, checked now, for each human who posted a /dismiss.
+          echo '[]' > "$DIR/writers.json"
+          for LOGIN in $(jq -r '[.[][] | select(.user.type != "Bot" and (.body | ascii_downcase | startswith("/dismiss"))) | .user.login] | unique | .[]' "$DIR/comments.json"); do
+            case "$LOGIN" in *[!A-Za-z0-9-]*) continue ;; esac
+            PERM="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$LOGIN/permission" --jq .permission 2>/dev/null || echo none)"
+            case "$PERM" in admin|maintain|write)
+              jq --arg l "$LOGIN" '. + [$l | ascii_downcase]' "$DIR/writers.json" > "$DIR/writers.next" && mv "$DIR/writers.next" "$DIR/writers.json" ;;
+            esac
+          done
+
+      - name: Render the summary
+        id: render
+        if: steps.pr.outputs.number
+        env:
+          HEAD: ${{ steps.pr.outputs.head }}
+          APPROVERS: ${{ vars.RAILS_OVERRIDE_APPROVERS || github.repository_owner }}
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/gate"
+          node .github/scripts/review-summary.mjs update --comments "$DIR/comments.json" --manifest "$DIR/manifest.json" \
+            --writers "$DIR/writers.json" --approvers "$APPROVERS" --files "$DIR/files.json" --head "$HEAD" --out "$DIR/body.md"
+          cat "$DIR/body.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post or update the summary comment
+        if: steps.pr.outputs.number
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.pr.outputs.number }}
+          COMMENT_ID: ${{ steps.render.outputs.comment_id }}
+        run: |
+          set -euo pipefail
+          BODY="$RUNNER_TEMP/gate/body.md"
+          if [ -z "$COMMENT_ID" ]; then
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F "body=@$BODY" >/dev/null
+          else
+            case "$COMMENT_ID" in *[!0-9]*) echo "::error::Unexpected comment id '$COMMENT_ID'."; exit 1 ;; esac
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID" -F "body=@$BODY" >/dev/null
+          fi

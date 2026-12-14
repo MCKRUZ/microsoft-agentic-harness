@@ -13,9 +13,13 @@
 #      security finding; accepting a known risk is a human decision.
 #   2. Posting a commit status or check run by hand. Required checks are published by the
 #      workflows; one posted with Matt's token would stand in for a rail that never ran.
+#   3. Posting a `/dismiss F<n>` comment, or writing to the Review Gate's summary comment. A
+#      dismissal closes a review finding without a fix (#987 step 2); deciding a finding does not
+#      matter is a human call. The Review Gate refuses bot authors itself, but while the agent's `gh`
+#      is Matt's login only this hook tells the two apart. Comment text sent through a file
+#      (`--body-file`, `--input`, `-F body=@file`) is read too.
 #
-# The risk-tier rules that will add to this list (sign-offs, the tier-0 merge rule, the circuit
-# breaker) are deliberately not here yet: they ship with the tier system itself.
+# The rules still to come (sign-offs, the tier-0 merge rule) ship with the gate steps that need them.
 #
 # Residual risk, stated plainly (do not describe this hook as stronger than it is): it inspects
 # the tool call's own text. An agent determined to evade it could still build the request some
@@ -42,6 +46,29 @@ function Deny([string]$reason) {
 }
 
 $GitHubWriteVerb = '(?i)(\bgh\b|\bcurl\b|Invoke-RestMethod|Invoke-WebRequest|api\.github\.com)'
+$DismissPattern = '(?i)/dismiss\s+F\d'
+$SummaryMarker = 'rail:review-summary'
+$CommentWrite = '(?i)(\bgh\s+(pr|issue)\s+comment\b|/comments\b)'
+$DismissMessage = 'a /dismiss comment closes a review finding without a fix. Deciding a finding does not matter is Matt''s call; tell him which finding and why, and let him post it.'
+$SummaryMessage = 'the review summary comment is written only by the Review Gate workflow. Do not edit it or post a copy.'
+
+function Get-ReferencedFileText([string]$command) {
+  # Comment text that reaches GitHub through a file rather than the command line.
+  $paths = [System.Collections.Generic.List[string]]::new()
+  foreach ($m in [regex]::Matches($command, '(?:--body-file|--input)\s+("([^"]+)"|''([^'']+)''|(\S+))')) {
+    $paths.Add(@($m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value | Where-Object { $_ })[0])
+  }
+  foreach ($m in [regex]::Matches($command, '-F\s+\w+=@("([^"]+)"|(\S+))')) {
+    $paths.Add(@($m.Groups[2].Value, $m.Groups[3].Value | Where-Object { $_ })[0])
+  }
+  $text = ''
+  foreach ($p in $paths) {
+    if ($p -and $p -ne '-' -and (Test-Path -LiteralPath $p -PathType Leaf)) {
+      $text += "`n" + (Get-Content -LiteralPath $p -Raw -ErrorAction SilentlyContinue)
+    }
+  }
+  return $text
+}
 $OverrideMessage = 'applying an accepted-risk:* label overrides a blocking review finding. Accepting a known risk is Matt''s decision; surface the finding to him instead.'
 
 try {
@@ -62,12 +89,21 @@ if ($tool -eq 'Bash') {
   if ($command -match '(?i)/(statuses|check-runs)\b' -and $command -match '(?i)(-X\s*POST|--method\s+POST|\s-f\s|\s-F\s|--field|--raw-field|--input)') {
     Deny 'posting a commit status or check run by hand would stand in for a rail that never ran. Only the workflows publish those.'
   }
+  if ($command -match $CommentWrite) {
+    $text = $command + (Get-ReferencedFileText $command)
+    if ($text -match $DismissPattern) { Deny $DismissMessage }
+    if ($text -match $SummaryMarker) { Deny $SummaryMessage }
+  }
   Allow
 }
 
 if ($tool -like 'mcp__github__*') {
   $text = $toolInput | ConvertTo-Json -Depth 10 -Compress
   if ($text -match '(?i)accepted-risk:' -and $text -match '(?i)"labels"') { Deny $OverrideMessage }
+  if ($tool -match '(?i)comment') {
+    if ($text -match $DismissPattern) { Deny $DismissMessage }
+    if ($text -match $SummaryMarker) { Deny $SummaryMessage }
+  }
   Allow
 }
 

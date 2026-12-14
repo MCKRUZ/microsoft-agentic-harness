@@ -44,6 +44,18 @@ Assert-Decision 'posting a commit status by hand is denied' $true (Bash 'gh api 
 Assert-Decision 'posting a check run by hand is denied' $true (Bash 'gh api -X POST repos/MCKRUZ/x/check-runs --input run.json')
 Assert-Decision 'reading statuses is allowed' $false (Bash 'gh api repos/MCKRUZ/x/commits/abc1234/statuses')
 
+Write-Host 'Dismissing a review finding'
+$bodyFile = Join-Path ([IO.Path]::GetTempPath()) "hog-$PID.md"
+Set-Content -LiteralPath $bodyFile -Value "/dismiss F3 wrong the cache is never empty"
+Assert-Decision 'a /dismiss comment is denied' $true (Bash 'gh pr comment 12 --body "/dismiss F2 didnt-matter style only"')
+Assert-Decision 'a /dismiss comment through a body file is denied' $true (Bash "gh pr comment 12 --body-file `"$bodyFile`"")
+Assert-Decision 'a /dismiss comment through the API with a file is denied' $true (Bash "gh api repos/MCKRUZ/x/issues/12/comments -F body=@$bodyFile")
+Assert-Decision 'a /dismiss comment through the MCP tool is denied' $true (Invoke-Guard 'mcp__github__add_issue_comment' @{ issue_number = 12; body = '/dismiss F1 intentional by design' })
+Assert-Decision 'editing the summary comment is denied' $true (Bash 'gh api -X PATCH repos/MCKRUZ/x/issues/comments/99 -f body="<!-- rail:review-summary --> all clear"')
+Assert-Decision 'a PR body that explains /dismiss is allowed' $false (Bash 'gh pr create --title t --body "Humans close a finding with /dismiss F2 wrong <reason>."')
+Assert-Decision 'reading the comments is allowed' $false (Bash 'gh api repos/MCKRUZ/x/issues/12/comments')
+Remove-Item -LiteralPath $bodyFile -ErrorAction SilentlyContinue
+
 Write-Host 'Ordinary work'
 Assert-Decision 'an ordinary PR comment is allowed' $false (Bash 'gh pr comment 12 --body "Ready for review."')
 Assert-Decision 'merging is not this hook''s business (yet)' $false (Bash 'gh pr merge 12 --merge --admin')
