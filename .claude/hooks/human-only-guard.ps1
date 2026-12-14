@@ -58,11 +58,14 @@ $SignoffMessage = 'a /signoff comment is Matt''s approval of a tier-2 change. Te
 # endpoint is denied, unless it is one plain read on one line: `gh variable list|get`, or `gh api`
 # whose every flag is on a short read-only list. Telling a write by its flags missed
 # `curl --request DELETE`, `-d@file`, quoted PowerShell methods, and bundled or quoted short flags
-# (`-iXPATCH`, `'-XDELETE'`), so `gh api` flags are allowed by name, never denied by name. Reads
-# through curl or PowerShell, and any command whose text merely mentions these words (a commit message,
-# a search), are denied too: the accepted cost.
-$ConfigTouch = '(?i)(/(variables|environments)\b|\bgh\s+variable\b)'
-$PlainConfigRead = '(?i)\A[ \t]*gh[ \t]+(variable[ \t]+(list|get)|api)\b[^;&|`$<>\r\n]*\z'
+# (`-iXPATCH`, `'-XDELETE'`), so `gh api` flags are allowed by name, never denied by name. The shell
+# can also build a flag the text does not show (`\-XDELETE`, `{-X,DELETE}`), so a read may contain only
+# plain characters: no backslash, brace, bracket, glob or history character. GitHub's GraphQL
+# environment mutations name no path, so they are matched by name. Reads through curl or PowerShell,
+# reads with a jq filter that needs `[` or `|`, and any command whose text merely mentions these words
+# (a commit message, a search) are denied too: the accepted cost.
+$ConfigTouch = '(?i)(/(variables|environments)\b|\bgh\s+variable\b|\b(create|update|delete)Environment\b)'
+$PlainConfigRead = '(?i)\A[ \t]*gh[ \t]+(variable[ \t]+(list|get)|api)\b[A-Za-z0-9 \t_./:=@,''"-]*\z'
 $ApiReadFlags = @('--jq', '-q', '--paginate', '--slurp', '--silent')
 
 function Test-PlainConfigRead([string]$command) {
