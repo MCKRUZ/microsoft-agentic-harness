@@ -57,7 +57,8 @@ $SummaryMarker = 'rail:review-summary'
 # agent's own identity (#987 step 5): the Review Gate already refuses any dismissal posted by a bot.
 $CommentCommand = '(?i)\bgh\s+(pr|issue)\s+comment\b'
 $CommentEndpoint = '(?i)(/comments\b|addComment|updateIssueComment)'
-$PlainView = '(?i)^\s*gh\s+(pr|issue)\s+view\b[^;&|`$<>]*$'
+# One command on one line: no chaining, substitution, redirection or line break may follow.
+$PlainView = '(?i)\A[ \t]*gh[ \t]+(pr|issue)[ \t]+view\b[^;&|`$<>\r\n]*\z'
 $DismissMessage = 'a /dismiss comment closes a review finding without a fix. Deciding a finding does not matter is Matt''s call; tell him which finding and why, and let him post it.'
 $SummaryMessage = 'the review summary comment is written only by the Review Gate workflow. Do not edit it or post a copy.'
 
