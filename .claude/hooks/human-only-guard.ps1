@@ -7,7 +7,7 @@
 # that promise is hard to keep mechanically: the agent's `gh` is authenticated AS Matt, so to
 # GitHub an agent-applied override label or an agent-posted check result is indistinguishable from
 # his. This hook makes the difference real for every action taken through Claude Code. It fires on
-# PreToolUse for Bash and the GitHub MCP tools and denies:
+# PreToolUse for Bash, PowerShell and the GitHub MCP tools and denies:
 #
 #   1. Applying an `accepted-risk:*` label. Those labels override a blocking correctness or
 #      security finding; accepting a known risk is a human decision.
@@ -23,6 +23,9 @@
 #   5. Changing a repository or environment variable, or an environment. They decide who may sign off
 #      or dismiss (`RAILS_SIGNOFF_APPROVERS`, `RAILS_OVERRIDE_APPROVERS`) and which branches may use
 #      the Gate App's key (the `crew-gate` environment). Reading them stays allowed.
+#   6. Reviewing a PR: approving, requesting changes or commenting as a review, by `gh pr review`, the
+#      reviews endpoint, the GraphQL review mutations or the MCP review tools (#987 step 5). Once the
+#      agent opens PRs as its own App, an approval sent with the owner's login would count as his.
 #
 # The rule still to come (the tier-0 merge rule) ships with the gate step that needs it.
 #
@@ -65,18 +68,24 @@ $SignoffMessage = 'a /signoff comment is Matt''s approval of a tier-2 change. Te
 # reads with a jq filter that needs `[` or `|`, and any command whose text merely mentions these words
 # (a commit message, a search) are denied too: the accepted cost.
 $ConfigTouch = '(?i)(/(variables|environments)\b|\bgh\s+variable\b|\b(create|update|delete)Environment\b)'
-$PlainConfigRead = '(?i)\A[ \t]*gh[ \t]+(variable[ \t]+(list|get)|api)\b[A-Za-z0-9 \t_./:=@,''"-]*\z'
+$PlainChars = '[A-Za-z0-9 \t_./:=@,''"-]*\z'
+$PlainApiRead = '(?i)\A[ \t]*gh[ \t]+api\b' + $PlainChars
+$PlainVariableRead = '(?i)\A[ \t]*gh[ \t]+variable[ \t]+(list|get)\b' + $PlainChars
 $ApiReadFlags = @('--jq', '-q', '--paginate', '--slurp', '--silent')
+# Approving or reviewing a PR, by any route the text can name (fail closed, like the rules above).
+$ReviewTouch = '(?i)(\bpr\s+review\b|/reviews\b|\b(addPullRequestReview|submitPullRequestReview)\b)'
+$ReviewMessage = 'reviewing or approving a PR is Matt''s call: an approval sent with his login counts as his. Tell him the PR is ready instead.'
 
-function Test-PlainConfigRead([string]$command) {
-  if ($command -notmatch $PlainConfigRead) { return $false }
-  if ($command -match '(?i)\A[ \t]*gh[ \t]+variable\b') { return $true }
-  # Every token that starts with a dash, wherever a quote or `=` puts it, must be a read-only flag.
+# One plain `gh api` read: plain characters only, and every token that starts with a dash, wherever a
+# quote or `=` puts it, is a read-only flag.
+function Test-PlainApiRead([string]$command) {
+  if ($command -notmatch $PlainApiRead) { return $false }
   foreach ($m in [regex]::Matches($command, '(?:^|[\s''"=])(-[^\s''"=]*)')) {
     if ($ApiReadFlags -notcontains $m.Groups[1].Value.ToLowerInvariant()) { return $false }
   }
   return $true
 }
+function Test-PlainConfigRead([string]$command) { return ($command -match $PlainVariableRead) -or (Test-PlainApiRead $command) }
 $ConfigMessage = 'repository and environment variables, and environments, decide who may sign off or dismiss and which branches may use the Gate App''s key. Changing them is Matt''s call; tell him what you would change and why.'
 $SummaryMarker = 'rail:review-summary'
 # Fail closed (Matt's call, 2026-12-13, after the third review round): any command that touches a
@@ -131,7 +140,7 @@ try {
 $tool = [string]$payload.tool_name
 $toolInput = $payload.tool_input
 
-if ($tool -eq 'Bash') {
+if ($tool -eq 'Bash' -or $tool -eq 'PowerShell') {
   $command = [string]$toolInput.command
   if (-not $command -or $command -notmatch $GitHubWriteVerb) { Allow }
 
@@ -139,6 +148,7 @@ if ($tool -eq 'Bash') {
     Deny $OverrideMessage
   }
   if ($command -match $ConfigTouch -and -not (Test-PlainConfigRead $command)) { Deny $ConfigMessage }
+  if ($command -match $ReviewTouch -and -not (Test-PlainApiRead $command)) { Deny $ReviewMessage }
   if ($command -match '(?i)/(statuses|check-runs)\b' -and $command -match '(?i)(-X\s*POST|--method\s+POST|\s-f\s|\s-F\s|--field|--raw-field|--input)') {
     Deny 'posting a commit status or check run by hand would stand in for a rail that never ran. Only the workflows publish those.'
   }
@@ -152,6 +162,8 @@ if ($tool -eq 'Bash') {
 }
 
 if ($tool -like 'mcp__github__*') {
+  # Every review-writing tool; reading a PR's reviews (pull_request_read) stays allowed.
+  if ($tool -match '(?i)review' -and $tool -notmatch '(?i)(_read$|^mcp__github__(get|list|search)_)') { Deny $ReviewMessage }
   $text = $toolInput | ConvertTo-Json -Depth 10 -Compress
   if ($text -match '(?i)accepted-risk:' -and $text -match '(?i)"labels"') { Deny $OverrideMessage }
   if ($tool -match '(?i)comment') {

@@ -120,6 +120,21 @@ Assert-Decision 'listing variables is allowed' $false (Bash 'gh variable list')
 Assert-Decision 'reading an environment is allowed' $false (Bash 'gh api repos/MCKRUZ/x/environments/crew-gate --jq .protection_rules')
 Assert-Decision 'reading the variables is allowed' $false (Bash 'gh api repos/MCKRUZ/x/actions/variables')
 
+Write-Host 'Reviewing or approving a PR'
+Assert-Decision 'gh pr review --approve is denied' $true (Bash 'gh pr review 12 --approve')
+Assert-Decision 'gh pr review -a is denied' $true (Bash 'gh pr review 12 -a -b "lgtm"')
+Assert-Decision 'a review comment is denied too' $true (Bash 'gh pr review 12 --comment -b "nit"')
+Assert-Decision 'an APPROVE through the reviews endpoint is denied' $true (Bash 'gh api repos/o/r/pulls/12/reviews -f event=APPROVE')
+Assert-Decision 'an APPROVE through curl is denied' $true (Bash 'curl -X POST -d "{\"event\":\"APPROVE\"}" https://api.github.com/repos/o/r/pulls/12/reviews')
+Assert-Decision 'a GraphQL addPullRequestReview is denied' $true (Bash 'gh api graphql -f query="mutation { addPullRequestReview(input: {pullRequestId: \"P\", event: APPROVE}) { clientMutationId } }"')
+Assert-Decision 'a PowerShell approval is denied' $true (Invoke-Guard 'PowerShell' @{ command = 'gh pr review 12 --approve' })
+Assert-Decision 'a PowerShell /signoff comment is denied' $true (Invoke-Guard 'PowerShell' @{ command = 'gh pr comment 12 --body "/signoff 7bd389e5c851fb1438d7de249a5ccabb31ba4cd4"' })
+Assert-Decision 'the MCP review tool is denied' $true (Invoke-Guard 'mcp__github__pull_request_review_write' @{ method = 'create'; event = 'APPROVE'; pullNumber = 12 })
+Assert-Decision 'the MCP pending-review comment tool is denied' $true (Invoke-Guard 'mcp__github__add_comment_to_pending_review' @{ pullNumber = 12; body = 'x' })
+Assert-Decision 'reading a PR''s reviews through the API is allowed' $false (Bash 'gh api repos/o/r/pulls/12/reviews --jq .total_count')
+Assert-Decision 'reading a PR through MCP is allowed' $false (Invoke-Guard 'mcp__github__pull_request_read' @{ method = 'get_reviews'; pullNumber = 12 })
+Assert-Decision 'gh pr view with reviews is allowed' $false (Bash 'gh pr view 12 --json reviews')
+
 Write-Host 'Ordinary work'
 Assert-Decision 'an ordinary PR comment is allowed' $false (Bash 'gh pr comment 12 --body "Ready for review."')
 Assert-Decision 'merging is not this hook''s business (yet)' $false (Bash 'gh pr merge 12 --merge --admin')

@@ -124,6 +124,9 @@ jobs:
         continue-on-error: true
         uses: anthropics/claude-code-action@v1
         with:
+          # The agent's own GitHub App (#987 step 5) opens PRs and pushes; the action refuses every bot
+          # it is not told about. Named exactly, never '*': this repository is public.
+          allowed_bots: 'mckruz-agent[bot]'
           # Billed to the Claude subscription, not metered API credits — the same
           # pot scripts/rails/run-gates.sh uses locally. Deliberately the ONLY
           # credential passed: handing the CLI both leaves precedence undefined,
