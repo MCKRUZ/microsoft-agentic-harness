@@ -54,10 +54,14 @@ $GitHubWriteVerb = '(?i)(\bgh\b|\bcurl\b|\bwget\b|Invoke-RestMethod|Invoke-WebRe
 $DismissPattern = '(?i)/dismiss\s+F\d'
 $SignoffPattern = '(?i)/signoff\b'
 $SignoffMessage = 'a /signoff comment is Matt''s approval of a tier-2 change. Tell him the PR is ready and show him the fingerprint the gate printed; he posts it.'
-# `gh variable set|delete`, or a write to a variables or environments endpoint (any method but GET).
-$ConfigCommand = '(?i)\bgh\s+variable\s+(set|delete|remove)\b'
-$ConfigEndpoint = '(?i)/(variables|environments)\b'
-$WriteFlag = '(?i)(-X\s*(POST|PATCH|PUT|DELETE)|--method[\s=]+(POST|PATCH|PUT|DELETE)|\s-f|\s-F|--field|--raw-field|--input|-Method\s+(Post|Patch|Put|Delete)|\s-d\s|--data|--json)'
+# Fail closed, as for comments: any command that names `gh variable` or a variables or environments
+# endpoint is denied, unless it is one plain read on one line (`gh variable list|get`, or `gh api`
+# with no method, field or input flag). Telling a write by its flags missed `curl --request DELETE`,
+# `-d@file` and quoted PowerShell methods. Reads through curl or PowerShell are denied too: the
+# accepted cost.
+$ConfigTouch = '(?i)(/(variables|environments)\b|\bgh\s+variable\b)'
+$PlainConfigRead = '(?i)\A[ \t]*gh[ \t]+(variable[ \t]+(list|get)|api)\b[^;&|`$<>\r\n]*\z'
+$ApiWriteFlag = '(?i)(\s-X|--method|\s-f|\s-F|--field|--raw-field|--input)'
 $ConfigMessage = 'repository and environment variables, and environments, decide who may sign off or dismiss and which branches may use the Gate App''s key. Changing them is Matt''s call; tell him what you would change and why.'
 $SummaryMarker = 'rail:review-summary'
 # Fail closed (Matt's call, 2026-12-13, after the third review round): any command that touches a
@@ -119,7 +123,7 @@ if ($tool -eq 'Bash') {
   if ($command -match '(?i)accepted-risk:' -and $command -match '(?i)(--add-label|/labels\b|label(s)?\s*=)' -and $command -notmatch '(?i)\bgh\s+label\s+(create|list|view|edit)\b') {
     Deny $OverrideMessage
   }
-  if ($command -match $ConfigCommand -or ($command -match $ConfigEndpoint -and $command -match $WriteFlag)) { Deny $ConfigMessage }
+  if ($command -match $ConfigTouch -and -not ($command -match $PlainConfigRead -and $command -notmatch $ApiWriteFlag)) { Deny $ConfigMessage }
   if ($command -match '(?i)/(statuses|check-runs)\b' -and $command -match '(?i)(-X\s*POST|--method\s+POST|\s-f\s|\s-F\s|--field|--raw-field|--input)') {
     Deny 'posting a commit status or check run by hand would stand in for a rail that never ran. Only the workflows publish those.'
   }

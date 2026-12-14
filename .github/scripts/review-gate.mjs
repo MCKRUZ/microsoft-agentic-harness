@@ -181,11 +181,12 @@ export function evaluate({
   const prior = priorState(priorRuns, appId, pr, { complete: memoryComplete });
   const tiered = tierOf(files, changedFiles, prior.state.floor, prior.hold);
   const warnings = prior.warning ? [prior.warning] : [];
+  const effectiveTier = effectiveTierOf(tiered.tier, breakers);
   const current = readFingerprint(fingerprint, head);
-  const seen = recordSeen(prior.state.seen, current, now);
+  // A head counts as shown only when the check asked for a sign-off on it, i.e. at tier 2.
+  const seen = effectiveTier < 2 ? prior.state.seen : recordSeen(prior.state.seen, current, now);
   const holders = (level) => Object.entries(permissions).filter(([, p]) => p === level).map(([l]) => l);
   const signoff = checkSignoff({ comments, approvers: signoffApprovers, writers: holders('write'), unchecked: holders('error'), seen, current });
-  const effectiveTier = effectiveTierOf(tiered.tier, breakers);
   const notes = signoffNotes(effectiveTier, signoff, current);
   const gateNotes = effectiveTier < 2 ? [] : [`**Sign-off:** ${notes.line}`, ...notes.refused];
   const summary = update({

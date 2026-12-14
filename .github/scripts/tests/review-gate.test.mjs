@@ -214,9 +214,11 @@ test('tier 2: the gate shows the fingerprint, then passes on a sign-off it can b
 });
 
 test('below tier 2 the sign-off is neither asked for nor shown', () => {
-  const result = evaluate(inputs({ fingerprint: null }));
+  const fingerprint = { head: HEAD, base: 'b'.repeat(40), fingerprint: 'f'.repeat(40), commits: [] };
+  const result = evaluate(inputs({ fingerprint }));
   assert.match(result.check.output.summary, /\*\*Sign-off:\*\* not needed/);
   assert.ok(!result.body.includes('/signoff'));
+  assert.deepEqual(parseGateState(result.check.output.text).seen, [], 'a fingerprint never shown is not remembered as shown');
 });
 
 test('the CLI evaluates end to end and fails on a bad head or missing memory file', () => {

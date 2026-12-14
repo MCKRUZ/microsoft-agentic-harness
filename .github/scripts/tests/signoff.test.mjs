@@ -14,14 +14,16 @@ const comment = (body, over = {}) => ({ id: 1, login: 'matt', isBot: false, crea
 const signoff = (fp = FP, over = {}) => comment(`/signoff ${fp}`, over);
 
 // The PR's commits from the merge base: c1 → c2 (the head Matt saw) → m1, a clean merge of main
-// (sha 7) → m2, a merge that resolved a conflict with main (sha 8) → c3.
-const [C1, C2, M1, M2, C3, MAIN1, MAIN2, BASE] = ['1', '2', '3', '4', '6', '7', '8', '9'].map(sha);
+// (sha 7) → m2, a merge that resolved a conflict with main (sha 8) → m3, another clean merge (sha a)
+// → c4, an ordinary commit.
+const [C1, C2, M1, M2, M3, C4, MAIN1, MAIN2, MAIN3, BASE] = ['1', '2', '3', '4', '5', '6', '7', '8', 'a', '9'].map(sha);
 const commits = [
   { sha: C1, parents: [BASE], conflict: false },
   { sha: C2, parents: [C1], conflict: false },
   { sha: M1, parents: [C2, MAIN1], conflict: false },
   { sha: M2, parents: [M1, MAIN2], conflict: true },
-  { sha: C3, parents: [M2], conflict: false },
+  { sha: M3, parents: [M2, MAIN3], conflict: false },
+  { sha: C4, parents: [M3], conflict: false },
 ];
 const graphTo = (head) => commits.slice(0, commits.findIndex((c) => c.sha === head) + 1);
 const current = (head, fingerprint = FP) => ({ head, fingerprint, commits: graphTo(head) });
@@ -46,7 +48,15 @@ test('a merge that resolved a conflict voids it, even when the fingerprint is un
 
 test('a conflict merge from BEFORE the signed head does not void it', () => {
   const seen = [{ head: M2, fingerprint: FP, at: at(10) }];
-  assert.equal(judge({ seen, current: current(C3) }).valid, true);
+  assert.equal(judge({ seen, current: current(M3) }).valid, true);
+});
+
+test('any ordinary commit since the signed head voids it, even one that keeps the fingerprint', () => {
+  // patch-id ignores hunk positions: a line moved to another spot with the same context keeps the
+  // fingerprint (found in review: `X: 1` moved between two identical YAML blocks kept 562264…).
+  const seen = [{ head: M3, fingerprint: FP, at: at(10) }];
+  assert.match(judge({ seen, current: current(C4) }).rejected[0].problem, /commit 6666666 since then changed the PR/);
+  assert.match(judge({ current: current(M2) }).rejected[0].problem, /resolved a conflict/, 'clean merges before the conflict do not hide it');
 });
 
 test('a change to the PR\'s own diff voids it', () => {

@@ -6,10 +6,12 @@
 //   1. the PR's fingerprint is still the one signed, so its own changes have not moved;
 //   2. the head the approver saw (the newest head the gate had shown with that fingerprint before the
 //      comment) is still in the PR's history, so no force push rewrote it;
-//   3. no merge since that head resolved a conflict, because a resolution can change what the PR does
-//      while leaving the fingerprint as it was.
-// An update-from-main merge that does not touch the PR's changes keeps the sign-off. Anything else
-// needs a fresh one. Every input is data the workflow fetched; comments are untrusted text.
+//   3. every commit since that head is a merge that git could have made by itself, with no conflict to
+//      resolve. A patch-id ignores where in a file a change sits, so a commit that moves a signed line
+//      to another place with the same surrounding lines keeps the fingerprint; and a resolution can
+//      change what the PR does while leaving the fingerprint as it was.
+// So an update-from-main merge that does not touch the PR's changes keeps the sign-off, and any other
+// commit needs a fresh one. Every input is data the workflow fetched; comments are untrusted text.
 
 export const FINGERPRINT = /^[0-9a-f]{40}$/;
 const SHA = /^[0-9a-f]{40}$/;
@@ -70,7 +72,10 @@ function judgeOne(signoff, { seen, current }) {
   const sinceHead = reachable(current.commits, current.head);
   if (!sinceHead.has(shown.head)) return `the head it was given for (${shown.head.slice(0, 7)}) is no longer in this PR's history`;
   const before = reachable(current.commits, shown.head);
-  const conflict = current.commits.find((c) => c.conflict && sinceHead.has(c.sha) && !before.has(c.sha));
+  const added = current.commits.filter((c) => sinceHead.has(c.sha) && !before.has(c.sha));
+  const edit = added.find((c) => c.parents.length < 2);
+  if (edit) return `commit ${edit.sha.slice(0, 7)} since then changed the PR; only a clean merge from the base keeps a sign-off`;
+  const conflict = added.find((c) => c.conflict);
   return conflict ? `merge ${conflict.sha.slice(0, 7)} since then resolved a conflict` : null;
 }
 
