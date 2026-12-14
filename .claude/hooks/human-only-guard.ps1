@@ -48,18 +48,26 @@ function Deny([string]$reason) {
 $GitHubWriteVerb = '(?i)(\bgh\b|\bcurl\b|Invoke-RestMethod|Invoke-WebRequest|api\.github\.com)'
 $DismissPattern = '(?i)/dismiss\s+F\d'
 $SummaryMarker = 'rail:review-summary'
-$CommentWrite = '(?i)(\bgh\s+(pr|issue)\s+comment\b|/comments\b)'
+# A comment is written by `gh pr|issue comment`, or by an API call to a comments endpoint (or the
+# GraphQL addComment mutation) that sends a body. A read of the same endpoint is left alone.
+$CommentCommand = '(?i)\bgh\s+(pr|issue)\s+comment\b'
+$CommentEndpoint = '(?i)(/comments\b|addComment|updateIssueComment)'
+$SendsBody = '(?i)(-X\s*(POST|PATCH|PUT)|--method\s+(POST|PATCH|PUT)|\s-[fF]\s|--field|--raw-field|--input|\bgraphql\b)'
 $DismissMessage = 'a /dismiss comment closes a review finding without a fix. Deciding a finding does not matter is Matt''s call; tell him which finding and why, and let him post it.'
 $SummaryMessage = 'the review summary comment is written only by the Review Gate workflow. Do not edit it or post a copy.'
 
 function Get-ReferencedFileText([string]$command) {
   # Comment text that reaches GitHub through a file rather than the command line.
   $paths = [System.Collections.Generic.List[string]]::new()
-  foreach ($m in [regex]::Matches($command, '(?:--body-file|--input)\s+("([^"]+)"|''([^'']+)''|(\S+))')) {
+  # --body-file / --input (space or =), and gh pr|issue comment's short -F <file>; not gh api's -F key=value.
+  foreach ($m in [regex]::Matches($command, '(?:--body-file|--input)(?:\s+|=)("([^"]+)"|''([^'']+)''|(\S+))')) {
     $paths.Add(@($m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value | Where-Object { $_ })[0])
   }
-  foreach ($m in [regex]::Matches($command, '-F\s+\w+=@("([^"]+)"|(\S+))')) {
-    $paths.Add(@($m.Groups[2].Value, $m.Groups[3].Value | Where-Object { $_ })[0])
+  foreach ($m in [regex]::Matches($command, '\s-F\s+(?![\w-]+=)("([^"]+)"|''([^'']+)''|(\S+))')) {
+    $paths.Add(@($m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value | Where-Object { $_ })[0])
+  }
+  foreach ($m in [regex]::Matches($command, '(?:-F|--field)\s+["'']?\w+=@(?:"([^"]+)"|''([^'']+)''|([^\s"'']+))')) {
+    $paths.Add(@($m.Groups[1].Value, $m.Groups[2].Value, $m.Groups[3].Value | Where-Object { $_ })[0])
   }
   $text = ''
   foreach ($p in $paths) {
@@ -89,7 +97,7 @@ if ($tool -eq 'Bash') {
   if ($command -match '(?i)/(statuses|check-runs)\b' -and $command -match '(?i)(-X\s*POST|--method\s+POST|\s-f\s|\s-F\s|--field|--raw-field|--input)') {
     Deny 'posting a commit status or check run by hand would stand in for a rail that never ran. Only the workflows publish those.'
   }
-  if ($command -match $CommentWrite) {
+  if ($command -match $CommentCommand -or ($command -match $CommentEndpoint -and $command -match $SendsBody)) {
     $text = $command + (Get-ReferencedFileText $command)
     if ($text -match $DismissPattern) { Deny $DismissMessage }
     if ($text -match $SummaryMarker) { Deny $SummaryMessage }

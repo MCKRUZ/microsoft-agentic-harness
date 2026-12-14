@@ -129,7 +129,7 @@ jobs:
     name: summary
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/dismiss'))
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, '/dismiss'))
     runs-on: ubuntu-latest
     # One summary writer per PR at a time; a queued run replaces an older queued one, and each run
     # rebuilds from the PR's current state. A fork PR's review runs carry no PR number, so they group
@@ -187,34 +187,40 @@ jobs:
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" > "$DIR/files.json"
 
           # The newest completed run of each review workflow for the PR's current head. Its artifact
-          # is checked against these API facts (reviewer, head, run id) before anything is read.
+          # is checked against these API facts (reviewer, head, run id, attempt) before anything is
+          # read; the attempt's start time dates its findings, so an older /dismiss cannot reach them.
           echo '[]' > "$DIR/manifest.json"
           for REVIEWER in correctness security; do
-            RUN_ID="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$REVIEWER-review.yml/runs?head_sha=$HEAD&event=pull_request&status=completed&per_page=50" \
+            RUN="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$REVIEWER-review.yml/runs?head_sha=$HEAD&event=pull_request&status=completed&per_page=50" \
               | jq -r --arg repo "$HEAD_REPO" --arg head "$HEAD" \
-                '[.workflow_runs[] | select(.head_sha == $head and .head_repository.full_name == $repo)] | sort_by(.run_number) | last | if . == null then empty else "\(.id) \(.conclusion)" end')"
-            [ -z "$RUN_ID" ] && { echo "No completed $REVIEWER review for $HEAD yet."; continue; }
-            CONCLUSION="${RUN_ID#* }"; RUN_ID="${RUN_ID%% *}"
-            case "$RUN_ID" in *[!0-9]*|"") echo "::error::Unexpected run id '$RUN_ID'."; exit 1 ;; esac
+                '[.workflow_runs[] | select(.head_sha == $head and .head_repository.full_name == $repo)] | sort_by(.run_number) | last | if . == null then empty else "\(.id) \(.run_attempt) \(.run_started_at) \(.conclusion)" end')"
+            [ -z "$RUN" ] && { echo "No completed $REVIEWER review for $HEAD yet."; continue; }
+            read -r RUN_ID ATTEMPT STARTED CONCLUSION <<<"$RUN"
+            case "$RUN_ID$ATTEMPT" in *[!0-9]*|"") echo "::error::Unexpected run '$RUN'."; exit 1 ;; esac
             ARTIFACT=""
-            if gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "review-findings-$REVIEWER" -D "$DIR/$REVIEWER"; then
+            if gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "review-findings-$REVIEWER-$ATTEMPT" -D "$DIR/$REVIEWER"; then
               ARTIFACT="$DIR/$REVIEWER/findings.json"
             else
-              echo "::warning::The $REVIEWER review run $RUN_ID left no findings artifact."
+              echo "::warning::The $REVIEWER review run $RUN_ID (attempt $ATTEMPT) left no findings artifact."
             fi
-            jq --arg r "$REVIEWER" --arg id "$RUN_ID" --arg head "$HEAD" --arg file "$ARTIFACT" --arg c "$CONCLUSION" \
-              '. + [{reviewer: $r, runId: $id, headSha: $head, conclusion: $c, artifactFile: (if $file == "" then null else $file end)}]' \
+            jq --arg r "$REVIEWER" --arg id "$RUN_ID" --arg n "$ATTEMPT" --arg t "$STARTED" --arg head "$HEAD" --arg file "$ARTIFACT" --arg c "$CONCLUSION" \
+              '. + [{reviewer: $r, runId: $id, attempt: $n, startedAt: $t, headSha: $head, conclusion: $c, artifactFile: (if $file == "" then null else $file end)}]' \
               "$DIR/manifest.json" > "$DIR/manifest.next" && mv "$DIR/manifest.next" "$DIR/manifest.json"
           done
 
-          # Who may dismiss: write access, checked now, for each human who posted a /dismiss.
-          echo '[]' > "$DIR/writers.json"
-          for LOGIN in $(jq -r '[.[][] | select(.user.type != "Bot" and (.body | ascii_downcase | startswith("/dismiss"))) | .user.login] | unique | .[]' "$DIR/comments.json"); do
+          # Who may dismiss: write access, checked now, for each human who posted a /dismiss. A lookup
+          # that fails is recorded as "error", so the summary says it could not check rather than
+          # reporting the person as lacking access.
+          echo '{}' > "$DIR/permissions.json"
+          for LOGIN in $(jq -r '[.[][] | select(.user.type != "Bot" and (.body | ascii_downcase | test("^\\s*/dismiss"))) | .user.login] | unique | .[]' "$DIR/comments.json"); do
             case "$LOGIN" in *[!A-Za-z0-9-]*) continue ;; esac
-            PERM="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$LOGIN/permission" --jq .permission 2>/dev/null || echo none)"
-            case "$PERM" in admin|maintain|write)
-              jq --arg l "$LOGIN" '. + [$l | ascii_downcase]' "$DIR/writers.json" > "$DIR/writers.next" && mv "$DIR/writers.next" "$DIR/writers.json" ;;
-            esac
+            if PERM="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$LOGIN/permission" --jq .permission)"; then
+              case "$PERM" in admin|maintain|write) LEVEL=write ;; *) LEVEL=read ;; esac
+            else
+              echo "::warning::Could not check $LOGIN's permission on this repository; their /dismiss is not counted this run."
+              LEVEL=error
+            fi
+            jq --arg l "$LOGIN" --arg p "$LEVEL" '. + {($l): $p}' "$DIR/permissions.json" > "$DIR/permissions.next" && mv "$DIR/permissions.next" "$DIR/permissions.json"
           done
 
       - name: Render the summary
@@ -227,7 +233,7 @@ jobs:
           set -euo pipefail
           DIR="$RUNNER_TEMP/gate"
           node .github/scripts/review-summary.mjs update --comments "$DIR/comments.json" --manifest "$DIR/manifest.json" \
-            --writers "$DIR/writers.json" --approvers "$APPROVERS" --files "$DIR/files.json" --head "$HEAD" --out "$DIR/body.md"
+            --permissions "$DIR/permissions.json" --approvers "$APPROVERS" --files "$DIR/files.json" --head "$HEAD" --out "$DIR/body.md"
           cat "$DIR/body.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Post or update the summary comment

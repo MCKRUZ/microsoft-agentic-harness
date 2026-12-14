@@ -69,6 +69,8 @@ sign-off on the PR.
    - **resolved**: the workflow lists this review's still-open findings in the file it names. For each
      one this diff now fixes, give its `id` and the `anchor` of the line that fixes it. Leave out any
      you are not sure about: a finding closes only when a review names its fix, never by omission.
+   - The same file lists the findings a human **dismissed**. Do not report one again unless the code
+     at it has changed since; a repeat is listed as a new finding.
    - Report a still-present open finding again with the same `class` and `anchor` path, and it keeps
      its name. Write `{"findings": [], "resolved": []}` when there is nothing to report.
 

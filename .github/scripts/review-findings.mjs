@@ -36,9 +36,11 @@ const clip = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().sli
 const isPath = (p) => typeof p === 'string' && p.length <= LIMITS.path && SAFE_PATH.test(p);
 const isLine = (n) => Number.isInteger(n) && n >= 1 && n <= 9_999_999;
 const asList = (value) => (Array.isArray(value) ? value : []);
+const ATTEMPT = /^[1-9]\d{0,3}$/;
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 const EMPTY_LISTS = Object.freeze({ findings: [], resolved: [], dropped: 0 });
 
-export const emptyState = () => ({ v: 1, next: 1, runs: [], findings: [] });
+export const emptyState = () => ({ v: 1, next: 1, runs: [], findings: [], dismissed: [] });
 
 function normalizeFinding(raw) {
   const title = clip(raw?.title, LIMITS.title);
@@ -50,6 +52,26 @@ function normalizeFinding(raw) {
 function normalizeResolved(raw) {
   if (!FINDING_ID.test(String(raw?.id ?? '')) || !isPath(raw?.path) || !isLine(raw?.line)) return null;
   return { id: raw.id, path: raw.path, line: raw.line };
+}
+
+const isText = (v) => typeof v === 'string';
+const isResolution = (r) => r === null || (isPath(r?.path) && isLine(r?.line) && isText(r?.head));
+
+/**
+ * A finding read back from a stored state passes the same checks as a reviewer's fresh output, plus
+ * its bookkeeping. The state can be edited by hand, so it gets no more trust than model output.
+ */
+export function isStoredFinding(f) {
+  const clean = normalizeFinding(f);
+  return clean !== null && clean.title === f.title && FINDING_ID.test(String(f.id)) && REVIEWERS.includes(f.reviewer)
+    && isText(f.firstHead) && isText(f.lastHead) && ISO_TIME.test(String(f.firstSeenAt)) && isResolution(f.resolved);
+}
+
+export function isStoredRun(r) {
+  return REVIEWERS.includes(r?.reviewer) && STATUSES.includes(r.status) && isText(r.runId) && ATTEMPT.test(String(r.attempt))
+    && isText(r.headSha) && (r.verdict === null || ['PASS', 'BLOCK'].includes(r.verdict))
+    && Number.isInteger(r.dropped) && r.dropped >= 0 && (r.findingsError === null || isText(r.findingsError))
+    && (r.conclusion === null || CONCLUSIONS.includes(r.conclusion));
 }
 
 /** The model writes `anchor: "path:line"`; the stored form splits it into path and line. */
@@ -83,7 +105,7 @@ function parseJson(text) {
  * `required` says whether the reviewer had to run, `verdictText` is its verdict file (null if
  * absent), `findingsText` its findings file (null if absent). Only a completed run carries findings.
  */
-export function packageArtifact({ reviewer, required, verdictText, findingsText, headSha, runId }) {
+export function packageArtifact({ reviewer, required, verdictText, findingsText, headSha, runId, attempt }) {
   if (!REVIEWERS.includes(reviewer)) throw new Error(`unknown reviewer ${reviewer}`);
   const [first = '', second = ''] = (verdictText ?? '').split(/\r?\n/);
   const verdict = VERDICT_LINE[reviewer].exec(first)?.[1] ?? null;
@@ -94,9 +116,20 @@ export function packageArtifact({ reviewer, required, verdictText, findingsText,
   const parsed = completed ? parseJson(findingsText) : { value: null, error: null };
   const lists = completed ? cleanReviewerOutput(parsed.value) : EMPTY_LISTS;
   return {
-    schema: 1, reviewer, headSha: String(headSha), runId: String(runId), status,
+    schema: 1, reviewer, headSha: String(headSha), runId: String(runId), attempt: String(attempt), status,
     verdict: completed ? verdict : null, findingsError: parsed.error, ...lists,
   };
+}
+
+/**
+ * The facts about a review run that come from the GitHub API, never from its artifact: which
+ * reviewer, head, run, attempt (a re-run keeps the run id), and when the attempt started.
+ */
+function runFacts({ reviewer, headSha, runId, attempt, startedAt }) {
+  if (!REVIEWERS.includes(reviewer) || !ATTEMPT.test(String(attempt)) || !ISO_TIME.test(String(startedAt))) {
+    throw new Error(`bad run facts for ${reviewer} run ${runId}`);
+  }
+  return { reviewer, headSha: String(headSha), runId: String(runId), attempt: String(attempt), startedAt: String(startedAt) };
 }
 
 /**
@@ -105,25 +138,25 @@ export function packageArtifact({ reviewer, required, verdictText, findingsText,
  */
 export function validateArtifact(raw, expected) {
   if (raw?.schema !== 1) throw new Error('artifact schema is not 1');
-  const same = raw.reviewer === expected.reviewer && String(raw.headSha) === String(expected.headSha)
-    && String(raw.runId) === String(expected.runId);
-  if (!same) throw new Error(`artifact does not match run ${expected.runId} (${expected.reviewer} at ${expected.headSha})`);
+  const facts = runFacts(expected);
+  const same = raw.reviewer === facts.reviewer && String(raw.headSha) === facts.headSha
+    && String(raw.runId) === facts.runId && String(raw.attempt) === facts.attempt;
+  if (!same) throw new Error(`artifact does not match run ${facts.runId} attempt ${facts.attempt} (${facts.reviewer} at ${facts.headSha})`);
   const status = STATUSES.includes(raw.status) && raw.status !== 'no-artifact' ? raw.status : 'no-verdict';
   const completed = status === 'completed';
   const verdict = completed && ['PASS', 'BLOCK'].includes(raw.verdict) ? raw.verdict : null;
   const lists = completed ? cleanLists(asList(raw.findings), asList(raw.resolved), (x) => x) : EMPTY_LISTS;
   const priorDrops = Number.isInteger(raw.dropped) && raw.dropped > 0 ? raw.dropped : 0;
   return {
-    reviewer: expected.reviewer, headSha: String(expected.headSha), runId: String(expected.runId),
-    status, verdict, findingsError: clip(raw.findingsError, 40) || null, ...lists, dropped: lists.dropped + priorDrops,
+    ...facts, status, verdict, findingsError: clip(raw.findingsError, 40) || null, ...lists, dropped: lists.dropped + priorDrops,
   };
 }
 
 /** A run the API reports but that left no artifact: shown with its check conclusion, carrying no findings. */
-export function missingArtifactRun({ reviewer, headSha, runId, conclusion }) {
+export function missingArtifactRun(entry) {
   return {
-    reviewer, headSha: String(headSha), runId: String(runId), status: 'no-artifact', verdict: null, findingsError: null,
-    conclusion: CONCLUSIONS.includes(conclusion) ? conclusion : null, ...EMPTY_LISTS,
+    ...runFacts(entry), status: 'no-artifact', verdict: null, findingsError: null,
+    conclusion: CONCLUSIONS.includes(entry.conclusion) ? entry.conclusion : null, ...EMPTY_LISTS,
   };
 }
 
@@ -138,17 +171,20 @@ function applyResolutions(findings, run) {
   });
 }
 
-function matchFindings(findings, next, run) {
+function matchFindings(findings, next, run, dismissed) {
   // A reported finding takes the first unclaimed open finding with the same reviewer, path and class
-  // (its line moves between pushes); anything left over is new and gets the next free name.
+  // (its line moves between pushes); anything left over is new and gets the next free name. A
+  // dismissed finding claims nothing: a new defect of the same kind must never arrive pre-dismissed.
   return run.findings.reduce((acc, reported) => {
-    const match = acc.findings.find((f) => isOpen(f) && !acc.claimed.includes(f.id)
+    const match = acc.findings.find((f) => isOpen(f) && !dismissed.includes(f.id) && !acc.claimed.includes(f.id)
       && f.reviewer === run.reviewer && f.path === reported.path && f.class === reported.class);
     if (match) {
       const updated = { ...match, line: reported.line, title: reported.title, tag: strongerTag(match.tag, reported.tag), lastHead: run.headSha };
       return { ...acc, claimed: [...acc.claimed, match.id], findings: acc.findings.map((f) => (f.id === match.id ? updated : f)) };
     }
-    const created = { id: `F${acc.next}`, reviewer: run.reviewer, ...reported, firstHead: run.headSha, lastHead: run.headSha, resolved: null };
+    const created = {
+      id: `F${acc.next}`, reviewer: run.reviewer, ...reported, firstHead: run.headSha, lastHead: run.headSha, firstSeenAt: run.startedAt, resolved: null,
+    };
     return { ...acc, next: acc.next + 1, findings: [...acc.findings, created] };
   }, { findings, next, claimed: [] });
 }
@@ -163,17 +199,21 @@ function capFindings(findings) {
 
 /**
  * Folds one validated run into the state. Resolutions apply before matching, so a run that fixes
- * F2 and reports a new finding of the same kind opens F<next> rather than reviving F2. Merging the
- * same run twice changes nothing.
+ * F2 and reports a new finding of the same kind opens F<next> rather than reviving F2. `dismissed`
+ * lists the IDs humans have validly dismissed. Merging the same run attempt twice changes nothing;
+ * a re-run is a new attempt and is merged.
  */
-export function mergeRun(state, run) {
-  if (state.runs.some((r) => r.reviewer === run.reviewer && r.runId === run.runId)) return state;
-  const matched = matchFindings(applyResolutions(state.findings, run), state.next, run);
+export function mergeRun(state, run, dismissed = []) {
+  if (state.runs.some((r) => r.reviewer === run.reviewer && r.runId === run.runId && r.attempt === run.attempt)) return state;
+  const matched = matchFindings(applyResolutions(state.findings, run), state.next, run, dismissed);
   const runEntry = {
-    reviewer: run.reviewer, runId: run.runId, headSha: run.headSha, status: run.status,
+    reviewer: run.reviewer, runId: run.runId, attempt: run.attempt, headSha: run.headSha, status: run.status,
     verdict: run.verdict, dropped: run.dropped, findingsError: run.findingsError, conclusion: run.conclusion ?? null,
   };
-  return { v: 1, next: matched.next, runs: [runEntry, ...state.runs].slice(0, LIMITS.stateRuns), findings: capFindings(matched.findings) };
+  return {
+    v: 1, next: matched.next, runs: [runEntry, ...state.runs].slice(0, LIMITS.stateRuns),
+    findings: capFindings(matched.findings), dismissed: state.dismissed ?? [],
+  };
 }
 
 /** `/dismiss F2 wrong <reason>` on a comment's first line → { id, disposition, reason }, or null. */
@@ -188,8 +228,11 @@ function dismissalProblem(comment, finding, policy) {
   const login = String(comment.login ?? '').toLowerCase();
   if (comment.isBot || login.endsWith('[bot]')) return 'a bot cannot dismiss a finding';
   if (comment.createdAt !== comment.updatedAt) return 'the comment was edited; post a new one';
+  if ((policy.unchecked ?? []).includes(login)) return 'its write access could not be checked; post it again later';
   if (!policy.writers.includes(login)) return 'needs write access to the repository';
   if (!finding) return 'no such finding';
+  // A name can be given again if the state is lost; a dismissal older than the finding meant another one.
+  if (!(Date.parse(comment.createdAt) > Date.parse(finding.firstSeenAt))) return 'posted before this finding was reported';
   if (!isOpen(finding)) return 'already resolved';
   if (finding.tag === 'important' && !policy.approvers.includes(login)) return 'an important finding needs an approver';
   return null;
@@ -198,7 +241,8 @@ function dismissalProblem(comment, finding, policy) {
 /**
  * Comments (oldest first: {id, login, isBot, createdAt, updatedAt, body}) → the dismissals that
  * count, keyed by finding ID (the last valid one wins), and the ones refused with why.
- * `policy.writers` and `policy.approvers` are lowercased logins the caller resolved.
+ * `policy.writers` and `policy.approvers` are lowercased logins the caller resolved; `policy.unchecked`
+ * lists those whose access lookup failed, so the refusal says why.
  */
 export function applyDismissals(state, comments, policy) {
   return comments.reduce((acc, comment) => {

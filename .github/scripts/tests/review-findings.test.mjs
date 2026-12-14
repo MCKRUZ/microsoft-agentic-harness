@@ -5,18 +5,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  packageArtifact, validateArtifact, cleanReviewerOutput, mergeRun, emptyState, parseDismiss, applyDismissals, LIMITS,
+  packageArtifact, validateArtifact, cleanReviewerOutput, mergeRun, emptyState, parseDismiss, applyDismissals, isStoredFinding, isStoredRun, LIMITS,
 } from '../review-findings.mjs';
 
 const finding = (anchor, over = {}) => ({ anchor, class: 'null-deref', tag: 'nit', title: 'Can be null', ...over });
 const verdict = (v, reason = 'reason: fine') => `CORRECTNESS_VERDICT: ${v}\n${reason}\n`;
+// Run n starts n seconds after a fixed moment; comments are dated against the same clock.
+const at = (seconds) => new Date(Date.UTC(2026, 11, 13, 10, 0, seconds)).toISOString();
+const facts = (over = {}) => ({ reviewer: 'correctness', headSha: 'abc', runId: 1, attempt: 1, startedAt: at(0), ...over });
 
 function runOf(runId, findings, resolved = [], over = {}) {
   const artifact = packageArtifact({
     reviewer: 'correctness', required: true, verdictText: verdict('PASS'),
-    findingsText: JSON.stringify({ findings, resolved }), headSha: `sha${runId}`, runId, ...over,
+    findingsText: JSON.stringify({ findings, resolved }), headSha: `sha${runId}`, runId, attempt: 1, ...over,
   });
-  return validateArtifact(JSON.parse(JSON.stringify(artifact)), { reviewer: artifact.reviewer, headSha: artifact.headSha, runId: Number(runId) });
+  return validateArtifact(JSON.parse(JSON.stringify(artifact)), {
+    reviewer: artifact.reviewer, headSha: artifact.headSha, runId: Number(runId), attempt: Number(artifact.attempt), startedAt: at(runId),
+  });
 }
 
 const ids = (state) => state.findings.map((f) => f.id);
@@ -31,16 +36,19 @@ test('a packaged artifact survives JSON and validation with every finding intact
 });
 
 test('run IDs match whether the API gives a number and the shell a string', () => {
-  const artifact = packageArtifact({ reviewer: 'correctness', required: true, verdictText: verdict('PASS'), findingsText: '{}', headSha: 'abc', runId: '123' });
-  assert.equal(validateArtifact(artifact, { reviewer: 'correctness', headSha: 'abc', runId: 123 }).runId, '123');
+  const artifact = packageArtifact({ reviewer: 'correctness', required: true, verdictText: verdict('PASS'), findingsText: '{}', headSha: 'abc', runId: '123', attempt: '2' });
+  assert.equal(validateArtifact(artifact, facts({ runId: 123, attempt: 2 })).runId, '123');
 });
 
-test('an artifact from another run, reviewer or head is refused', () => {
-  const artifact = packageArtifact({ reviewer: 'correctness', required: true, verdictText: verdict('PASS'), findingsText: '{}', headSha: 'abc', runId: 1 });
-  assert.throws(() => validateArtifact(artifact, { reviewer: 'correctness', headSha: 'abc', runId: 2 }));
-  assert.throws(() => validateArtifact(artifact, { reviewer: 'security', headSha: 'abc', runId: 1 }));
-  assert.throws(() => validateArtifact(artifact, { reviewer: 'correctness', headSha: 'def', runId: 1 }));
-  assert.throws(() => validateArtifact({ ...artifact, schema: 2 }, { reviewer: 'correctness', headSha: 'abc', runId: 1 }));
+test('an artifact from another run, attempt, reviewer or head is refused', () => {
+  const artifact = packageArtifact({ reviewer: 'correctness', required: true, verdictText: verdict('PASS'), findingsText: '{}', headSha: 'abc', runId: 1, attempt: 1 });
+  assert.equal(validateArtifact(artifact, facts()).status, 'completed');
+  assert.throws(() => validateArtifact(artifact, facts({ runId: 2 })));
+  assert.throws(() => validateArtifact(artifact, facts({ attempt: 2 })));
+  assert.throws(() => validateArtifact(artifact, facts({ reviewer: 'security' })));
+  assert.throws(() => validateArtifact(artifact, facts({ headSha: 'def' })));
+  assert.throws(() => validateArtifact(artifact, facts({ startedAt: 'yesterday' })));
+  assert.throws(() => validateArtifact({ ...artifact, schema: 2 }, facts()));
 });
 
 test('status comes from the verdict file the shell read, and only a completed run carries findings', () => {
@@ -115,8 +123,8 @@ test('silence never closes a finding', () => {
 test('only the reviewer that raised a finding can resolve it', () => {
   const first = mergeRun(emptyState(), runOf(1, [finding('a.cs:10')]));
   const security = validateArtifact(
-    packageArtifact({ reviewer: 'security', required: true, verdictText: 'SECURITY_VERDICT: PASS\nok', findingsText: JSON.stringify({ resolved: [{ id: 'F1', anchor: 'a.cs:11' }] }), headSha: 's', runId: 9 }),
-    { reviewer: 'security', headSha: 's', runId: 9 },
+    packageArtifact({ reviewer: 'security', required: true, verdictText: 'SECURITY_VERDICT: PASS\nok', findingsText: JSON.stringify({ resolved: [{ id: 'F1', anchor: 'a.cs:11' }] }), headSha: 's', runId: 9, attempt: 1 }),
+    facts({ reviewer: 'security', headSha: 's', runId: 9, startedAt: at(9) }),
   );
   assert.equal(mergeRun(first, security).findings[0].resolved, null);
 });
@@ -138,10 +146,18 @@ test('resolving F1 and reporting a same-kind finding in one run opens a new name
   assert.equal(second.findings[1].resolved, null);
 });
 
-test('merging the same run twice changes nothing', () => {
+test('merging the same run attempt twice changes nothing', () => {
   const run = runOf(1, [finding('a.cs:10')]);
   const once = mergeRun(emptyState(), run);
   assert.equal(mergeRun(once, run), once);
+});
+
+test('a re-run of a failed review is merged: same run id, new attempt', () => {
+  const failed = runOf(1, [], [], { verdictText: verdict('BLOCK', 'reason: PROVISIONAL') });
+  const rerun = runOf(1, [finding('a.cs:10')], [], { attempt: 2 });
+  const merged = mergeRun(mergeRun(emptyState(), failed), rerun);
+  assert.deepEqual(merged.runs.map((r) => r.status), ['completed', 'incomplete']);
+  assert.deepEqual(ids(merged), ['F1']);
 });
 
 test('the state cap drops the oldest resolved findings, never an open one', () => {
@@ -169,13 +185,13 @@ test('/dismiss is read from the first line only, with a known disposition and a 
 
 const state = () => mergeRun(emptyState(), runOf(1, [finding('a.cs:1'), finding('b.cs:1', { tag: 'important', class: 'race' })]));
 const policy = { writers: ['matt', 'dev'], approvers: ['matt'] };
-const comment = (id, login, body, over = {}) => ({ id, login, isBot: false, createdAt: 't', updatedAt: 't', body, ...over });
+const comment = (id, login, body, over = {}) => ({ id, login, isBot: false, createdAt: at(500 + id), updatedAt: at(500 + id), body, ...over });
 
 test('a dismissal counts only from a human with write access in an unedited comment', () => {
   const result = applyDismissals(state(), [
     comment(1, 'mckruz-agent[bot]', '/dismiss F1 wrong bot says so'),
     comment(2, 'someone', '/dismiss F1 wrong drive-by'),
-    comment(3, 'dev', '/dismiss F1 wrong changed later', { updatedAt: 'later' }),
+    comment(3, 'dev', '/dismiss F1 wrong changed later', { updatedAt: at(900) }),
     comment(4, 'helper', '/dismiss F1 wrong flagged bot', { isBot: true }),
     comment(5, 'dev', 'just chatting'),
   ], policy);
@@ -204,4 +220,29 @@ test('the last valid dismissal wins, and unknown or resolved findings are refuse
   ], policy);
   assert.equal(result.dismissed.F2.disposition, 'intentional');
   assert.deepEqual(result.rejected.map((r) => r.problem), ['no such finding', 'already resolved']);
+});
+
+test('a dismissal posted before a finding was reported does not count, even if the name matches', () => {
+  // The state was lost and names restarted: an old "/dismiss F1" meant a different finding.
+  const fresh = mergeRun(emptyState(), runOf(50, [finding('b.cs:1', { class: 'sql-injection' })]));
+  const result = applyDismissals(fresh, [comment(1, 'matt', '/dismiss F1 wrong old decision', { createdAt: at(10), updatedAt: at(10) })], policy);
+  assert.deepEqual(result.dismissed, {});
+  assert.equal(result.rejected[0].problem, 'posted before this finding was reported');
+});
+
+test('dismissal age compares times, not strings: a comment with milliseconds in the same second counts', () => {
+  const run = runOf(1, [finding('a.cs:1')]);
+  const state = mergeRun(emptyState(), { ...run, startedAt: '2026-12-13T10:00:01Z' });
+  const late = comment(1, 'matt', '/dismiss F1 wrong no', { createdAt: '2026-12-13T10:00:01.500Z', updatedAt: '2026-12-13T10:00:01.500Z' });
+  assert.deepEqual(Object.keys(applyDismissals(state, [late], policy).dismissed), ['F1']);
+});
+
+test('a stored finding or run passes only the checks fresh output passes', () => {
+  const good = mergeRun(emptyState(), runOf(1, [finding('a.cs:1')]));
+  assert.ok(good.findings.every(isStoredFinding) && good.runs.every(isStoredRun));
+  const f = good.findings[0];
+  for (const bad of [{ path: 'a\nb.cs' }, { class: 'Bad Class' }, { tag: 'critical' }, { title: 'x'.repeat(201) }, { firstSeenAt: 'soon' }, { resolved: { path: 'a.cs' } }]) {
+    assert.equal(isStoredFinding({ ...f, ...bad }), false, JSON.stringify(bad));
+  }
+  assert.equal(isStoredRun({ ...good.runs[0], dropped: -1 }), false);
 });

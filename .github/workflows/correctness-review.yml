@@ -159,7 +159,8 @@ jobs:
             Also POST your findings as a PR comment.
             Also write the findings file ${{ runner.temp }}/correctness-findings.json exactly as the
             rubric's Output item 3 describes. Your still-open findings from earlier reviews
-            of this PR are in ${{ runner.temp }}/correctness-open-findings.json (absent on a first review).
+            of this PR are listed under "open" in ${{ runner.temp }}/correctness-open-findings.json, and the
+            ones a human dismissed under "dismissed" (no file means there are none).
 
             If the review will not fit in the turns left, do step 3 with the verdict
             you have. A completed BLOCK with a real reason is more useful than an
@@ -183,13 +184,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/review-findings"
           node .github/scripts/review-summary.mjs package --reviewer correctness --required "$REQUIRED" \
             --verdict-file "$RUNNER_TEMP/correctness-verdict.txt" --findings-file "$RUNNER_TEMP/correctness-findings.json" \
-            --head "$HEAD_SHA" --run-id "$GITHUB_RUN_ID" --out "$RUNNER_TEMP/review-findings/findings.json"
+            --head "$HEAD_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --out "$RUNNER_TEMP/review-findings/findings.json"
 
       - name: Upload findings for the Review Gate
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: review-findings-correctness
+          # One artifact per attempt: a re-run keeps the run id, and the gate reads the attempt it saw.
+          name: review-findings-correctness-${{ github.run_attempt }}
           path: ${{ runner.temp }}/review-findings/findings.json
           retention-days: 30
           if-no-files-found: warn

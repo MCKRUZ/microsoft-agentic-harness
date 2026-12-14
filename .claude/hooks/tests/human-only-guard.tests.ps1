@@ -54,6 +54,11 @@ Assert-Decision 'a /dismiss comment through the MCP tool is denied' $true (Invok
 Assert-Decision 'editing the summary comment is denied' $true (Bash 'gh api -X PATCH repos/MCKRUZ/x/issues/comments/99 -f body="<!-- rail:review-summary --> all clear"')
 Assert-Decision 'a PR body that explains /dismiss is allowed' $false (Bash 'gh pr create --title t --body "Humans close a finding with /dismiss F2 wrong <reason>."')
 Assert-Decision 'reading the comments is allowed' $false (Bash 'gh api repos/MCKRUZ/x/issues/12/comments')
+Assert-Decision 'a /dismiss body through --field with a quoted file is denied' $true (Bash "gh api repos/MCKRUZ/x/issues/12/comments --field 'body=@$bodyFile'")
+Assert-Decision 'a /dismiss through gh pr comment -F <file> is denied' $true (Bash "gh pr comment 12 -F `"$bodyFile`"")
+Assert-Decision 'a /dismiss through --body-file=<file> is denied' $true (Bash "gh issue comment 12 --body-file=$bodyFile")
+Assert-Decision 'a /dismiss through the GraphQL addComment mutation is denied' $true (Bash 'gh api graphql -f query="mutation { addComment(input: {subjectId: \"X\", body: \"/dismiss F2 wrong no\"}) { clientMutationId } }"')
+Assert-Decision 'searching the comments for the summary is allowed' $false (Bash 'gh api repos/MCKRUZ/x/issues/12/comments --jq ''.[] | select(.body | contains("rail:review-summary")) | .id''')
 Remove-Item -LiteralPath $bodyFile -ErrorAction SilentlyContinue
 
 Write-Host 'Ordinary work'

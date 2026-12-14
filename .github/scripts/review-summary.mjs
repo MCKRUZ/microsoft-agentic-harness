@@ -2,27 +2,33 @@
 //
 // The findings logic lives in review-findings.mjs; this file turns it into the comment and is the
 // CLI the workflows call. The comment carries its own state (compressed, in a hidden marker) so a
-// finding keeps its name across pushes. Anyone with write access can edit a comment, so the state
-// is advisory here: it is re-validated on every read, and nothing gates on it in observe mode.
-// Step 3 moves it into the Gate App's check run, which only the Gate App can write.
+// finding keeps its name across pushes.
+//
+// KNOWN LIMIT, carried into step 3 on purpose: the state is not tamper-proof. Anyone with write
+// access can edit the comment, and so can the PR's OWN review run: it holds a github-actions[bot]
+// token with pull-requests:write, the same identity that posts this summary, so a PR can post or
+// rewrite a summary and its state. The state is therefore re-validated as strictly as model output
+// on every read, and nothing gates on it in observe mode. Step 3 moves it into the Gate App's
+// check run, which only the Gate App can write.
 //
 // CLI (all inputs are files; output goes to --out and, for update, to $GITHUB_OUTPUT):
 //   node review-summary.mjs package --reviewer correctness --required true --verdict-file v.txt
-//        --findings-file f.json --head <sha> --run-id <id> --out artifact.json
+//        --findings-file f.json --head <sha> --run-id <id> --attempt <n> --out artifact.json
 //   node review-summary.mjs open-findings --comments comments.json --reviewer correctness --out open.json
-//   node review-summary.mjs update --comments comments.json --manifest runs.json --writers writers.json
+//   node review-summary.mjs update --comments comments.json --manifest runs.json --permissions perms.json
 //        --approvers "a,b" --files pr-files.json --head <sha> --out body.md
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import {
-  REVIEWERS, TAGS, STATUSES, emptyState, packageArtifact, validateArtifact, missingArtifactRun, mergeRun, applyDismissals,
+  REVIEWERS, isStoredFinding, isStoredRun, emptyState, packageArtifact, validateArtifact, missingArtifactRun, mergeRun, applyDismissals,
 } from './review-findings.mjs';
 
 export const MARKER = '<!-- rail:review-summary -->';
 export const SUMMARY_AUTHOR = 'github-actions[bot]';
 const STATE = /<!-- rail:review-summary-state:([A-Za-z0-9+/=]+) -->/;
 const MAX_BODY = 65_000;
+const MAX_REFUSED = 20;
 
 // The files that decide what a reviewer sees and how its result is read. A PR that edits one ran
 // its own version of the review, so the summary says so above the findings.
@@ -43,20 +49,15 @@ export function reviewSelfEdits(files) {
 export function escapeText(value) {
   return String(value ?? '')
     .replace(/[\r\n]+/g, ' ')
+    // No autolinks: break URLs and #123 / owner/repo#123 references with a zero-width space. This
+    // runs first, so the &#NN; entities written below are not broken by it.
+    .replace(/:\/\//g, ':\u200b//').replace(/www\./gi, (w) => `${w.slice(0, 3)}\u200b.`).replace(/#(?=\d)/g, '#\u200b')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/\|/g, '&#124;').replace(/`/g, '&#96;').replace(/\[/g, '&#91;').replace(/\]/g, '&#93;')
-    .replace(/\\/g, '&#92;').replace(/@/g, '@​');
+    .replace(/\\/g, '&#92;').replace(/@/g, '@\u200b');
 }
 
 export const encodeState = (state) => deflateRawSync(Buffer.from(JSON.stringify(state))).toString('base64');
-
-const isText = (v) => typeof v === 'string';
-const isPlace = (p) => isText(p?.path) && Number.isInteger(p?.line);
-const isFindingShape = (f) => isText(f?.id) && /^F\d+$/.test(f.id) && REVIEWERS.includes(f.reviewer) && isPlace(f)
-  && TAGS.includes(f.tag) && isText(f.title) && isText(f.class) && isText(f.firstHead) && isText(f.lastHead)
-  && (f.resolved === null || (isPlace(f.resolved) && isText(f.resolved.head)));
-const isRunShape = (r) => REVIEWERS.includes(r?.reviewer) && STATUSES.includes(r.status) && isText(r.runId) && isText(r.headSha)
-  && (r.verdict === null || ['PASS', 'BLOCK'].includes(r.verdict));
 
 /** The state hidden in a summary comment, or an empty state plus a warning when it cannot be read. */
 export function parseState(body) {
@@ -65,8 +66,9 @@ export function parseState(body) {
   try {
     const state = JSON.parse(inflateRawSync(Buffer.from(match[1], 'base64')).toString('utf8'));
     const ok = state?.v === 1 && Number.isInteger(state.next) && Array.isArray(state.runs)
-      && state.runs.every(isRunShape) && Array.isArray(state.findings) && state.findings.every(isFindingShape)
-      && state.findings.every((f) => Number(f.id.slice(1)) < state.next);
+      && state.runs.every(isStoredRun) && Array.isArray(state.findings) && state.findings.every(isStoredFinding)
+      && state.findings.every((f) => Number(f.id.slice(1)) < state.next)
+      && Array.isArray(state.dismissed) && state.dismissed.every((id) => state.findings.some((f) => f.id === id));
     if (ok) return { state, warning: null };
   } catch { /* falls through to the warning below */ }
   return { state: emptyState(), warning: 'The previous summary state could not be read, so finding names restarted.' };
@@ -101,9 +103,14 @@ function reviewerLine(state, head) {
   }).join(' · ');
 }
 
+const FINDINGS_ERRORS = {
+  missing: 'findings file was missing', 'invalid-json': 'findings file was not valid JSON',
+  'too-large': 'artifact was too large to read', refused: 'artifact did not match the run it came from',
+};
+
 function runWarnings(state, head) {
   return state.runs.filter((r) => r.headSha === head && (r.dropped > 0 || r.findingsError)).map((r) => (r.findingsError
-    ? `- The ${r.reviewer} review's findings file was ${r.findingsError === 'missing' ? 'missing' : 'not valid JSON'}; its findings are not listed.`
+    ? `- The ${r.reviewer} review's ${FINDINGS_ERRORS[r.findingsError] ?? 'findings could not be read'}; its findings are not listed.`
     : `- ${r.dropped} malformed ${r.reviewer} finding(s) were dropped.`));
 }
 
@@ -144,7 +151,10 @@ export function render({ state, dismissals, head, untrusted = [], warnings = [] 
   const banner = untrusted.length
     ? [`> **This PR changes the review itself** (${untrusted.map(escapeText).join(', ')}). The findings below come from the PR's own copy of the reviewers.`, '']
     : [];
-  const refused = dismissals.rejected.map((r) => `- \`/dismiss ${r.id}\` by ${escapeText(r.login)} was not counted: ${r.problem}.`);
+  const refusedAll = dismissals.rejected.map((r) => `- \`/dismiss ${r.id}\` by ${escapeText(r.login)} was not counted: ${r.problem}.`);
+  const refused = refusedAll.length > MAX_REFUSED
+    ? [...refusedAll.slice(-MAX_REFUSED), `- …and ${refusedAll.length - MAX_REFUSED} earlier /dismiss comment(s) not counted.`]
+    : refusedAll;
   const notes = [...warnings.map((w) => `- ${escapeText(w)}`), ...runWarnings(state, head), ...refused];
   const stateLine = `<!-- rail:review-summary-state:${encodeState(state)} -->`;
   const build = (rowLimit, keepFolds) => {
@@ -161,21 +171,41 @@ export function render({ state, dismissals, head, untrusted = [], warnings = [] 
 
 /** The open findings of one reviewer, in the anchor form its prompt reads and its output uses. */
 export function openFindings(state, reviewer) {
-  return state.findings.filter((f) => f.reviewer === reviewer && !f.resolved)
-    .map((f) => ({ id: f.id, anchor: `${f.path}:${f.line}`, class: f.class, tag: f.tag, title: f.title }));
+  const mine = state.findings.filter((f) => f.reviewer === reviewer && !f.resolved);
+  const shape = (f) => ({ id: f.id, anchor: `${f.path}:${f.line}`, class: f.class, tag: f.tag, title: f.title });
+  return {
+    open: mine.filter((f) => !state.dismissed.includes(f.id)).map(shape),
+    dismissed: mine.filter((f) => state.dismissed.includes(f.id)).map(shape),
+  };
 }
+
+const MAX_ARTIFACT_BYTES = 1_000_000;
 
 function loadRun(entry) {
   if (!entry.artifactFile || !existsSync(entry.artifactFile)) return missingArtifactRun(entry);
-  return validateArtifact(JSON.parse(readFileSync(entry.artifactFile, 'utf8')), { reviewer: entry.reviewer, headSha: entry.headSha, runId: entry.runId });
+  const refused = (why) => ({ ...missingArtifactRun(entry), status: 'no-verdict', conclusion: null, findingsError: why });
+  if (statSync(entry.artifactFile).size > MAX_ARTIFACT_BYTES) return refused('too-large');
+  try {
+    return validateArtifact(JSON.parse(readFileSync(entry.artifactFile, 'utf8')), entry);
+  } catch {
+    return refused('refused');
+  }
 }
 
-/** Folds the runs in the manifest into the previous state and renders the new body. */
-export function update({ comments, manifest, writers, approvers, untrusted, head }) {
+/**
+ * Folds the runs in the manifest into the previous state and renders the new body. Dismissals are
+ * worked out twice: against the prior state, so a dismissed finding claims no new report, and
+ * against the new state, for the comment. `permissions` maps login → "write" | "read" | "error".
+ */
+export function update({ comments, manifest, permissions, approvers, untrusted, head }) {
   const previous = findSummary(comments);
   const { state: prior, warning } = parseState(previous?.body);
-  const state = manifest.filter((e) => REVIEWERS.includes(e.reviewer)).map(loadRun).reduce(mergeRun, prior);
-  const dismissals = applyDismissals(state, comments, { writers: writers.map((w) => w.toLowerCase()), approvers: approvers.map((a) => a.toLowerCase()) });
+  const logins = (level) => Object.entries(permissions).filter(([, p]) => p === level).map(([l]) => l.toLowerCase());
+  const policy = { writers: logins('write'), unchecked: logins('error'), approvers: approvers.map((a) => a.toLowerCase()) };
+  const closed = Object.keys(applyDismissals(prior, comments, policy).dismissed);
+  const merged = manifest.filter((e) => REVIEWERS.includes(e.reviewer)).map(loadRun).reduce((st, run) => mergeRun(st, run, closed), prior);
+  const dismissals = applyDismissals(merged, comments, policy);
+  const state = { ...merged, dismissed: Object.keys(dismissals.dismissed) };
   const body = render({ state, dismissals, head, untrusted, warnings: warning ? [warning] : [] });
   return { body, commentId: previous?.id ?? null };
 }
@@ -194,15 +224,15 @@ export function parseArgs(argv) {
 const COMMANDS = {
   package: (a) => JSON.stringify(packageArtifact({
     reviewer: a.reviewer, required: a.required === 'true', verdictText: readOptional(a['verdict-file']),
-    findingsText: readOptional(a['findings-file']), headSha: a.head, runId: a['run-id'],
+    findingsText: readOptional(a['findings-file']), headSha: a.head, runId: a['run-id'], attempt: a.attempt,
   })),
   'open-findings': (a) => {
     const { state } = parseState(findSummary(normalizeComments(readJson(a.comments)))?.body);
-    return JSON.stringify({ open: openFindings(state, a.reviewer) }, null, 2);
+    return JSON.stringify(openFindings(state, a.reviewer), null, 2);
   },
   update: (a) => {
     const result = update({
-      comments: normalizeComments(readJson(a.comments)), manifest: readJson(a.manifest), writers: readJson(a.writers),
+      comments: normalizeComments(readJson(a.comments)), manifest: readJson(a.manifest), permissions: readJson(a.permissions),
       approvers: String(a.approvers ?? '').split(',').map((s) => s.trim()).filter(Boolean), untrusted: reviewSelfEdits(readJson(a.files)), head: a.head,
     });
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `comment_id=${result.commentId ?? ''}\n`);
