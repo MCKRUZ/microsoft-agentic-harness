@@ -44,6 +44,37 @@ Assert-Decision 'posting a commit status by hand is denied' $true (Bash 'gh api 
 Assert-Decision 'posting a check run by hand is denied' $true (Bash 'gh api -X POST repos/MCKRUZ/x/check-runs --input run.json')
 Assert-Decision 'reading statuses is allowed' $false (Bash 'gh api repos/MCKRUZ/x/commits/abc1234/statuses')
 
+Write-Host 'Dismissing a review finding'
+$bodyFile = Join-Path ([IO.Path]::GetTempPath()) "hog-$PID.md"
+Set-Content -LiteralPath $bodyFile -Value "/dismiss F3 wrong the cache is never empty"
+Assert-Decision 'a /dismiss comment is denied' $true (Bash 'gh pr comment 12 --body "/dismiss F2 didnt-matter style only"')
+Assert-Decision 'a /dismiss comment through a body file is denied' $true (Bash "gh pr comment 12 --body-file `"$bodyFile`"")
+Assert-Decision 'a /dismiss comment through the API with a file is denied' $true (Bash "gh api repos/MCKRUZ/x/issues/12/comments -F body=@$bodyFile")
+Assert-Decision 'a /dismiss comment through the MCP tool is denied' $true (Invoke-Guard 'mcp__github__add_issue_comment' @{ issue_number = 12; body = '/dismiss F1 intentional by design' })
+Assert-Decision 'editing the summary comment is denied' $true (Bash 'gh api -X PATCH repos/MCKRUZ/x/issues/comments/99 -f body="<!-- rail:review-summary --> all clear"')
+Assert-Decision 'a PR body that explains /dismiss is allowed' $false (Bash 'gh pr create --title t --body "Humans close a finding with /dismiss F2 wrong <reason>."')
+Assert-Decision 'reading the comments is allowed' $false (Bash 'gh api repos/MCKRUZ/x/issues/12/comments')
+Assert-Decision 'a /dismiss body through --field with a quoted file is denied' $true (Bash "gh api repos/MCKRUZ/x/issues/12/comments --field 'body=@$bodyFile'")
+Assert-Decision 'a /dismiss through gh pr comment -F <file> is denied' $true (Bash "gh pr comment 12 -F `"$bodyFile`"")
+Assert-Decision 'a /dismiss through --body-file=<file> is denied' $true (Bash "gh issue comment 12 --body-file=$bodyFile")
+Assert-Decision 'a /dismiss with --method=POST and an attached -fbody is denied' $true (Bash 'gh api --method=POST repos/MCKRUZ/x/issues/12/comments -fbody="/dismiss F2 wrong x"')
+Assert-Decision 'a /dismiss through curl -d is denied' $true (Bash 'curl -s -d "{\"body\":\"/dismiss F2 wrong x\"}" https://api.github.com/repos/MCKRUZ/x/issues/12/comments')
+Assert-Decision 'a /dismiss through curl --json is denied' $true (Bash 'curl --json "{\"body\":\"/dismiss F2 wrong x\"}" https://api.github.com/repos/MCKRUZ/x/issues/12/comments')
+Assert-Decision 'a /dismiss through curl --data-binary @file is denied' $true (Bash "curl --data-binary @$bodyFile https://api.github.com/repos/MCKRUZ/x/issues/12/comments")
+Assert-Decision 'a /dismiss through Invoke-RestMethod -InFile is denied' $true (Bash "Invoke-RestMethod -Method Post -Uri https://api.github.com/repos/MCKRUZ/x/issues/12/comments -InFile $bodyFile")
+Assert-Decision 'a /dismiss through the GraphQL addComment mutation is denied' $true (Bash 'gh api graphql -f query="mutation { addComment(input: {subjectId: \"X\", body: \"/dismiss F2 wrong no\"}) { clientMutationId } }"')
+Assert-Decision 'a read of the comments that names the summary marker is denied (the accepted cost of failing closed)' $true (Bash 'gh api repos/MCKRUZ/x/issues/12/comments --jq ''.[] | select(.body | contains("rail:review-summary")) | .id''')
+Assert-Decision 'a /dismiss through wget --post-data is denied' $true (Bash 'wget --post-data "{\"body\":\"/dismiss F2 wrong x\"}" https://api.github.com/repos/MCKRUZ/x/issues/12/comments')
+Assert-Decision 'a /dismiss through abbreviated PowerShell parameters is denied' $true (Bash 'Invoke-RestMethod -Meth Post -Bod "{\"body\":\"/dismiss F2 wrong x\"}" -Uri https://api.github.com/repos/MCKRUZ/x/issues/12/comments')
+Assert-Decision 'a /dismiss through the irm alias is denied' $true (Bash 'irm -Meth Post -Bod "{\"body\":\"/dismiss F2 wrong x\"}" https://api.github.com/repos/MCKRUZ/x/issues/12/comments')
+Assert-Decision 'a plain gh pr view of the comments is allowed' $false (Bash 'gh pr view 12 --comments')
+Assert-Decision 'gh issue view with comments as JSON is allowed' $false (Bash 'gh issue view 12 --json comments')
+Assert-Decision 'a gh pr view followed by a comment write on the next line is denied' $true (Bash "gh pr view 12`ngh api repos/MCKRUZ/x/issues/12/comments -f body=`"/dismiss F2 wrong x`"")
+Assert-Decision 'a gh pr view followed by a comment write after a Windows line break is denied' $true (Bash "gh pr view 12`r`ngh api repos/MCKRUZ/x/issues/12/comments -f body=`"/dismiss F2 wrong x`"")
+Assert-Decision 'a gh pr view followed by gh pr comment on the next line is denied' $true (Bash "gh pr view 1`ngh pr comment 1 --body /dismiss F2 wrong x")
+Assert-Decision 'a gh pr view chained into a comment write is denied' $true (Bash 'gh pr view 12; gh api repos/MCKRUZ/x/issues/12/comments -f body="/dismiss F2 wrong x"')
+Remove-Item -LiteralPath $bodyFile -ErrorAction SilentlyContinue
+
 Write-Host 'Ordinary work'
 Assert-Decision 'an ordinary PR comment is allowed' $false (Bash 'gh pr comment 12 --body "Ready for review."')
 Assert-Decision 'merging is not this hook''s business (yet)' $false (Bash 'gh pr merge 12 --merge --admin')

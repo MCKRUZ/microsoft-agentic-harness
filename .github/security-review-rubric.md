@@ -41,7 +41,7 @@ sign-off on the PR.
 - **HIGH** — exploitable now, or leaks/escalates: blocks the merge.
 - **MEDIUM / LOW** — advise; note in the comment, do not block.
 
-## Output — do BOTH
+## Output — do all three
 
 1. **Post a PR comment** with: each finding (severity · file:line · why it's
    exploitable · concrete fix), and a bottom line.
@@ -54,5 +54,24 @@ sign-off on the PR.
    Put nothing before that line — the workflow matches it as an exact prefix.
    The workflow reads this file to decide whether to fail the gate. If you cannot
    complete the review, do not write `PASS`.
+
+3. **Write the findings file** to the absolute path the workflow gives you
+   (`${{ runner.temp }}/security-findings.json`). The Review Gate turns it into the PR's one review summary, where every
+   finding keeps a name (F1, F2, ...) across pushes. It is JSON in exactly this shape:
+
+   ```json
+   {"findings": [{"anchor": "src/Path/File.cs:42", "class": "kebab-case-class", "tag": "important", "title": "One line, at most 200 characters"}],
+    "resolved": [{"id": "F2", "anchor": "src/Path/File.cs:57"}]}
+   ```
+
+   - **tag**: `important` for a HIGH finding, `nit` for MEDIUM or LOW, `pre-existing` for a defect this diff did not introduce.
+   - **anchor** is `path:line`, a line from the anchor set; **class** is a kebab-case name for the kind of flaw (e.g. `ssrf-unvalidated-url`).
+   - **resolved**: the workflow lists this review's still-open findings in the file it names. For each
+     one this diff now fixes, give its `id` and the `anchor` of the line that fixes it. Leave out any
+     you are not sure about: a finding closes only when a review names its fix, never by omission.
+   - The same file lists the findings a human **dismissed**. Do not report one again unless the code
+     at it has changed since; a repeat is listed as a new finding.
+   - Report a still-present open finding again with the same `class` and `anchor` path, and it keeps
+     its name. Write `{"findings": [], "resolved": []}` when there is nothing to report.
 
 Be specific and exploit-oriented. No HIGH without a concrete attack path.

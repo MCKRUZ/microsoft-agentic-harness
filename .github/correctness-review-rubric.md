@@ -101,7 +101,7 @@ performance that is merely suboptimal.
 When unsure whether a finding is BLOCK or ADVISE, it is ADVISE. Reserve BLOCK for
 defects you can describe with a concrete failing input or execution path.
 
-## Output — do BOTH
+## Output — do all three
 
 1. **Post a PR comment** (update the same comment on re-runs, don't stack):
    - **First line: the count.** `3 findings: 1 blocking, 2 advisory` — or, plainly,
@@ -120,6 +120,25 @@ defects you can describe with a concrete failing input or execution path.
 
    Nothing else on the first line. A buried token or hedged prose
    ("PASS, but…") fails closed.
+
+3. **Write the findings file** to the absolute path the workflow gives you
+   (`${{ runner.temp }}/correctness-findings.json`). The Review Gate turns it into the PR's one review summary, where every
+   finding keeps a name (F1, F2, ...) across pushes. It is JSON in exactly this shape:
+
+   ```json
+   {"findings": [{"anchor": "src/Path/File.cs:42", "class": "kebab-case-class", "tag": "important", "title": "One line, at most 200 characters"}],
+    "resolved": [{"id": "F2", "anchor": "src/Path/File.cs:57"}]}
+   ```
+
+   - **tag**: `important` for a BLOCK defect, `nit` for an ADVISE one, `pre-existing` for a defect this diff did not introduce.
+   - **anchor** is `path:line`, a line from the anchor set; **class** is the kebab-case class above.
+   - **resolved**: the workflow lists this review's still-open findings in the file it names. For each
+     one this diff now fixes, give its `id` and the `anchor` of the line that fixes it. Leave out any
+     you are not sure about: a finding closes only when a review names its fix, never by omission.
+   - The same file lists the findings a human **dismissed**. Do not report one again unless the code
+     at it has changed since; a repeat is listed as a new finding.
+   - Report a still-present open finding again with the same `class` and `anchor` path, and it keeps
+     its name. Write `{"findings": [], "resolved": []}` when there is nothing to report.
 
 ## Accepted-risk override
 
