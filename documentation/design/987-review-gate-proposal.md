@@ -133,7 +133,28 @@ them.
   - Either way, a merge that resolves conflicts changes the PR's edits and should ask for a fresh
     sign-off.
 
-  All of this is **Inferred**. It needs a test against real update merges before it is built.
+  All of this was **Inferred** when written. The test below settled it before step 4 was built.
+
+  **Tested 2026-12-14 (Verified).** Every merge of `main` into a branch in this repository's history
+  (73 merges) was replayed. For each merge, the fingerprint of the PR's own changes before it
+  (`merge-base..head`) was compared with the one after it (`main..merge`). Each diff used
+  `--binary --full-index --no-renames --no-ext-diff --no-textconv`.
+
+  | Merge | Count | patch-id, 3 context lines, `--verbatim` | patch-id, no context (`-U0`) | Plain hash of the diff |
+  | --- | --- | --- | --- | --- |
+  | `main` changed none of the PR's files | 48 | unchanged in 48 | unchanged in 48 | unchanged in 48 |
+  | `main` changed the PR's files, merged cleanly | 19 | unchanged in 19 | unchanged in 19 | **changed in 19** |
+  | A conflict resolved by hand | 6 | changed in 6 | **unchanged in 2** | changed in 6 |
+
+  - The plain hash fails: it would demand a fresh sign-off after every harmless update.
+  - `-U0` ignores where a change sits: an added line moved elsewhere in its file keeps the
+    fingerprint. It also missed 2 of the 6 resolved conflicts.
+  - **Chosen:** `git diff … <merge-base> <head> | git patch-id --verbatim`, with 3 context lines.
+    `--verbatim` counts whitespace, which matters in YAML and Python. Two different binary files
+    give different fingerprints, because `--full-index` puts each blob's full id in the diff.
+  - It changed on all 6 resolved conflicts here, but a sample of 6 proves nothing in general. So the
+    gate also checks every merge commit added since the sign-off, and one whose tree differs from
+    git's own automatic merge (`git merge-tree`) voids the sign-off.
 - **A merge queue is an alternative, possibly unavailable here.** A queue makes "must be up to
   date" unnecessary, and the crew supports one (**Documented**, "Merge queues"). This repository is
   owned by a user account (**Verified**, `owner.type=User`). I believe GitHub offers merge queues only
