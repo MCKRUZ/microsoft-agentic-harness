@@ -96,6 +96,7 @@ public sealed class OrchestratedHarnessProposer_IterationScopeTests
 
             Assert.Equal(2, result.IterationCount);
             Assert.DoesNotContain(saved, c => c.Status == HarnessCandidateStatus.Failed);
+            Assert.Equal(2, saved.Count(c => c.Iteration > 0 && c.Status == HarnessCandidateStatus.Evaluated));
         }
         finally
         {
