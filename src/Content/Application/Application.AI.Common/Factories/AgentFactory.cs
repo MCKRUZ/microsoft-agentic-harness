@@ -154,10 +154,10 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
                 agentContext.Name, agentContext.Tools.Count);
         }
 
-        // The limit the instruction already states, else the configured one, read once: the tool loop enforces the
-        // same number the agent is told, so a configuration reload can never tell it a limit other than the one it gets.
-        var maxToolRounds = agentContext.MaxToolRounds ?? ConfiguredMaxToolRounds;
-        var agentOptions = CreateAgentOptions(agentContext, maxToolRounds);
+        // The limits the instruction already states, else the configured ones, read once: the tool loop enforces the
+        // same numbers the agent is told, so a configuration reload can never tell it a limit other than the one it gets.
+        var limits = agentContext.TurnLimits ?? new TurnLimits(ConfiguredMaxToolRounds, ConfiguredMaxTurnTokens);
+        var agentOptions = CreateAgentOptions(agentContext, limits);
 
         // The Foundry Responses provider yields an AIAgent directly (no IChatClient surface), so it
         // is built via IFoundryAgentProvider with the harness middleware injected through the
@@ -165,9 +165,9 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
         // ChatClientAgent. Both paths share the agent-level OpenTelemetry wrap below.
         var agent = clientType == AIAgentFrameworkClientType.FoundryResponses
             ? await CreateFoundryResponsesAgentAsync(
-                agentContext, deploymentOrAgentId, agentOptions, maxToolRounds, cancellationToken)
+                agentContext, deploymentOrAgentId, agentOptions, limits, cancellationToken)
             : await CreateChatClientAgentAsync(
-                agentContext, resilientClient, clientType, deploymentOrAgentId, agentOptions, maxToolRounds,
+                agentContext, resilientClient, clientType, deploymentOrAgentId, agentOptions, limits,
                 cancellationToken);
 
         // Wrap with agent-level OpenTelemetry. Sensitive-data capture is gated by the
@@ -201,21 +201,24 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
             "user-secrets, or environment variables. For Azure AI Foundry with Claude/Anthropic, use ClientType=Anthropic.");
     }
 
-    /// <summary>The configured rounds of tool calls an agent may make per message (see <see cref="ToolRoundLimitInstruction"/>).</summary>
+    /// <summary>The configured rounds of tool calls an agent may make per message (see <see cref="TurnLimitInstruction"/>).</summary>
     private int ConfiguredMaxToolRounds => _appConfig.CurrentValue.AI.AgentFramework.MaxToolRoundsPerRequest;
 
+    /// <summary>The configured tokens one message may spend (see <see cref="TurnLimitInstruction"/>).</summary>
+    private int ConfiguredMaxTurnTokens => _appConfig.CurrentValue.AI.AgentFramework.DefaultTokenBudget;
+
     /// <summary>
-    /// The context's instruction, with its tool-round limit stated when the context does not already state one
-    /// (<see cref="AgentExecutionContext.MaxToolRounds"/> is <see langword="null"/>, as for a context built by hand)
+    /// The context's instruction, with its turn limits stated when the context does not already state them
+    /// (<see cref="AgentExecutionContext.TurnLimits"/> is <see langword="null"/>, as for a context built by hand)
     /// and the agent can call a tool. The skills provider counts, because it gives the agent a tool to load skills.
     /// </summary>
-    private static string? InstructionStatingTheToolRoundLimit(AgentExecutionContext agentContext, int maxToolRounds)
+    private static string? InstructionStatingTheTurnLimits(AgentExecutionContext agentContext, TurnLimits limits)
     {
         var hasTools = agentContext.Tools?.Count > 0
             || agentContext.AIContextProviders?.Any(p => p is AgentSkillsProvider) == true;
 
-        return agentContext.MaxToolRounds is null && hasTools
-            ? ToolRoundLimitInstruction.AddTo(agentContext.Instruction, maxToolRounds)
+        return agentContext.TurnLimits is null && hasTools
+            ? TurnLimitInstruction.AddTo(agentContext.Instruction, limits)
             : agentContext.Instruction;
     }
 
@@ -223,13 +226,13 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
     /// Builds the agent options every provider path shares, including any context providers for progressive
     /// skill disclosure.
     /// </summary>
-    private static ChatClientAgentOptions CreateAgentOptions(AgentExecutionContext agentContext, int maxToolRounds) => new()
+    private static ChatClientAgentOptions CreateAgentOptions(AgentExecutionContext agentContext, TurnLimits limits) => new()
     {
         Name = agentContext.Name,
         Description = agentContext.Description,
         ChatOptions = new ChatOptions
         {
-            Instructions = InstructionStatingTheToolRoundLimit(agentContext, maxToolRounds),
+            Instructions = InstructionStatingTheTurnLimits(agentContext, limits),
             Tools = agentContext.Tools,
             Temperature = agentContext.Temperature
         },
@@ -289,7 +292,7 @@ public partial class AgentFactory : IAgentFactory, IStoreRetentionPeriod
             Name = agentContext.Name,
             Description = agentContext.Description,
             Instruction = agentContext.Instruction,
-            MaxToolRounds = agentContext.MaxToolRounds,
+            TurnLimits = agentContext.TurnLimits,
             DeploymentName = agentContext.DeploymentName,
             Tools = agentContext.Tools,
             AIContextProviders = agentContext.AIContextProviders,

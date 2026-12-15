@@ -98,7 +98,22 @@ jobs:
       # correctness-verdict.txt can never satisfy the gate.
       - name: Reset verdict
         if: steps.detect.outputs.review_required == 'true'
-        run: rm -f "${{ runner.temp }}/correctness-verdict.txt" correctness-verdict.txt
+        run: rm -f "${{ runner.temp }}/correctness-verdict.txt" correctness-verdict.txt "${{ runner.temp }}/correctness-findings.json"
+
+      # The reviewer reports which of its earlier findings this push fixes, reading them from the
+      # review summary the Review Gate posts (.github/scripts/review-summary.mjs). Best effort:
+      # without the list the reviewer resolves nothing, and nothing ever closes by omission.
+      - name: List open findings
+        if: steps.detect.outputs.review_required == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" > "$RUNNER_TEMP/pr-comments.json"
+          node .github/scripts/review-summary.mjs open-findings --comments "$RUNNER_TEMP/pr-comments.json" \
+            --reviewer correctness --out "$RUNNER_TEMP/correctness-open-findings.json"
 
       # See the matching note in security-review.yml. A reviewer that exhausts
       # --max-turns before writing its verdict produces NO verdict, which reads as an
@@ -112,6 +127,9 @@ jobs:
         continue-on-error: true
         uses: anthropics/claude-code-action@v1
         with:
+          # The agent's own GitHub App (#987 step 5) opens PRs and pushes; the action refuses every bot
+          # it is not told about. Named exactly, never '*': this repository is public.
+          allowed_bots: 'mckruz-agent[bot]'
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           prompt: |
@@ -142,6 +160,10 @@ jobs:
             On BLOCK, add a second line "reason: <one-line summary>" — never containing
             the word PROVISIONAL, which is reserved for the step-1 fail-safe.
             Also POST your findings as a PR comment.
+            Also write the findings file ${{ runner.temp }}/correctness-findings.json exactly as the
+            rubric's Output item 3 describes. Your still-open findings from earlier reviews
+            of this PR are listed under "open" in ${{ runner.temp }}/correctness-open-findings.json, and the
+            ones a human dismissed under "dismissed" (no file means there are none).
 
             If the review will not fit in the turns left, do step 3 with the verdict
             you have. A completed BLOCK with a real reason is more useful than an
@@ -151,6 +173,31 @@ jobs:
             --effort high
             --max-turns 80
             --allowedTools Bash,Read,Grep,Glob,Write
+
+      # Hand the Review Gate this run's result. The shell builds it from the verdict file; the model
+      # only supplies the findings, which the gate re-validates. It runs whatever happened above, and
+      # a detect step that failed counts as "required": unable-to-decide never means not-required.
+      - name: Package findings for the Review Gate
+        if: always()
+        env:
+          REQUIRED: ${{ steps.detect.outcome != 'success' || steps.detect.outputs.review_required == 'true' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/review-findings"
+          node .github/scripts/review-summary.mjs package --reviewer correctness --required "$REQUIRED" \
+            --verdict-file "$RUNNER_TEMP/correctness-verdict.txt" --findings-file "$RUNNER_TEMP/correctness-findings.json" \
+            --head "$HEAD_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --out "$RUNNER_TEMP/review-findings/findings.json"
+
+      - name: Upload findings for the Review Gate
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          # One artifact per attempt: a re-run keeps the run id, and the gate reads the attempt it saw.
+          name: review-findings-correctness-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/review-findings/findings.json
+          retention-days: 30
+          if-no-files-found: warn
 
       # The override counts only when an approver applied it (latest `labeled` event).
       # Approvers: repository variable RAILS_OVERRIDE_APPROVERS, else the repository owner.

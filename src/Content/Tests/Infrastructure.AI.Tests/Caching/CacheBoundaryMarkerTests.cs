@@ -425,10 +425,13 @@ public sealed class CacheBoundaryMarkerTests
 
     /// <summary>
     /// The agent's fixed instructions as sent: <see cref="CapturedConnection.Stable"/>, then the sentence stating its
-    /// tool-round limit (the probe agent has a skill to load, so it has a tool). Both belong to the cached part.
+    /// turn limits (the probe agent has a skill to load, so it has a tool). Both belong to the cached part.
     /// </summary>
     private static readonly string StableInstruction =
-        ToolRoundLimitInstruction.AddTo(CapturedConnection.Stable, new AgentFrameworkConfig().MaxToolRoundsPerRequest);
+        TurnLimitInstruction.AddTo(
+            CapturedConnection.Stable,
+            new Domain.AI.Agents.TurnLimits(
+                new AgentFrameworkConfig().MaxToolRoundsPerRequest, new AgentFrameworkConfig().DefaultTokenBudget));
 
     private static void AssertOpenAICachesOnlyTheFixedText(string body, string stableText = CapturedConnection.Stable) =>
         Blocks(JsonNode.Parse(body)!["messages"]![0]!["content"]).Should().SatisfyRespectively(

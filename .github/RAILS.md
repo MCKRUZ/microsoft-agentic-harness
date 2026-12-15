@@ -22,10 +22,12 @@ them live, and how to prove they actually catch things.
 | **docs-drift** | `workflows/docs-drift-check.yml` | pushes to main touching `src/**`, `.github/workflows/**`, `.github/*.md` or `.github/rulesets/**`; manual runs | Opens one doc-fix PR when it finds drift, otherwise writes a "no drift" note to the job summary; not required |
 | **AgentHub container build** | `workflows/agenthub-container.yml` | PRs touching `src/`, `skills/`, `agents/`; nightly | Advisory (not required). PRs build amd64 only unless the Dockerfile changes; nightly builds arm64 too |
 | **Stop gate** | `../.claude/hooks/stop-build-gate.ps1` | agent tries to finish locally | **Blocks** a red build |
-| **Human-only guard** | `../.claude/hooks/human-only-guard.ps1` | every agent `gh` or GitHub-MCP call | **Denies** the agent applying an `accepted-risk:*` label or posting a commit status / check run by hand. (Tier rules — sign-offs, the tier-0 merge rule, the breaker — arrive with the tier system.) |
+| **Human-only guard** | `../.claude/hooks/human-only-guard.ps1` | every agent Bash, PowerShell or GitHub-MCP call | **Denies** the agent applying an `accepted-risk:*` label, posting a commit status / check run by hand, posting a `/dismiss F<n>` or `/signoff` comment, writing to the review summary comment (comment text sent through a file is read too), changing a repository or environment variable or an environment (they set the approvers and which branches may use the Gate App's key), or reviewing or approving a PR (`gh pr review` with any flags, the reviews endpoint, the GraphQL mutations, by command line, line continuation or file). With the agent identity on, it also denies `gh`, `git push` and commit-making git commands from the PowerShell tool, which does not get that identity. A GraphQL request fed through a pipe is denied, because its text cannot be read. (The tier-0 merge rule arrives with a later gate step.) |
+| **Agent identity** | `../.claude/hooks/agent-identity/` | every Claude Code session in a clone where `configure.ps1` was run (it does nothing in a fresh clone) | The agent pushes, commits and uses `gh` as its own GitHub App (`<app>[bot]`), with a short-lived token minted per use from a DPAPI-encrypted key, so its PRs are not the owner's and the owner's approval and sign-off are his alone. Git's credential helper hands every request outside Claude Code to the owner's credential manager, unchanged, and never stores the App's token; git runs a copy installed in the clone's `.git` folder, never the working tree's, so a checked-out branch cannot change what the owner's push runs. Claude Code does not run the session file for PowerShell commands, so `gh`, commits and pushes there could act as the owner: the human-only guard denies them and points to Bash. The five AI rails name the bot in `allowed_bots`, which the review action needs before it runs for any bot |
 | **Hook tests** | `workflows/hook-tests.yml` | PRs touching `.claude/hooks/**` or `.claude/settings.json` | Fails the run when any `.claude/hooks/tests/*.tests.ps1` suite fails; not required |
 | **Reviewer Eval** | `workflows/reviewer-eval.yml` | PRs touching `.github/*-rubric.md`, `workflows/correctness-review.yml`, `workflows/security-review.yml`, `.github/reviewer-eval/**` or the workflow itself; weekly (Mondays); manual runs | Replays historical cases through the correctness reviewer and scores them in the job summary; on a PR it fails the run if recall drops below the last scheduled run's; not required |
 | **Security Gate Vocabulary Check** | `workflows/security-gate-vocabulary-check.yml` | monthly (the 1st); manual runs; never on PRs | Replays `.github/scripts/security-gate-scope.test.sh` against fixed historical PRs; a failure means the gate's vocabulary needs attention, not that a PR did something wrong; not required |
+| **Review Gate** | `workflows/review-gate.yml` | when Correctness Review or Security Review finishes on a PR (`workflow_run`), on a `/dismiss`, `/signoff` or `/gate` PR comment (`issue_comment`), and on every open PR when a `rails:breaker` issue opens, closes or is relabelled (`issues`); all run `main`'s copy | Labels each PR `tier:0`, `tier:1` or `tier:2` from its changed paths (`scripts/tier-rules.mjs`), keeps one review summary comment per PR in which findings have stable names and humans dismiss them (`scripts/review-summary.mjs`), and posts the `review-gate` check **as the Gate App** by the pass rule (`scripts/review-gate.mjs`). **Observe mode** (the `MODE` constant in the workflow): the check is always neutral and blocks nothing; not required. Being built in steps (#987, `documentation/design/987-review-gate-proposal.md`) |
 | **Rails Telemetry** | `workflows/rails-telemetry.yml` | weekly (Mondays); manual runs; PRs touching `scripts/rails/collect-review-metrics.mjs`, `scripts/rails/lib/**`, `scripts/rails/tests/**` or the workflow itself | Collects review metrics into the job summary and, outside PRs, commits them to the `rails-telemetry` data branch; not required |
 
 > **All five AI rails (security-review, correctness-review, grader, docs-drift, reviewer-eval) run on
@@ -149,7 +151,7 @@ These are deliberate, outward-facing actions. Nothing in this PR performs them.
 
 ## Review conventions (a frozen interface)
 
-Several rails emit text that other rails parse: the tier gate reads the PR body, the telemetry job
+Several rails emit text that other rails parse: the grader reads the PR body, the telemetry job
 counts rounds and dispositions, the circuit breaker reads tier labels. These strings are an
 interface. Change one only together with every reader, in the same PR.
 
@@ -157,21 +159,28 @@ Rows marked **(planned)** belong to the risk-tier system, which is being redesig
 (PRs #980/#981, closed unmerged on 2026-10-27) hit the three-round review cap. Two blockers were
 structural: GitHub's Actions token cannot resolve review threads, so "every thread resolved" would
 have meant resolving every finding by hand; and a sign-off bound to the exact head commit is voided
-by the update-to-main that strict required checks force. Nothing writes a planned row yet; the
+by the update-to-main that strict required checks force. The review summary comment and `/dismiss`
+(#987 step 2) replace the planned finding-marker, severity-tag and disposition rows; those rows,
+and their parsers, go once the summary has run on a real PR. Nothing writes a planned row yet; the
 telemetry collector already parses every one of them (it reports "no data" until they appear), so a
 format change must update `scripts/rails/lib/review-parsers.mjs` in the same PR.
 
 | What | Exact form | Written by | Read by |
 | --- | --- | --- | --- |
-| Risk tier label **(planned)** | exactly one of `tier:0`, `tier:1`, `tier:2` (labels exist) | the tier gate, computed from the change, never the author | telemetry |
+| Risk tier label | exactly one of `tier:0`, `tier:1`, `tier:2` | the Review Gate (`review-gate.yml`), from the PR's changed paths including the old names of renamed files, never the author; a tier never falls across pushes | telemetry |
 | PR body sections | `## Intent`, `## Testing evidence`, `## Risk`, `## How to revert`, `## Explainer` | the agent, from `PULL_REQUEST_TEMPLATE.md` | grader (empty Testing evidence or How to revert = `INSUFFICIENT SPEC`), telemetry |
 | Local review rounds | a line `Review-rounds: <n>` in the PR body (`<n>` = local `/code-review` rounds before the push; `cap` when the 3-round cap was hit) | `pre-push-review` skill | telemetry |
+| Review summary comment | one PR comment by `github-actions[bot]` whose first line is `<!-- rail:review-summary -->`; a copy of the findings (F1, F2, ... and the runs seen) is deflated JSON in `<!-- rail:review-summary-state:<base64> -->` | the Review Gate only; the human-only guard denies the agent editing it | the reviewers (their still-open findings), humans. **The copy is not tamper-proof:** anyone with write access can edit the comment, and so can the PR's own review run (it holds a `github-actions[bot]` token with `pull-requests: write`). So it is re-validated as strictly as model output and only feeds the reviewers' prompts; the gate never reads it |
+| Review gate check | a check run named `review-gate` by the Gate App (`mckruz-review-gate`, App ID 6203872) on the PR's head, with `external_id` `pr-<n>`; its output text ends with the gate's memory (the PR number, tier floor, findings, and the last 50 heads whose fingerprint it showed) as deflated JSON in `<!-- rail:review-gate-state:<base64> -->` | the Review Gate only: the App's key is a secret of the `crew-gate` environment, which only `main` may use. Only the App can write its check runs, and the API cannot delete one | the Review Gate (its memory, read back from every commit the PR has had, including the one before each force push, filtered by App ID and PR; if GitHub lists fewer commits than the PR has, the tier is held at 2); humans; the ruleset once enforced (step 6) |
+| Findings file | `${RUNNER_TEMP}/<reviewer>-findings.json`: `{"findings":[{"anchor":"<path>:<line>","class":"<kebab-class>","tag":"important\|nit\|pre-existing","title":"..."}],"resolved":[{"id":"F<n>","anchor":"<path>:<line>"}]}`; the shell packages it with the verdict as artifact `review-findings-<reviewer>` | the CI reviewers (rubric, Output item 3) | the Review Gate, which checks each artifact against the run it came from |
+| Dismissal | a new PR comment whose first line is `/dismiss F<n> <wrong\|intentional\|didnt-matter> <reason>` | a human with write access, checked when the gate runs; an `important` finding needs an override approver; an edited comment does not count; never an agent | the Review Gate (re-derived from the comments on every run; a comment older than the finding it names does not count, and a dismissed finding never absorbs a new report) |
+| Sign-off | a new PR comment whose first line is `/signoff <fingerprint>`, where the fingerprint is the 40-character one the Review Gate shows on a tier-2 PR (`git patch-id --verbatim` of the PR's diff from its merge base; `.github/scripts/fingerprint.sh`) | an approver (`RAILS_SIGNOFF_APPROVERS`, else `RAILS_OVERRIDE_APPROVERS`, else the repository owner) with write access, checked when the gate runs; not a bot; an edited comment does not count; never an agent | the Review Gate: it holds while the fingerprint is unchanged, the head the gate showed it on (the newest one before the comment) is still in the PR's history, and every commit since then is a merge with no conflict resolved, so an update-from-main merge that leaves the PR's changes alone keeps it and any other commit voids it; telemetry (`tier2_signoffs`) |
 | Finding marker **(planned)** | hidden `<!-- rail:<reviewer> sha=<head7> anchor=<path>:<line> class=<kebab-class> tag=<important\|nit\|pre-existing> -->` as the first line of each inline review comment; `<reviewer>` is `correctness`, `security` or `deep-review` | the CI reviewers | the next review round (no repeats), telemetry |
 | Severity tag **(planned)** | `[Important]`, `[Nit]`, `[Pre-existing]` at the start of the visible comment text | the CI reviewers | humans, telemetry |
 | Disposition **(planned)** | a reply on the finding's thread: `Disposition: <fixed\|wrong\|intentional\|didnt-matter> — <reason>`, then the thread is resolved | the agent; `[Important]` may be closed as `wrong`, `intentional` or `didnt-matter` only on Matt's word | telemetry (noise rate) |
 | Matt's review time | a PR comment `Reviewed: <n> min` | Matt, when he merges a PR he read | telemetry |
 | Override approvers | repository variable `RAILS_OVERRIDE_APPROVERS` (comma-separated logins; default: the repository owner) | the repo admin | `override-applied-by-owner.sh` — an `accepted-risk:*` label counts only if its latest `labeled` event is by an approver |
-| Circuit breaker **(planned)** | an **open** issue labelled `rails:breaker` (label exists) | — | telemetry (`guardrails.open_breakers`) |
+| Circuit breaker | an **open** issue labelled `rails:breaker` | a human | the Review Gate (while one is open, tier 0 counts as tier 1, so the agent may not merge a PR on its own; opening or closing one re-runs the gate on every open PR), telemetry (`guardrails.open_breakers`) |
 
 Receipt kinds under `.claude/.review-receipts/`: `code-review`, `simplify`, `run-gates`,
 `round-cap` (written when the 3-round cap stops the loop; while it exists the push gate denies),
@@ -244,7 +253,13 @@ force `PASS`, edit the regex to exclude its path, neutralize the enforce step).
 Mitigations in place: the verdict file is written/read outside the working tree
 and any committed copy is deleted before review (so a planted `PASS` can't pass);
 and changes to `.github/**` are themselves a gated path requiring code-owner
-review. The real closure is a **non-author review of rails changes** — which is
+review. One workflow is the deliberate exception: `review-gate.yml` runs on
+`workflow_run`, `issue_comment` and `issues`, so GitHub always runs `main`'s copy and a PR cannot grade itself;
+in exchange it must never check out or run PR code, and it treats the review artifacts it downloads
+as untrusted data (its header says how). Its check is posted by the Gate App, whose key only `main`
+can reach (the `crew-gate` environment), so no workflow on a branch and no person's token can post
+a `review-gate` check that the ruleset, once it pins the check to the App, would accept. The real closure is a **non-author
+review of rails changes** — which is
 exactly what branch protection enforces once a second reviewer exists (remove the
 owner bypass then). **Never** switch these workflows to `pull_request_target`:
 that would expose secrets and the write token to forked-PR code.

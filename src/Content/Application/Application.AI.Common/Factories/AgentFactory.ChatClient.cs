@@ -54,14 +54,14 @@ public partial class AgentFactory
         AIAgentFrameworkClientType clientType,
         string deploymentOrAgentId,
         ChatClientAgentOptions agentOptions,
-        int maxToolRounds,
+        TurnLimits limits,
         CancellationToken cancellationToken)
     {
         var chatClient = resilientClient
             ?? await _chatClientFactory.GetChatClientAsync(
                 clientType, deploymentOrAgentId, cancellationToken);
 
-        var middlewareEnabledChatClient = BuildMiddlewarePipeline(chatClient, agentContext, maxToolRounds);
+        var middlewareEnabledChatClient = BuildMiddlewarePipeline(chatClient, agentContext, limits);
 
         return new ChatClientAgent(middlewareEnabledChatClient, agentOptions);
     }
@@ -112,7 +112,7 @@ public partial class AgentFactory
         AgentExecutionContext agentContext,
         string model,
         ChatClientAgentOptions agentOptions,
-        int maxToolRounds,
+        TurnLimits limits,
         CancellationToken cancellationToken)
     {
         var provider = _serviceProvider.GetService<IFoundryAgentProvider>()
@@ -124,21 +124,21 @@ public partial class AgentFactory
         return await provider.CreateAgentAsync(
             model,
             agentOptions,
-            clientFactory: inner => BuildMiddlewarePipeline(inner, agentContext, maxToolRounds),
+            clientFactory: inner => BuildMiddlewarePipeline(inner, agentContext, limits),
             cancellationToken);
     }
 
     /// <summary>
     /// Wraps an inner <see cref="IChatClient"/> in the harness middleware pipeline:
-    /// function invocation → OpenTelemetry → observability → tool diagnostics →
-    /// (optional) skill-prerequisite gating → distributed cache. OpenTelemetry sits below
+    /// turn token scope → function invocation → turn token ceiling → OpenTelemetry → observability → tool diagnostics →
+    /// (optional) skill-prerequisite gating → offered-tools guard → distributed cache. OpenTelemetry sits below
     /// function invocation so <c>FunctionInvokingChatClient</c> can resolve its ActivitySource and
     /// emit execute_tool spans (see the ordering note on the builder below). Shared by every provider path,
     /// including the Foundry client-factory hook, so middleware behaviour is identical regardless of
     /// how the agent is constructed.
     /// </summary>
     private IChatClient BuildMiddlewarePipeline(
-        IChatClient chatClient, AgentExecutionContext agentContext, int maxToolRounds)
+        IChatClient chatClient, AgentExecutionContext agentContext, TurnLimits limits)
     {
         // Gate prompt/completion/tool-argument capture behind the configured content-capture
         // policy (default off). Previously hardcoded true, which exported sensitive content to
@@ -167,6 +167,9 @@ public partial class AgentFactory
         }
 
         var chatClientBuilder = chatClient.AsBuilder()
+            // Outermost, above the tool loop: opens this message's token total (or joins the parent's, for a helper
+            // run inside another agent's tool), so every call the loop makes below adds to one total.
+            .Use(inner => new Middleware.TurnTokenScopeMiddleware(inner))
             // OpenTelemetry MUST sit below UseFunctionInvocation: FunctionInvokingChatClient
             // resolves its ActivitySource via innerClient.GetService<ActivitySource>() (exposed
             // only by the OpenTelemetry chat client) and emits per-tool execute_tool spans solely
@@ -178,11 +181,22 @@ public partial class AgentFactory
                 c.AllowConcurrentInvocation = true;
                 c.IncludeDetailedErrors = true;
                 c.MaximumConsecutiveErrorsPerRequest = 3;
-                c.MaximumIterationsPerRequest = maxToolRounds;
+                c.MaximumIterationsPerRequest = limits.MaxToolRounds;
                 c.TerminateOnUnknownCalls = true;
+                // Answers "not available" to a call the guard below tagged as withheld, instead of running it.
+                c.FunctionInvoker = Middleware.OfferedToolsGuardMiddleware.InvokeFunctionAsync;
             })
-            // Directly under the tool loop, so a scored turn that fails partway still shows every call the model asked
-            // for and every result it was sent. It passes everything on unchanged, including the service lookup above.
+            // Directly under the tool loop, so it sees every model call: once this message has spent its token
+            // ceiling, the next call goes out without function tools and the loop ends with an answer.
+            .Use(inner => new Middleware.TurnTokenCeilingMiddleware(
+                inner,
+                limits.MaxTurnTokens,
+                _loggerFactory.CreateLogger<Middleware.TurnTokenCeilingMiddleware>(),
+                agentContext.Name))
+            // Under the tool loop (only the ceiling, which changes no messages, sits between), so a scored turn that
+            // fails partway still shows every call the model asked for and every result it was sent. It passes
+            // everything on unchanged, including the service lookup above. A call the guard below tags as withheld is
+            // followed by the "not available" result the loop sends back in place of running it.
             .Use(inner => new Middleware.ToolCallEvidenceObserver(inner))
             .UseOpenTelemetry(configure: c => c.EnableSensitiveData = captureSensitive)
             .Use(inner => new Middleware.ObservabilityMiddleware(
@@ -243,6 +257,12 @@ public partial class AgentFactory
                     inner, _completionTracker, prereqMap, conversationId,
                     _loggerFactory.CreateLogger<Middleware.SkillPrerequisiteMiddleware>()));
         }
+
+        // Last before the cache, so it sees the tools that actually go to the model. The tool loop matches calls against
+        // its own full tool list, so a call to a function the model was not offered on this call (withheld by unmet
+        // prerequisites above) is tagged here and answered "not available" by the loop's invoker set above; when no
+        // function was offered at all (the token ceiling), the invoker answers every call that way and ends the loop.
+        chatClientBuilder = chatClientBuilder.Use(inner => new Middleware.OfferedToolsGuardMiddleware(inner));
 
         // Every cached response expires (#901): the caching client sets no expiry of its own. And every cached response
         // belongs to the caller who wrote it: the caching client keys on the conversation alone, so without the scoping

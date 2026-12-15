@@ -132,7 +132,7 @@ test('a PR with no conventions in use reports "no data" for every convention fie
   assert.deepEqual(record.ci['correctness-review'], { runs: 2, verdict_runs: 1, failed: 0, cancelled: 1, attempts: 2 });
   assert.equal(record.reviewed_minutes, NO_DATA);
   assert.equal(record.review_rounds, NO_DATA);
-  assert.equal(record.signoff_sha, NO_DATA);
+  assert.equal(record.signoff_fingerprint, NO_DATA);
   const totals = aggregate([record], 7);
   assert.equal(totals.matt_minutes_by_tier, NO_DATA);
   assert.equal(totals.rounds_to_pass.local, NO_DATA);

@@ -141,7 +141,7 @@ Console.WriteLine(result.FinalSynthesis);
 
 **Restricted to the listed agents.** The handler opens a delegation run (`DelegationRoster.Begin`) limited to `AvailableAgents` around the orchestrator, and closes it when the run ends. While it is open, `delegate_task` and the supervisor both refuse any other target, including a capability-based pick, at every depth. An empty list is allowed: the orchestrator then does all the work itself (the harness proposer runs this way).
 
-**Bounded like any turn.** There is no separate turn budget. The run stops at the tool-round limit (`AgentFramework:MaxToolRoundsPerRequest`, which the orchestrator is told) or the command's 10-minute timeout.
+**Bounded like any turn.** There is no separate orchestrator budget. The run stops at the tool-round limit (`AgentFramework:MaxToolRoundsPerRequest`), the turn's token budget (`AgentFramework:DefaultTokenBudget`, which counts the helpers' tokens too; the orchestrator is told both), or the command's 10-minute timeout.
 
 **Results.** `FinalSynthesis` is the orchestrator's final reply. `SubAgentResults` lists each delegation the tool recorded on the roster: the agent, the task text the orchestrator wrote, the reply or failure reason, and whether it succeeded. A failed run returns the stable code `orchestration.run_failed`, never the exception text. The caller's task text is content-screened on entry (`IContentScreenable`); a blocked task throws `ContentSafetyException`.
 

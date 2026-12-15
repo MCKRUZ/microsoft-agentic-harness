@@ -79,6 +79,9 @@ jobs:
         continue-on-error: true
         uses: anthropics/claude-code-action@v1
         with:
+          # The agent's own GitHub App (#987 step 5) opens PRs and pushes; the action refuses every bot
+          # it is not told about. Named exactly, never '*': this repository is public.
+          allowed_bots: 'mckruz-agent[bot]'
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           prompt: |

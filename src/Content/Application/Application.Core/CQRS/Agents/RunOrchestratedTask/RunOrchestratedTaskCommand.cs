@@ -12,7 +12,8 @@ namespace Application.Core.CQRS.Agents.RunOrchestratedTask;
 /// Does NOT implement <c>IAgentScopedRequest</c>: the handler initializes the scoped
 /// <c>AgentExecutionContext</c> itself, before the orchestrator is built, so its construction spans carry
 /// attribution. How many rounds of tool calls the run may make is
-/// <c>AgentFramework:MaxToolRoundsPerRequest</c>, as for every agent.
+/// <c>AgentFramework:MaxToolRoundsPerRequest</c>, and how many tokens it may spend (its helpers' included) is
+/// <c>AgentFramework:DefaultTokenBudget</c>, as for every agent.
 /// </remarks>
 public record RunOrchestratedTaskCommand : IRequest<OrchestratedTaskResult>, IHasTimeout, IContentScreenable
 {
