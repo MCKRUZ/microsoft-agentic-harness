@@ -1,6 +1,11 @@
 # Review gate redesign: what to borrow from pr-review-crew (#987)
 
-Status: decided by Matt on 2026-12-13 (see "Decisions"); being built in the order below. Issue: #987.
+Status: built (2026-12-15), as decided by Matt on 2026-12-13 (see "Decisions"). Issue: #987.
+Steps 1-6 merged as #1136, #1137, #1138, #1139, #1140 and #1148; the gate runs in enforce mode and
+main's ruleset requires `review-gate` from the Gate App. Fingerprint check: on the shakedown PR #1146
+the gate printed the fingerprint computed locally (`642b5585...`), accepted Matt's `/signoff` for it,
+and refused it once a later commit changed the PR ("it signs a different fingerprint"). The earlier
+experiment on 73 merges flagged all 6 conflict-resolving merges and none of the 67 clean ones.
 
 This note answers the issue's three structural blockers. For each idea taken from Anthropic's
 `pr-review-crew` it says whether the idea fits, what it would replace, what it costs and what could
