@@ -11,3 +11,6 @@
 *.ps1   text eol=crlf
 *.cmd   text eol=crlf
 *.bat   text eol=crlf
+
+# The agent identity's gh shim has no extension and runs under sh.
+.claude/hooks/agent-identity/shims/* text eol=lf

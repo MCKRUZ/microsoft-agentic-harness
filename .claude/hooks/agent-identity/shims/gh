@@ -1,0 +1,12 @@
+#!/bin/sh
+# gh, as the agent's GitHub App (#987 step 5; put first on PATH by ../session-start.sh). Every call
+# gets a short-lived installation token in GH_TOKEN for that process only. If no token can be minted
+# it fails: it never falls back to the owner's own gh login.
+[ -n "${RAILS_REAL_GH:-}" ] || { echo "gh (agent identity): RAILS_REAL_GH is not set" >&2; exit 1; }
+case "$RAILS_REAL_GH" in *[/\\]agent-identity[/\\]shims[/\\]*) loop=1 ;; esac
+if [ -n "${loop:-}" ] || [ "$RAILS_REAL_GH" -ef "$0" ]; then
+  echo "gh (agent identity): RAILS_REAL_GH names a shim, not the real gh" >&2; exit 1
+fi
+token="$(pwsh -NoProfile -NonInteractive -File "$(dirname "$0")/../agent-token.ps1" -Mode token)" \
+  && [ -n "$token" ] || { echo "gh (agent identity): could not get the agent's token; not using the owner's login" >&2; exit 1; }
+GH_TOKEN="$token" exec "$RAILS_REAL_GH" "$@"

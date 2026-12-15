@@ -98,7 +98,7 @@
         ]
       },
       {
-        "matcher": "Bash|mcp__github__.*",
+        "matcher": "Bash|PowerShell|mcp__github__.*",
         "hooks": [
           {
             "type": "command",
@@ -107,6 +107,19 @@
               "-NoProfile",
               "-File",
               "${CLAUDE_PROJECT_DIR}/.claude/hooks/human-only-guard.ps1"
+            ]
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/agent-identity/session-start.sh"
             ]
           }
         ]
