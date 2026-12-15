@@ -52,7 +52,7 @@ permissions:
   pull-requests: write # PR labels and the summary comment
 
 env:
-  MODE: observe
+  MODE: enforce
   # The Gate App (mckruz-review-gate). A constant for the same reason as MODE: a variable could be
   # pointed at another App, whose runs the memory read would then accept.
   GATE_APP_ID: '6203872'
