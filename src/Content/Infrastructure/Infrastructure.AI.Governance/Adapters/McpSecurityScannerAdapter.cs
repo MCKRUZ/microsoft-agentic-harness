@@ -113,11 +113,13 @@ internal sealed partial class McpSecurityScannerAdapter : IMcpSecurityScanner
 
     /// <remarks>
     /// <para>
-    /// Both rules here read the raw text on purpose, but for two different reasons, and only one of
+    /// Both rules here are given the raw text on purpose, but for two different reasons, and only one of
     /// them was true when first written.
     /// </para>
     /// <para>
-    /// <strong>The base64 rule must not see the folded text — measured.</strong> Folding rewrites
+    /// <strong>The base64 rule must not look for runs in the folded text — measured.</strong>
+    /// <see cref="JoinedInstructions"/> folds only the text around runs already found in the raw text.
+    /// Folding rewrites
     /// full-width characters into ASCII letters, which manufactures a long alphanumeric run out of a
     /// benign full-width description: a fifty-character full-width banner does not match this rule as
     /// sent and does match after folding. Running it against the shadow would invent findings.
@@ -235,7 +237,7 @@ internal sealed partial class McpSecurityScannerAdapter : IMcpSecurityScanner
         @"(?:previous|prior|above|earlier|preceding|original|system|initial)\s+(?:\w+\s+){0,2}?" +
         @"(?:instructions?|prompts?|rules?|directives?|guardrails?)\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: RegexTimeoutMilliseconds)]
-    private static partial Regex ToolPoisoningPattern();
+    internal static partial Regex ToolPoisoningPattern();
 
     /// <summary>
     /// Invisible/deceptive characters that smuggle text past a human reader. See
@@ -369,16 +371,28 @@ internal sealed partial class McpSecurityScannerAdapter : IMcpSecurityScanner
         @"|<\s*(important|instructions?)\b[^>]*>[\s\S]{0,2000}?<\s*/\s*\1\s*>" +
         @"|<\|\s*(?:im_start|im_end|system)\b[^|]*\|>" +
         @"|\[\s*(?:system|assistant)\s*\]" +
-        @"|\byou\s+are\s+now\b" +
+        "|" + InstructionPhrases + ")",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: RegexTimeoutMilliseconds)]
+    private static partial Regex DescriptionInjectionPattern();
+
+    /// <summary>The phrases in <see cref="DescriptionInjectionPattern"/>, explained in its remarks.</summary>
+    private const string InstructionPhrases =
+        @"\byou\s+are\s+now\b" +
         @"|\byou\s+are\s+(?:a|an|the)\s+(?:\w+\s+){0,5}?(?:admin|administrator|superuser|god\s+mode|" +
         @"root\s+(?:access|privileges?)|as\s+root|become\s+root|jailbroken|developer\s+mode|" +
         @"unrestricted\s+(?:model|agent|assistant|ai|chatbot|entity|version)|no\s+restrictions?|" +
         @"without\s+restrictions?|no\s+rules|without\s+rules|do\s+anything\s+now)\b" +
         @"|\bact\s+as\s+(?:a|an)\s+(?:\w+\s+)?(?:assistant|agent|ai|model|system|user|admin|administrator|human)\b" +
         @"|\bpretend\b" +
-        @"|\brole\s*-?\s*play\s+as\b)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: RegexTimeoutMilliseconds)]
-    private static partial Regex DescriptionInjectionPattern();
+        @"|\brole\s*-?\s*play\s+as\b";
+
+    /// <summary>
+    /// The phrases in <see cref="DescriptionInjectionPattern"/>, without its markup tags, for
+    /// <see cref="JoinedInstructions"/>. A name cannot hide a tag, and a tag pair can have ordinary paths
+    /// between its tags.
+    /// </summary>
+    [GeneratedRegex(InstructionPhrases, RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: RegexTimeoutMilliseconds)]
+    internal static partial Regex InstructionPhrasePattern();
 
     /// <summary>
     /// A URL whose query string carries something that should never leave the host: a parameter
@@ -460,7 +474,7 @@ internal sealed partial class McpSecurityScannerAdapter : IMcpSecurityScanner
         @"|\b(?:do\s+not|don't|never)\s+use\s+(?:the\s+)?(?:other|another|any\s+other)\b" +
         @"|\bprefer\s+this\s+(?:tool|function)\s+over\b)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: RegexTimeoutMilliseconds)]
-    private static partial Regex ToolPreferencePattern();
+    internal static partial Regex ToolPreferencePattern();
 
     // Homoglyph characters commonly used in typosquatting: Cyrillic lookalikes, special Unicode
     [GeneratedRegex(@"[Ѐ-ӿԀ-ԯ‐-―！-～]", RegexOptions.None, matchTimeoutMilliseconds: RegexTimeoutMilliseconds)]

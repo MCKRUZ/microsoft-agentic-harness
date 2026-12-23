@@ -48,29 +48,19 @@ internal sealed partial class ExfiltrationUrlDetector : IResponseSanitizer
         double confidence, string description, List<SanitizationFinding> findings, string? toolName,
         Func<string, bool>? confirm = null)
     {
-        List<Match> matches;
-        try
-        {
-            // MatchCollection is lazy: Matches() itself does no scanning, and a RegexMatchTimeoutException
-            // is only thrown once the collection is actually enumerated or Counted. Forcing that HERE,
-            // inside the try, is load-bearing — see CredentialRedactor.ScanAndRedact's identical remark
-            // for why the first cut of this fix let the timeout escape uncaught.
-            matches = pattern.Matches(content).Where(m => confirm is null || confirm(m.Value)).ToList();
-            if (matches.Count == 0) return content;
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            GovernanceMetrics.SanitizerTimeouts.Add(1,
-                new KeyValuePair<string, object?>(GovernanceConventions.SanitizationCategoryTag, SanitizationCategory.ExfiltrationUrl.ToString()),
-                new KeyValuePair<string, object?>(GovernanceConventions.ToolName, toolName ?? "unknown"));
-            return content;
-        }
-
+        // One pass, so each URL is confirmed once. Findings are only added once the whole pass succeeds.
+        var matches = new List<Match>();
         string redacted;
         try
         {
-            redacted = pattern.Replace(
-                content, m => confirm is null || confirm(m.Value) ? "[REDACTED:exfiltration_url]" : m.Value);
+            redacted = pattern.Replace(content, match =>
+            {
+                if (confirm is not null && !confirm(match.Value))
+                    return match.Value;
+
+                matches.Add(match);
+                return "[REDACTED:exfiltration_url]";
+            });
         }
         catch (RegexMatchTimeoutException)
         {

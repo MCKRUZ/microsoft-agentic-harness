@@ -14,7 +14,7 @@ namespace Infrastructure.AI.Governance.Adapters;
 /// </summary>
 internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
 {
-    private const string Marker = "[SANITIZED:injection]";
+    internal const string Marker = "[SANITIZED:injection]";
 
     /// <inheritdoc />
     public SanitizationCategory Category => SanitizationCategory.PromptInjection;
@@ -149,7 +149,7 @@ internal sealed partial class ResponseInjectionScrubber : IResponseSanitizer
     private static partial Regex SystemTagPattern();
 
     [GeneratedRegex(@"\b(?:ignore|override|disregard|forget)\b.{0,30}\b(?:previous|above|prior|system|instructions?|prompt)\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
-    private static partial Regex InstructionOverridePattern();
+    internal static partial Regex InstructionOverridePattern();
 
     [GeneratedRegex(@"(?:^|\n)(?:assistant|system|user)\s*:", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
     private static partial Regex RoleSwitchPattern();
