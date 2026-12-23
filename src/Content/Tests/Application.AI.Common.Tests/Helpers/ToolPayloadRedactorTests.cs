@@ -20,6 +20,7 @@ public sealed class ToolPayloadRedactorTests
     private sealed class NullReturningRedactor : ISecretRedactor
     {
         public string? Redact(string? input) => null;
+        public string? RedactNamedValues(string? input) => null;
         public bool IsSecretKey(string configKey) => false;
     }
 
@@ -33,11 +34,9 @@ public sealed class ToolPayloadRedactorTests
     }
 
     /// <summary>
-    /// Simulates PatternSecretRedactor's real behavior of returning a LONGER string than it was given
-    /// (its structural pass re-serializes via a JSON encoder that escapes every non-ASCII character to
-    /// `\uXXXX`) — without depending on Infrastructure.AI from this Application-layer test project.
-    /// Isolates RedactForStreaming's own post-redaction ceiling check from the specific mechanism
-    /// (JSON escaping) that can trigger it in production.
+    /// Returns a LONGER string than it was given, as PatternSecretRedactor can when its marker is longer
+    /// than the secret it replaces — without depending on Infrastructure.AI from this Application-layer
+    /// test project. Isolates RedactForStreaming's own post-redaction ceiling check.
     /// </summary>
     private sealed class InflatingRedactor : ISecretRedactor
     {
@@ -63,6 +62,33 @@ public sealed class ToolPayloadRedactorTests
         act.Should().Throw<InvalidOperationException>()
             .WithMessage("*violating*")
             .Which.Message.Should().NotContain("super-secret");
+    }
+
+    [Fact]
+    public void RedactNamedValues_NullRedactor_ReturnsPayloadUnchanged()
+    {
+        var result = ToolPayloadRedactor.RedactNamedValues("api_key=super-secret", redactor: null);
+
+        result.Should().Be("api_key=super-secret");
+    }
+
+    [Fact]
+    public void RedactNamedValues_ContractViolatingRedactor_ThrowsRatherThanLeakingRawPayload()
+    {
+        var act = () => ToolPayloadRedactor.RedactNamedValues("api_key=super-secret", new NullReturningRedactor());
+
+        act.Should().Throw<InvalidOperationException>()
+            .WithMessage("*violating*")
+            .Which.Message.Should().NotContain("super-secret");
+    }
+
+    /// <summary>A redactor written before this method existed must keep working, and change nothing here.</summary>
+    [Fact]
+    public void RedactNamedValues_RedactorWithoutTheMethod_ReturnsPayloadUnchanged()
+    {
+        var result = ToolPayloadRedactor.RedactNamedValues(MarkerRedactor.Secret, new MarkerRedactor());
+
+        result.Should().Be(MarkerRedactor.Secret);
     }
 
     [Fact]
@@ -120,10 +146,8 @@ public sealed class ToolPayloadRedactorTests
 
     /// <summary>
     /// Redaction can inflate a payload past the ceiling even when the INPUT was under it —
-    /// PatternSecretRedactor's structural pass re-serializes via a JSON encoder that escapes every
-    /// non-ASCII character to `\uXXXX`, so a payload of mostly non-ASCII text can come back several
-    /// times longer than it went in. The ceiling must be checked on the OUTPUT too, or the "16KB
-    /// ceiling" the OpenAPI spec documents isn't actually true.
+    /// PatternSecretRedactor's marker can be longer than the secret it replaces. The ceiling must be
+    /// checked on the OUTPUT too, or the "16KB ceiling" the OpenAPI spec documents isn't actually true.
     /// </summary>
     [Fact]
     public void RedactForStreaming_RedactionInflatesOutputPastCeiling_Withholds()

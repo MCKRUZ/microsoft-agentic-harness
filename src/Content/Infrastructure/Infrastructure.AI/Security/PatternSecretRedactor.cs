@@ -1,8 +1,7 @@
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Application.AI.Common.Interfaces;
 using Domain.Common.Config.MetaHarness;
+using Infrastructure.AI.Redaction;
 using Microsoft.Extensions.Options;
 
 namespace Infrastructure.AI.Security;
@@ -26,6 +25,8 @@ public sealed class PatternSecretRedactor : ISecretRedactor
 {
     private readonly IReadOnlyList<string> _denylistPatterns;
     private readonly IReadOnlyList<(Regex Pattern, string Replacement)> _redactionPatterns;
+    private readonly JsonTextEditor _json;
+    private readonly JsonTextEditor _jsonNamesOnly;
 
     /// <summary>
     /// Initializes a new instance using the meta-harness configuration for the denylist.
@@ -50,15 +51,18 @@ public sealed class PatternSecretRedactor : ISecretRedactor
     {
         _denylistPatterns = denylistPatterns;
         _redactionPatterns = Array.AsReadOnly(BuildRedactionPatterns());
+        IReadOnlyList<TextEdit> FindInText(string text) => RedactFreeText(text).ToEdits();
+        _json = new JsonTextEditor(FindInText, IsSecretKeyName, editWritten: FindInText);
+        _jsonNamesOnly = new JsonTextEditor(_ => [], IsSecretKeyName, keepFromSecret: StartAndEndMarks);
     }
 
     /// <summary>
     /// Above this length the structural JSON pass in <see cref="Redact"/> is skipped in favor of the
     /// regex-only fallback. <see cref="Redact"/> is called on tool outputs specifically <em>above</em>
     /// a token-compression threshold (see <c>ToolOutputCompressionBehavior</c>), so nothing bounds
-    /// how large an input reaches this method — parsing an unbounded payload into a full
-    /// <see cref="JsonNode"/> tree on that path would trade a bounded regex scan for unbounded
-    /// allocation. Payloads above this size keep only regex-based protection: a secret escaped inside
+    /// how large an input reaches this method — scanning every value of an unbounded
+    /// payload against every pattern on that path would trade one regex scan for an unbounded number.
+    /// Payloads above this size keep only regex-based protection: a secret escaped inside
     /// nested JSON in a payload this large goes unredacted by the structural pass, but every
     /// unescaped/URL-embedded shape the regex patterns already cover is still caught. Mirrored as
     /// <c>ToolPayloadRedactor.MaxStructuralRedactionCeiling</c> (Application layer) so a caller with
@@ -68,215 +72,69 @@ public sealed class PatternSecretRedactor : ISecretRedactor
     /// </summary>
     private const int MaxStructuralRedactionLength = 64 * 1024;
 
-    /// <summary>
-    /// How many levels of "a string value that is itself JSON" <see cref="RedactNode"/> will parse
-    /// and recurse into. Bounds work against adversarial input (a string containing a JSON-escaped
-    /// string containing a JSON-escaped string, arbitrarily deep) — real tool payloads nest at most
-    /// one level (a request body serialized as a string field), so 2 is generous headroom, not a
-    /// tight fit.
-    /// </summary>
-    private const int MaxEmbeddedJsonDepth = 2;
-
-    private static readonly JsonDocumentOptions StructuralParseOptions = new() { MaxDepth = 32 };
-
     /// <inheritdoc />
     /// <remarks>
-    /// When <paramref name="input"/> looks like JSON (starts with <c>{</c> or <c>[</c>, after
-    /// trimming) and is under <see cref="MaxStructuralRedactionLength"/>, redaction walks the parsed
-    /// structure instead of scanning the raw text: a value whose parent key names a secret is
-    /// replaced outright, and a string value that is itself JSON (the escaped-nested-payload shape,
-    /// e.g. a request body serialized as a string field, up to <see cref="MaxEmbeddedJsonDepth"/>
-    /// levels deep) is recursively parsed and redacted the same way. This closes the gap the
-    /// regex-only pass cannot: a key/value pair whose surrounding quotes are escaped
-    /// (<c>\"api_key\":\"secret\"</c>) never matches a pattern written for the unescaped shape. Every
-    /// leaf string — JSON or not — still runs through the regex passes below, so free-text secrets
-    /// embedded in an otherwise ordinary value (a token in a URL query string) are still caught.
-    /// Falls back to the regex-only pass for non-JSON input, oversized input, or input that merely
-    /// looks like JSON but fails to parse (unchanged from before this pass existed).
+    /// When <paramref name="input"/> is valid JSON and no longer than
+    /// <see cref="MaxStructuralRedactionLength"/>, it is redacted one value at a time instead of as raw
+    /// text: a value whose key names a secret is replaced outright, and a string value that is itself
+    /// JSON (the escaped-nested-payload shape, e.g. a request body serialized as a string field) is
+    /// redacted the same way. This closes the gap the regex-only pass cannot: a key/value pair whose
+    /// surrounding quotes are escaped (<c>\"api_key\":\"secret\"</c>) never matches a pattern written
+    /// for the unescaped shape. Every other string value still runs through the regex passes below, so
+    /// free-text secrets embedded in an otherwise ordinary value (a token in a URL query string) are
+    /// still caught.
+    /// <para>
+    /// The JSON is edited in place (see <see cref="JsonTextEditor"/>), never parsed and written again.
+    /// Do not run this before other filters. Its text patterns can remove part of a secret or an attack
+    /// that a filter needs to see whole. <see cref="RedactNamedValues"/> is the one to run first.
+    /// </para>
+    /// Uses the regex-only pass for anything else, and when a pattern times out partway through the
+    /// JSON. Every value is scanned against every pattern, each with its own timeout, so a large
+    /// document has more chances to hit one than a single scan of the whole text.
     /// </remarks>
     public string? Redact(string? input)
     {
         if (string.IsNullOrEmpty(input))
             return input;
 
-        if (!LooksLikeJson(input) || input.Length > MaxStructuralRedactionLength)
-            return RedactFreeText(input);
-
-        JsonNode? node;
-        try
+        if (input.Length <= MaxStructuralRedactionLength)
         {
-            node = JsonNode.Parse(input, documentOptions: StructuralParseOptions);
-        }
-        catch (JsonException)
-        {
-            return RedactFreeText(input);
-        }
-
-        bool changed;
-        JsonNode? redacted;
-        try
-        {
-            (changed, redacted) = RedactNode(node, depth: 0);
-        }
-        catch (Exception ex) when (ex is ArgumentException or RegexMatchTimeoutException)
-        {
-            // Two independent risks the walk can hit, both handled the same way — degrade to the
-            // regex-only pass rather than let a redaction attempt throw uncaught:
-            //  - ArgumentException: duplicate property names are legal JSON (RFC 8259) that
-            //    JsonNode.Parse tolerates but JsonObject's dictionary backing rejects the moment it's
-            //    materialized (RedactObject's ToArray() call) — a genuinely third-party-controlled
-            //    shape (an MCP server or HTTP tool response), not something to fail the caller over.
-            //  - RegexMatchTimeoutException: RedactStringLeaf's RedactFreeText call scans every JSON
-            //    string leaf against every pattern in _redactionPatterns, each with its own
-            //    MatchTimeout — a large tree has many leaves, so the walk's aggregate exposure to a
-            //    single pathological leaf tripping a timeout is real, where the single flat scan this
-            //    pass supplements only ever risked it once per Redact() call.
-            // Regex-only still redacts what it can either way.
-            return RedactFreeText(input);
-        }
-
-        // Only re-serialize when something was actually redacted — otherwise a JSON payload with no
-        // secrets would be silently reformatted (whitespace normalized, non-ASCII escaped by the
-        // default encoder) on every call, which is unnecessary churn and breaks the "return the
-        // original reference when nothing matched" no-allocation guarantee this method documents.
-        return changed ? redacted!.ToJsonString() : input;
-    }
-
-    /// <summary>
-    /// Cheap pre-check before attempting a JSON parse: does the trimmed input start with an object,
-    /// array, or string opener? The string case matters as much as the other two: a tool's result (or
-    /// a request-body value serialized as a string field) that is itself a JSON-encoded string —
-    /// <c>"{\"api_key\":\"sk-1\"}"</c>, exactly what <c>JsonSerializer.Serialize(someString)</c>
-    /// produces — parses as a <see cref="JsonValue"/> whose text is the nested document; without this
-    /// case that whole document is treated as plain text and only the regex-only fallback ever sees
-    /// it. Exception-driven control flow (attempting <see cref="JsonNode"/>.Parse on every plain-text
-    /// log line or config value just to catch the failure) costs far more than the regex passes this
-    /// structural pass exists to supplement, so ordinary non-JSON input is rejected with a character
-    /// comparison instead of a parse attempt.
-    /// </summary>
-    private static bool LooksLikeJson(string input)
-    {
-        var trimmed = input.AsSpan().Trim();
-        return trimmed.Length > 0 && (trimmed[0] == '{' || trimmed[0] == '[' || trimmed[0] == '"');
-    }
-
-    /// <summary>
-    /// Applies the free-text regex pattern set to <paramref name="input"/>. This is the entire
-    /// pre-JSON-aware behavior of <see cref="Redact"/>, extracted so it can serve both as the
-    /// fallback for non-JSON/oversized input and as the leaf-level scan <see cref="RedactNode"/> runs
-    /// over each JSON string value.
-    /// </summary>
-    private string RedactFreeText(string input)
-    {
-        var result = input;
-        foreach (var (pattern, replacement) in _redactionPatterns)
-            result = pattern.Replace(result, replacement);
-        return result;
-    }
-
-    /// <summary>
-    /// Recursively redacts a parsed JSON node — dispatches to the shape-specific helper for an
-    /// object, array, or string leaf; a number/bool/null leaf is left untouched.
-    /// </summary>
-    /// <returns>
-    /// Whether anything in the subtree changed, and the (possibly same, possibly replaced) node.
-    /// </returns>
-    private (bool Changed, JsonNode? Node) RedactNode(JsonNode? node, int depth) => node switch
-    {
-        JsonObject obj => RedactObject(obj, depth),
-        JsonArray array => RedactArray(array, depth),
-        JsonValue value when value.TryGetValue<string>(out var text) => RedactStringLeaf(value, text, depth),
-        _ => (false, node),
-    };
-
-    /// <summary>
-    /// A property whose key names a secret (<see cref="IsSecretKeyName"/>) has its value replaced
-    /// with <c>"[REDACTED]"</c> — unless it is already exactly that placeholder, in which case it is
-    /// left alone so an already-redacted document reports no change; every other property is
-    /// recursed into via <see cref="RedactNode"/>.
-    /// </summary>
-    private (bool Changed, JsonNode? Node) RedactObject(JsonObject obj, int depth)
-    {
-        var changed = false;
-        // ToArray() first: mutating a JsonObject's values in place while enumerating it throws,
-        // since JsonObject is itself the enumerable being walked.
-        foreach (var (key, value) in obj.ToArray())
-        {
-            if (IsSecretKeyName(key))
-            {
-                if (value is JsonValue existing && existing.TryGetValue<string>(out var existingText)
-                    && existingText == "[REDACTED]")
-                    continue;
-
-                obj[key] = JsonValue.Create("[REDACTED]");
-                changed = true;
-            }
-            else
-            {
-                var (childChanged, childNode) = RedactNode(value, depth);
-                if (childChanged)
-                {
-                    changed = true;
-                    // An object/array child that changed was mutated in place (RedactNode returns
-                    // the SAME instance for those cases) and is therefore still correctly parented
-                    // under obj — reassigning it to its own slot throws "the node already has a
-                    // parent". Only a genuinely new node (the JsonValue leaf-replacement case) needs
-                    // to be written back.
-                    if (!ReferenceEquals(childNode, value))
-                        obj[key] = childNode;
-                }
-            }
-        }
-        return (changed, obj);
-    }
-
-    /// <summary>Each element is recursed into positionally via <see cref="RedactNode"/>.</summary>
-    private (bool Changed, JsonNode? Node) RedactArray(JsonArray array, int depth)
-    {
-        var changed = false;
-        for (var i = 0; i < array.Count; i++)
-        {
-            var existingElement = array[i];
-            var (childChanged, childNode) = RedactNode(existingElement, depth);
-            if (childChanged)
-            {
-                changed = true;
-                if (!ReferenceEquals(childNode, existingElement))
-                    array[i] = childNode;
-            }
-        }
-        return (changed, array);
-    }
-
-    /// <summary>
-    /// A string leaf that itself looks like and parses as JSON is redacted recursively and
-    /// re-serialized back into the string slot (the escaped-nested-payload case), up to
-    /// <paramref name="depth"/> reaching <see cref="MaxEmbeddedJsonDepth"/>; any other string leaf is
-    /// scanned via <see cref="RedactFreeText"/>.
-    /// </summary>
-    private (bool Changed, JsonNode? Node) RedactStringLeaf(JsonValue value, string text, int depth)
-    {
-        if (depth < MaxEmbeddedJsonDepth && LooksLikeJson(text))
-        {
-            JsonNode? nested;
             try
             {
-                nested = JsonNode.Parse(text, documentOptions: StructuralParseOptions);
+                if (_json.Edit(input) is { } edits)
+                    return new TracedText(input).Apply(edits).Text;
             }
-            catch (JsonException)
+            catch (RegexMatchTimeoutException)
             {
-                nested = null;
-            }
-
-            if (nested is not null)
-            {
-                var (childChanged, childNode) = RedactNode(nested, depth + 1);
-                return childChanged ? (true, JsonValue.Create(childNode!.ToJsonString())) : (false, value);
+                // Regex-only still redacts what it can.
             }
         }
 
-        var redactedText = RedactFreeText(text);
-        return redactedText == text ? (false, value) : (true, JsonValue.Create(redactedText));
+        return RedactFreeText(input).Text;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Text longer than <see cref="MaxStructuralRedactionLength"/> is returned unchanged. The marks it keeps
+    /// are the first and last lines of a private key and the start and end of a comment. The response
+    /// sanitizers need both ends to remove what is between them, and the ends can be in different values.
+    /// Removing one leaves the rest of a key, or a hidden attack, in the other values.
+    /// </remarks>
+    public string? RedactNamedValues(string? input) =>
+        input is { Length: > 0 and <= MaxStructuralRedactionLength } && _jsonNamesOnly.Edit(input) is { } edits
+            ? new TracedText(input).Apply(edits).Text
+            : input;
+
+    /// <summary>
+    /// Applies the free-text regex pattern set. Used for input that is not JSON or is too long, and
+    /// for each JSON string value.
+    /// </summary>
+    private TracedText RedactFreeText(string input)
+    {
+        var result = new TracedText(input);
+        foreach (var (pattern, replacement) in _redactionPatterns)
+            result = result.Replace(pattern, replacement);
+        return result;
     }
 
     /// <inheritdoc />
@@ -310,6 +168,18 @@ public sealed class PatternSecretRedactor : ISecretRedactor
     // of realistic scheduling jitter.
     private static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// The marks to keep (see <see cref="RedactNamedValues"/>). Each is fixed text, never a pattern that
+    /// part of a secret could match. The lookahead also finds marks that overlap, as in <c>&lt;!--&gt;</c>.
+    /// Declared after <see cref="MatchTimeout"/>, which must be set first.
+    /// </summary>
+    private static readonly Regex StartOrEndMark = new(
+        "(?=(<!--|-->|-----(?:BEGIN|END) (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----))",
+        RegexOptions.Compiled, MatchTimeout);
+
+    private static string StartAndEndMarks(string value) =>
+        string.Concat(StartOrEndMark.Matches(value).Select(match => match.Groups[1].Value));
+
     // Keys covered by both the JSON-quoted pattern and the generic key=value/key:value pattern below —
     // kept as one shared alternation so the two patterns can't drift out of sync (a key redacted in one
     // shape but not the other was exactly the bug that motivated this constant). Extended (security
@@ -324,7 +194,7 @@ public sealed class PatternSecretRedactor : ISecretRedactor
         "account[_-]?key|shared[_-]?access[_-]?key|connection[_-]?string|sas[_-]?token|" +
         "subscription[_-]?key|x[_-]api[_-]key|ocp[_-]apim[_-]subscription[_-]key";
 
-    // Anchored (whole-key) match for the structural JSON walk in RedactNode — deliberately distinct
+    // Anchored (whole-key) match for JSON property names — deliberately distinct
     // from IsSecretKey/_denylistPatterns, which is a separate, config-driven, substring-match
     // denylist used only for filtering config-snapshot keys. Conflating the two would change
     // IsSecretKey's contract for its existing callers. Built once from the same SecretKeyAlternation

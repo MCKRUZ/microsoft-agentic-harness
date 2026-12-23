@@ -151,7 +151,7 @@ internal sealed partial class McpSecurityScannerAdapter : IMcpSecurityScanner
         // embedded credential placeholder) that this rule cannot distinguish from an encoded payload.
         // The short-field callers (a tool description, or a manifest's name/description) keep the
         // rule: those fields are prose-length, where the same run is genuinely rare and worth flagging.
-        if (includeBase64Rule && ScannerText.TryFailOpen(() => Base64BlockPattern().IsMatch(textToScan)))
+        if (includeBase64Rule && ScannerText.TryFailOpen(() => EncodedBlocks.Find(textToScan).Count > 0))
         {
             threats.Add(new McpToolThreat(
                 McpThreatType.HiddenInstruction,
@@ -251,9 +251,6 @@ internal sealed partial class McpSecurityScannerAdapter : IMcpSecurityScanner
     /// </remarks>
     [GeneratedRegex(InvisibleCharacters.Pattern, RegexOptions.None, matchTimeoutMilliseconds: RegexTimeoutMilliseconds)]
     private static partial Regex ZeroWidthPattern();
-
-    [GeneratedRegex(@"[A-Za-z0-9+/]{40,}={0,2}", RegexOptions.None, matchTimeoutMilliseconds: RegexTimeoutMilliseconds)]
-    private static partial Regex Base64BlockPattern();
 
     /// <summary>
     /// Text that addresses the model as a system instruction rather than describing a tool: chat

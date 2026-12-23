@@ -10,7 +10,7 @@ public sealed class ScannerTextTests
     public void TryFailOpen_TimesOut_ReturnsFalseRatherThanThrowing()
     {
         // #580: this is the one fail-open primitive ScannerText.Matches and
-        // McpSecurityScannerAdapter's three raw-text rules (ZeroWidthPattern, Base64BlockPattern,
+        // McpSecurityScannerAdapter's three raw-text rules (ZeroWidthPattern, EncodedBlocks,
         // TyposquattingPattern) now share, replacing what used to be two independent copies of the
         // same try/IsMatch/catch-RegexMatchTimeoutException shape. A catastrophic-backtracking pattern
         // with an aggressively short timeout against adversarial input reliably times out regardless
