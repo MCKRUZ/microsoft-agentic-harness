@@ -157,8 +157,28 @@ public sealed class ToolCallReplayTreatment : IToolCallReplayTreatment
             // Sanitize before redact, then cap last — the fixed ordering SanitizeThenRedact.Apply
             // documents and ReportedFailureText.PrepareForReporting models: capping first can slice a
             // secret at the boundary and the surviving fragment never goes back through the filter.
+            //
+            // Values under secret names go before that. The sanitizers read JSON as plain text, and a
+            // credential match can take a value's closing quote with it. The structural pass below can't
+            // read the damaged JSON, so a secret in nested JSON would be saved. Only whole named values go
+            // here, never text patterns: those can remove part of a private key or an attack, and the
+            // sanitizers then miss the rest. The full pass below still runs last.
+            var withoutNamedSecrets = ToolPayloadRedactor.RedactNamedValues(rawText, _secretRedactor);
+
+            // That can make the text longer, and SanitizeThenRedact cuts anything over this ceiling before
+            // the sanitizers read it. A cut can leave part of a secret that no rule recognises.
+            if (withoutNamedSecrets.Length > WithholdCeilingChars)
+            {
+                _logger.LogWarning(
+                    "[ToolCallReplayTreatment] Withholding {Tool} payload: replacing named secrets expanded it " +
+                    "from {RawLength} to {RedactedLength} chars, crossing the {Ceiling}-char " +
+                    "structural-redaction ceiling.",
+                    toolName, rawText.Length, withoutNamedSecrets.Length, WithholdCeilingChars);
+                return WithheldOversizedPlaceholder;
+            }
+
             var treated = SanitizeThenRedact.Apply(
-                rawText, _sanitizer, _redactionFilter, RedactionCategories.All, toolName,
+                withoutNamedSecrets, _sanitizer, _redactionFilter, RedactionCategories.All, toolName,
                 onSanitizedEmpty: _ => WithheldEmptyAfterSanitizationPlaceholder);
 
             // RE-CHECK the ceiling, on the treated text, before the structural pass below — the check

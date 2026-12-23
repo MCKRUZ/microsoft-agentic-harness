@@ -86,6 +86,25 @@ public static class ToolPayloadRedactor
     }
 
     /// <summary>
+    /// Runs <see cref="ISecretRedactor.RedactNamedValues"/> on <paramref name="payload"/>, with the same
+    /// handling of a missing redactor and a null result as <see cref="Redact"/>. Use it before other
+    /// filters, and <see cref="Redact"/> after them.
+    /// </summary>
+    /// <param name="payload">The text to redact.</param>
+    /// <param name="redactor">Optional secret redactor; a no-op when <see langword="null"/>.</param>
+    /// <returns>The text with each value under a secret name replaced.</returns>
+    /// <exception cref="InvalidOperationException">The redactor returned null.</exception>
+    public static string RedactNamedValues(string payload, ISecretRedactor? redactor)
+    {
+        if (redactor is null)
+            return payload;
+
+        return redactor.RedactNamedValues(payload) ?? throw new InvalidOperationException(
+            $"{redactor.GetType().Name}.{nameof(ISecretRedactor.RedactNamedValues)}(string) returned null for " +
+            $"non-null input, violating {nameof(ISecretRedactor)}'s contract.");
+    }
+
+    /// <summary>
     /// Redacts and size-caps <paramref name="json"/> for a live tool-call-arguments stream —
     /// consolidates the identical "check the ceiling, redact, wrap the result" shape that shipped
     /// independently (and inconsistently) in both <c>ExecuteAgentTurnCommandHandler</c> (bundle SSE)
@@ -178,11 +197,9 @@ public static class ToolPayloadRedactor
             return (string.Empty, true);
         }
 
-        // The pre-check above bounds the INPUT, but PatternSecretRedactor's structural pass
-        // re-serializes via ToJsonString(), whose default encoder escapes every non-ASCII character
-        // (and HTML-sensitive ones) to \uXXXX — a redacted payload of mostly non-ASCII text can come
-        // back several times longer than it went in. Re-check the OUTPUT so the ceiling is actually a
-        // wire-size ceiling, not just an input-size one.
+        // The pre-check above bounds the INPUT, but each "[REDACTED]" can be longer than the secret it
+        // replaces, so a payload with many short secrets can come back longer than it went in. Re-check
+        // the OUTPUT so the ceiling is actually a wire-size ceiling, not just an input-size one.
         return redacted.Length > MaxStreamedToolCallPayloadLength ? (string.Empty, true) : (redacted, false);
     }
 

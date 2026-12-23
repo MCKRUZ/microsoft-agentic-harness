@@ -3,6 +3,8 @@ using System.Collections.Immutable;
 using System.Text.RegularExpressions;
 using Application.AI.Common.Interfaces.Telemetry;
 using Domain.AI.Telemetry.Redaction;
+using Infrastructure.AI.Redaction;
+using static Infrastructure.AI.Telemetry.Redaction.RuleBoundary;
 
 namespace Infrastructure.AI.Telemetry.Redaction;
 
@@ -15,9 +17,9 @@ namespace Infrastructure.AI.Telemetry.Redaction;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Rules are compiled once at construction. The filter is thread-safe — the
-/// compiled <see cref="Regex"/> instances are stateless after construction
-/// and the rule list is held as an immutable snapshot.
+/// Rules are compiled once, when the first filter is created, and every filter
+/// shares them. The filter is thread-safe — the compiled <see cref="Regex"/>
+/// instances are stateless and the rule list is an immutable snapshot.
 /// </para>
 /// <para>
 /// <b>What a pattern cannot find.</b> Names and postal addresses have no reliable shape, so no rule here claims to catch
@@ -31,14 +33,46 @@ namespace Infrastructure.AI.Telemetry.Redaction;
 /// merely looks like one survives. They run before the broad digit rules, so a genuine one is tagged by what it is.
 /// </para>
 /// <para>
-/// The rule set is intentionally over-redactive: false positives (e.g. a
-/// random 9-digit string flagged as an SSN, an internal-only IP getting
-/// masked) are acceptable; false negatives that leak PII into a span are
-/// not.
+/// <b>JSON stays valid, and everything that is not redacted stays exactly as it was written.</b> The rules read each
+/// name and value on its own, so a match can never take its closing quote. They read it decoded. All but the number
+/// rules also read it with its escapes, and never split one. A redacted number becomes a string.
+/// Text that is not one complete JSON document, or is longer than <see cref="MaxJsonLength"/>, is read as written and
+/// with its escapes decoded, and everything either reading finds is removed.
+/// </para>
+/// <para>
+/// The other rules are intentionally over-redactive: a random 9-digit string flagged as an SSN, or an internal-only IP
+/// getting masked, is acceptable. Phone numbers are the exception (#973), because a rule broad enough for every format
+/// also takes ids, dates and URLs (see <see cref="PhoneNumbers"/>). The SSN, credit-card and phone rules also
+/// skip hashes and GUIDs (<see cref="HexIds"/>).
+/// </para>
+/// <para>
+/// Patterns reduce risk but cannot find everything. A rule reads one JSON value at a time.
 /// </para>
 /// </remarks>
 public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
 {
+    /// <summary>
+    /// How many levels of JSON escapes are decoded in text that is not complete JSON. One level covers a
+    /// string in cut-off JSON. Each extra level covers JSON stored in a string inside that.
+    /// </summary>
+    private const int MaxEscapeLevels = 3;
+
+    /// <summary>
+    /// The longest text that is checked for JSON. Longer text can hold so many small values that running
+    /// the rules on each one takes seconds, so it is read as text, and may not stay valid JSON.
+    /// </summary>
+    private const int MaxJsonLength = 256 * 1024;
+
+    /// <summary>
+    /// Rules for these match overlapping runs of digits. They all read the same text, and everything any
+    /// of them finds is removed. One after another, the first to match could take part of a longer number
+    /// and leave the rest too short for the next.
+    /// </summary>
+    private static readonly RedactionCategory[] NumberCategories =
+        [RedactionCategory.Ssn, RedactionCategory.CreditCard, RedactionCategory.Phone, RedactionCategory.IpAddress];
+
+    private static readonly Lazy<ImmutableArray<CompiledRule>> BuiltInRules = new(BuildBuiltInRules);
+
     private readonly ImmutableArray<CompiledRule> _rules;
 
     /// <summary>
@@ -46,7 +80,7 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
     /// </summary>
     public DefaultContentRedactionFilter()
     {
-        _rules = BuildBuiltInRules();
+        _rules = BuiltInRules.Value;
     }
 
     /// <inheritdoc />
@@ -58,18 +92,48 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
         }
 
         var enabled = new HashSet<RedactionCategory>(categories);
-        var result = content;
-        foreach (var rule in _rules)
-        {
-            if (!enabled.Contains(rule.Category))
-            {
-                continue;
-            }
-            result = rule.GenuineLength is null
-                ? rule.Pattern.Replace(result, rule.Replacement)
-                : ApplyConfirmed(result, rule);
-        }
-        return result;
+        var stages = _rules
+            .Where(rule => enabled.Contains(rule.Category))
+            .GroupBy(rule => NumberCategories.Contains(rule.Category) ? null : rule)
+            .Select(stage => stage.ToArray())
+            .ToArray();
+        var wordStages = stages.Where(stage => !NumberCategories.Contains(stage[0].Category)).ToArray();
+        IReadOnlyList<TextEdit> FindInText(string text) => FindEdits(text, stages, MaxEscapeLevels);
+        IReadOnlyList<TextEdit> FindInWritten(string text) => FindEdits(text, wordStages, escapeLevels: 0);
+
+        var json = content.Length <= MaxJsonLength
+            ? new JsonTextEditor(FindInText, editWritten: FindInWritten).Edit(content)
+            : null;
+        var edits = json ?? FindInText(content);
+        return new TracedText(content).Apply(edits).Text;
+    }
+
+    /// <summary>
+    /// Runs the rules on <paramref name="text"/> as it is written. If it contains JSON escapes, also
+    /// runs them on what those decode to, one level at a time. That covers JSON that is cut off, or that
+    /// sits inside other text, where a letter or digit from an escape directly before a value can stop
+    /// that value's rule from matching.
+    /// </summary>
+    /// <remarks>
+    /// Each reading starts from the original text, and everything either one finds is removed. If the
+    /// second reading started from the result of the first, a match that took an escape's digits and
+    /// only part of a value would hide the rest of that value from it.
+    /// </remarks>
+    private static IReadOnlyList<TextEdit> FindEdits(
+        string text, IReadOnlyList<CompiledRule[]> stages, int escapeLevels)
+    {
+        var result = new TracedText(text);
+        foreach (var stage in stages)
+            result = result.Apply(stage.Select(rule => Find(result.Text, rule)).Aggregate(TextEdit.Merge));
+
+        var written = result.ToEdits();
+        if (escapeLevels == 0)
+            return written;
+
+        var decoded = EscapedText.Decode(text, 0, text.Length);
+        return decoded.HasEscapes
+            ? TextEdit.Merge(written, decoded.ToSource(FindEdits(decoded.Text, stages, escapeLevels - 1)))
+            : written;
     }
 
     private static ImmutableArray<CompiledRule> BuildBuiltInRules()
@@ -84,37 +148,39 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
 
         // AWS access-key ids (AKIA…, ASIA…, AGPA…, AIDA…, AROA…).
         b.Add(Compile(RedactionCategory.AwsKey,
-            @"\b(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[A-Z0-9]{16}\b",
+            @"(?<!(?<!%[0-9A-Fa-f])[A-Z])(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[A-Z0-9]{16}(?![A-Z0-9])",
             "[REDACTED:AwsKey]"));
 
         // OpenAI-style secret keys — classic sk-… and the newer sk-proj-…/sk-{scope}-… shapes.
         b.Add(Compile(RedactionCategory.VendorApiKey,
-            @"\bsk-[A-Za-z0-9_-]{20,}\b",
+            NoWordBefore + @"sk-[A-Za-z0-9_-]{20,}" + NoWordAfter,
             "[REDACTED:VendorApiKey]"));
 
         // GitHub personal-access and installation tokens.
         b.Add(Compile(RedactionCategory.VendorApiKey,
-            @"\b(?:ghp|gho|ghs|ghr|ghu)_[A-Za-z0-9]{36,}\b",
+            NoWordBefore + @"(?:ghp|gho|ghs|ghr|ghu)_[A-Za-z0-9]{36,}" + NoWordAfter,
             "[REDACTED:VendorApiKey]"));
 
         b.Add(Compile(RedactionCategory.VendorApiKey,
-            @"\bgithub_pat_[A-Za-z0-9_]{22,}\b",
+            NoWordBefore + @"github_pat_[A-Za-z0-9_]{22,}" + NoWordAfter,
             "[REDACTED:VendorApiKey]"));
 
         // Slack bot/user/app/refresh/legacy tokens (xoxb-, xoxp-, xoxa-, xoxr-, xoxs-, xoxe-).
         b.Add(Compile(RedactionCategory.VendorApiKey,
-            @"\bxox[baprse]-[A-Za-z0-9-]+\b",
+            NoWordBefore + @"xox[baprse]-[A-Za-z0-9-]+" + NoWordAfter,
             "[REDACTED:VendorApiKey]"));
 
         // Slack app-level tokens — a distinct prefix shape from the xox* family above.
         b.Add(Compile(RedactionCategory.VendorApiKey,
-            @"\bxapp-[A-Za-z0-9-]+\b",
+            NoWordBefore + @"xapp-[A-Za-z0-9-]+" + NoWordAfter,
             "[REDACTED:VendorApiKey]"));
 
         // Emails — RFC 5322 simplified. Before the identifier rules: an address whose mailbox is an id (an Italian PEC
         // address built from a codice fiscale) must go whole, and an id redacted first would break the address apart.
+        // A match starts only where its run of allowed characters starts. A later start in the same run reaches the
+        // same @, so it cannot find anything new. Trying each one takes seconds on a long run of dots or dashes.
         b.Add(Compile(RedactionCategory.Email,
-            @"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
+            @"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}" + NoWordAfter,
             "[REDACTED:Email]"));
 
         // The identifier rules below spell out ASCII letter and digit classes and never use (?i): with IgnoreCase, [A-Z]
@@ -124,64 +190,96 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
         // print them. Confirmed by its mod-97 check digits on the longest prefix that passes and ends where a group ends,
         // so running into the next capitalised word does not lose the IBAN.
         b.Add(Compile(RedactionCategory.Iban,
-            @"\b[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]){11,30}\b",
+            @"[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]){11,30}(?![A-Z0-9])",
             "[REDACTED:Iban]",
-            IdentifierCheckDigits.IbanLength));
+            CheckDigits(IdentifierCheckDigits.IbanLength)));
+
+        // An IBAN in fours, with anything but letters and digits between them.
+        b.Add(Compile(RedactionCategory.Iban,
+            GroupedNumber.Separated("[A-Z]{2}[0-9]{2}", "[A-Z0-9]{4}", "[A-Z0-9]{4}") +
+            $"(?:{GroupedNumber.Separator}{GroupedNumber.Group("[A-Z0-9]{4}")}){{0,5}}" +
+            $"(?:{GroupedNumber.Separator}{GroupedNumber.Group("[A-Z0-9]{1,3}")})?(?![A-Z0-9])",
+            "[REDACTED:Iban]",
+            CheckGroups(id => IdentifierCheckDigits.IbanLength(id) == id.Length)));
 
         // Spanish NIE (X/Y/Z, 7 digits, letter) and DNI (8 digits, letter), confirmed by the check letter.
         b.Add(Compile(RedactionCategory.EuNationalId,
-            @"\b[XYZxyz][ -]?[0-9]{7}[ -]?[A-Za-z]\b",
+            @"[XYZxyz][ -]?[0-9]{7}(?:[ -]?[A-Za-z](?![A-Za-z0-9])|-?[A-Z](?![A-Z0-9]))",
             "[REDACTED:EuNationalId]",
-            IdentifierCheckDigits.SpanishIdLength));
+            CheckDigits(IdentifierCheckDigits.SpanishIdLength)));
         b.Add(Compile(RedactionCategory.EuNationalId,
-            @"\b[0-9]{8}[ -]?[A-Za-z]\b",
+            NoDigitBefore + @"[0-9]{8}(?:[ -]?[A-Za-z](?![A-Za-z0-9])|-?[A-Z](?![A-Z0-9]))",
             "[REDACTED:EuNationalId]",
-            IdentifierCheckDigits.SpanishIdLength));
+            CheckDigits(IdentifierCheckDigits.SpanishIdLength)));
+
+        b.Add(Compile(RedactionCategory.EuNationalId,
+            $"(?:{GroupedNumber.OptionallySeparated("[XYZxyz]", "[0-9]{7}", "[A-Z]")}" +
+            $"|{NoDigitBefore}{GroupedNumber.Separated("[0-9]{8}", "[A-Z]")})(?![A-Za-z0-9])",
+            "[REDACTED:EuNationalId]",
+            CheckGroups(id => id.Length == 9 && IdentifierCheckDigits.SpanishIdLength(id) > 0)));
 
         // Italian codice fiscale — surname and name letters, birth date and place, check character; digits may be
         // replaced by L-V (omocodia).
         b.Add(Compile(RedactionCategory.EuNationalId,
-            @"\b[A-Za-z]{6}[0-9LMNPQRSTUVlmnpqrstuv]{2}[ABCDEHLMPRSTabcdehlmprst][0-9LMNPQRSTUVlmnpqrstuv]{2}[A-Za-z][0-9LMNPQRSTUVlmnpqrstuv]{3}[A-Za-z]\b",
+            NoWordBefore + @"[A-Za-z]{6}[0-9LMNPQRSTUVlmnpqrstuv]{2}[ABCDEHLMPRSTabcdehlmprst][0-9LMNPQRSTUVlmnpqrstuv]{2}[A-Za-z][0-9LMNPQRSTUVlmnpqrstuv]{3}[A-Za-z]" + NoWordAfter,
             "[REDACTED:EuNationalId]",
-            IdentifierCheckDigits.CodiceFiscaleLength));
+            CheckDigits(IdentifierCheckDigits.CodiceFiscaleLength)));
 
         // French NIR — sex, year, month, department (2A/2B for Corsica), commune, order, key; usually printed spaced.
         b.Add(Compile(RedactionCategory.EuNationalId,
-            @"\b[12] ?[0-9]{2} ?[0-9]{2} ?(?:[0-9]{2}|2[ABab]) ?[0-9]{3} ?[0-9]{3} ?[0-9]{2}\b",
+            NoDigitBefore + GroupedNumber.OptionallySeparated(
+                "[12]", "[0-9]{2}", "[0-9]{2}", "(?:[0-9]{2}|2[ABab])", "[0-9]{3}", "[0-9]{3}", "[0-9]{2}") + "(?![0-9])",
             "[REDACTED:EuNationalId]",
-            IdentifierCheckDigits.FrenchNirLength));
+            CheckGroups(id => id.Length == 15 && IdentifierCheckDigits.FrenchNirLength(id) > 0)));
 
         // Belgian national number — YY.MM.DD-SSS.CC.
         b.Add(Compile(RedactionCategory.EuNationalId,
-            @"\b[0-9]{2}\.?[0-9]{2}\.?[0-9]{2}[-. ]?[0-9]{3}\.?[0-9]{2}\b",
+            NoDigitBefore + GroupedNumber.OptionallySeparated(
+                "[0-9]{2}", "[0-9]{2}", "[0-9]{2}", "[0-9]{3}", "[0-9]{2}") + "(?![0-9])",
             "[REDACTED:EuNationalId]",
-            IdentifierCheckDigits.BelgianNationalNumberLength));
+            CheckGroups(id => IdentifierCheckDigits.BelgianNationalNumberLength(id) > 0)));
 
-        // US SSN — 3-2-4 with optional separator.
+        // US SSN — 3-2-4, with nothing, one space or one hyphen between the groups, or more unusual ones between them all.
         b.Add(Compile(RedactionCategory.Ssn,
-            @"\b\d{3}[-\s]?\d{2}[-\s]?\d{4}\b",
-            "[REDACTED:Ssn]"));
+            NoDigitBefore + $@"\d{{3}}(?:[-\s]?\d{{2}}[-\s]?|{GroupSeparator}\d{{2}}{GroupSeparator})\d{{4}}(?!\d)",
+            "[REDACTED:Ssn]",
+            UnlessInHexId));
 
-        // Credit-card PAN — 13–19 digits with optional separators. Broad and
-        // intentionally noisy; the trade-off is documented above.
+        // Credit-card PAN — 13 or more digits with optional separators. Broad and intentionally noisy;
+        // the trade-off is documented above. There is no maximum: with one, a number before the card
+        // could use part of it up and leave the card's last group behind.
         b.Add(Compile(RedactionCategory.CreditCard,
-            @"\b(?:\d[ -]?){13,19}\b",
-            "[REDACTED:CreditCard]"));
+            NoDigitBefore + @"\d(?:[ -]?\d){12,}(?!\d)",
+            "[REDACTED:CreditCard]",
+            UnlessInHexId));
 
-        // Phone numbers — E.164 + North-American shapes.
-        b.Add(Compile(RedactionCategory.Phone,
-            @"\+?\d{1,3}[-.\s]?\(?\d{1,4}\)?[-.\s]?\d{1,4}[-.\s]?\d{1,9}",
-            "[REDACTED:Phone]"));
+        b.Add(Compile(RedactionCategory.CreditCard,
+            CardNumbers.Pattern,
+            "[REDACTED:CreditCard]",
+            CheckGroups(CardNumbers.IsGenuine)));
+
+        // Phone numbers. See PhoneNumbers for what counts as one.
+        foreach (var shape in PhoneNumbers.Shapes)
+        {
+            b.Add(Compile(RedactionCategory.Phone,
+                shape,
+                "[REDACTED:Phone]",
+                PhoneNumbers.GenuineLength));
+        }
 
         // IPv4.
         b.Add(Compile(RedactionCategory.IpAddress,
-            @"\b(?:\d{1,3}\.){3}\d{1,3}\b",
+            NoDigitBefore + @"(?:\d{1,3}\.){3}\d{1,3}(?!\d)",
             "[REDACTED:IpAddress]"));
 
-        // IPv6 — simplified colon-hex with optional ::.
+        // IPv6, written out or with :: for its zeros.
         b.Add(Compile(RedactionCategory.IpAddress,
-            @"\b(?:[A-Fa-f0-9]{1,4}:){2,7}[A-Fa-f0-9]{1,4}\b",
+            Ipv6Addresses.FullPattern,
             "[REDACTED:IpAddress]"));
+        b.Add(Compile(RedactionCategory.IpAddress,
+            Ipv6Addresses.CompressedPattern,
+            "[REDACTED:IpAddress]",
+            (_, match) => Ipv6Addresses.CompressedLength(match)));
 
         // Generic credential patterns.
         b.Add(Compile(RedactionCategory.Generic,
@@ -214,8 +312,10 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
             @"(?i)([?&]sig=)(?!\[REDACTED(?::[A-Za-z]+)?\](?![^&\s""']))[^&\s""']+",
             "$1[REDACTED]"));
 
+        // A quoted value goes whole. The secret redactor, which can run later, skips a value that starts with a
+        // marker, so it would leave everything after the first word.
         b.Add(Compile(RedactionCategory.Generic,
-            @"(?i)(api[_-]?key|access[_-]?token|secret[_-]?key)\s*[=:]\s*(?!\[REDACTED(?::[A-Za-z]+)?\](?!\S))\S+",
+            @"(?i)(api[_-]?key|access[_-]?token|secret[_-]?key)\s*[=:]\s*(?!\[REDACTED(?::[A-Za-z]+)?\](?!\S))(?:""[^""]*""\S*|'[^']*'\S*|\S+)",
             "$1=[REDACTED]"));
 
         return b.ToImmutable();
@@ -237,51 +337,55 @@ public sealed class DefaultContentRedactionFilter : IContentRedactionFilter
     private static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(2);
 
     private static CompiledRule Compile(
-        RedactionCategory category, string pattern, string replacement, Func<string, int>? genuineLength = null)
+        RedactionCategory category, string pattern, string replacement,
+        Func<string, Match, int>? genuineLength = null)
         => new(category,
             new Regex(pattern, RegexOptions.Compiled | RegexOptions.CultureInvariant, MatchTimeout),
             replacement,
             genuineLength);
 
+    private static Func<string, Match, int> CheckDigits(Func<string, int> genuineLength) =>
+        (_, match) => genuineLength(match.Value);
+
+    private static Func<string, Match, int> CheckGroups(Func<string, bool> isGenuine) =>
+        (_, match) => GroupedNumber.GenuineLength(match, isGenuine);
+
+    private static int UnlessInHexId(string text, Match match) => HexIds.Contains(text, match) ? 0 : match.Length;
+
+    private static IReadOnlyList<TextEdit> Find(string text, CompiledRule rule) =>
+        rule.GenuineLength is null ? TracedText.FindMatches(text, rule.Pattern, rule.Replacement) : FindConfirmed(text, rule);
+
     /// <summary>
-    /// Applies a rule whose matches must pass their check digits, walking the whole text rather than one regex pass. A
-    /// match that does not start with a genuine identifier is skipped by one character and the search resumes there; one
-    /// that does has its genuine part replaced and the search resumes right after it. One pass would miss an identifier
+    /// Finds what a rule whose matches must be confirmed would replace, walking the whole text rather than one regex pass.
+    /// A match that does not start with a genuine identifier is skipped by one character and the search resumes there;
+    /// one that does is kept up to the end of its genuine part, and the search resumes right after it. One pass would miss an identifier
     /// whose start a look-alike token swallowed ("REF AB12 DE89 …") and the second of two in a row, since a match can end
     /// partway through the next one. Each search sees the real text around it, so word boundaries stay true.
     /// </summary>
-    private static string ApplyConfirmed(string text, CompiledRule rule)
+    private static List<TextEdit> FindConfirmed(string text, CompiledRule rule)
     {
-        var result = new System.Text.StringBuilder(text.Length);
+        var edits = new List<TextEdit>();
         var position = 0;
-        while (position < text.Length)
+        while (rule.Pattern.Match(text, position) is { Success: true } match)
         {
-            var match = rule.Pattern.Match(text, position);
-            if (!match.Success)
-                break;
+            var genuine = rule.GenuineLength!(text, match);
+            if (genuine > 0)
+                edits.Add(new TextEdit(match.Index, genuine, rule.Replacement));
 
-            var genuine = rule.GenuineLength!(match.Value);
-            if (genuine == 0)
-            {
-                result.Append(text, position, match.Index + 1 - position);
-                position = match.Index + 1;
-                continue;
-            }
-
-            result.Append(text, position, match.Index - position).Append(rule.Replacement);
-            position = match.Index + genuine;
+            position = match.Index + Math.Max(genuine, 1);
         }
 
-        return result.Append(text, position, text.Length - position).ToString();
+        return edits;
     }
 
     /// <param name="Category">The category the rule redacts.</param>
     /// <param name="Pattern">What a candidate looks like.</param>
     /// <param name="Replacement">What a redacted value becomes.</param>
     /// <param name="GenuineLength">
-    /// For an identifier with check digits: how many leading characters of a match are a genuine identifier, 0 for none.
+    /// For a rule whose matches must be confirmed: how many leading characters of a match, found in the given text,
+    /// are genuine, or 0 for none.
     /// <see langword="null"/> when every match is redacted whole.
     /// </param>
     private sealed record CompiledRule(
-        RedactionCategory Category, Regex Pattern, string Replacement, Func<string, int>? GenuineLength);
+        RedactionCategory Category, Regex Pattern, string Replacement, Func<string, Match, int>? GenuineLength);
 }

@@ -39,6 +39,8 @@ public sealed class ToolCallReplayTreatmentTests
     {
         var mock = new Mock<Application.AI.Common.Interfaces.ISecretRedactor>();
         mock.Setup(r => r.Redact(It.IsAny<string>())).Returns((string s) => s);
+        // A mock returns null here instead of running the interface's default.
+        mock.Setup(r => r.RedactNamedValues(It.IsAny<string>())).Returns((string s) => s);
         return mock;
     }
 

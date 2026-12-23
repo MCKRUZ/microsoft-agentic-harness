@@ -318,7 +318,7 @@ it is attached. The eleven `RedactionCategory` values:
 | Category | Masks |
 |---|---|
 | `Email` | Email addresses (RFC 5322 simplified) |
-| `Phone` | E.164 + North-American phone numbers |
+| `Phone` | International, North American and common national phone numbers, but not dates, decimals, hexadecimal ids or Unix timestamps. Not every format can be found |
 | `Ssn` | US Social Security Numbers |
 | `CreditCard` | Credit-card PANs (broad, Luhn-ish) |
 | `IpAddress` | IPv4 / IPv6 addresses |
