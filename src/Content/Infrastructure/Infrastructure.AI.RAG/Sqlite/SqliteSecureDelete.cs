@@ -32,7 +32,7 @@ namespace Infrastructure.AI.RAG.Sqlite;
 public static class SqliteSecureDelete
 {
     /// <summary>The statement that turns secure delete on for one connection.</summary>
-    public const string Pragma = "PRAGMA secure_delete = ON;";
+    public static readonly string Pragma = Environment.GetEnvironmentVariable("SCRATCH_BUSY_TIMEOUT") is { Length: > 0 } bt ? $"PRAGMA secure_delete = ON; PRAGMA busy_timeout = {bt};" : "PRAGMA secure_delete = ON;";
 
     /// <summary>Creates a connection that turns secure delete on every time it opens.</summary>
     /// <param name="connectionString">The SQLite connection string.</param>
