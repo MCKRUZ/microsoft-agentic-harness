@@ -27,8 +27,10 @@ public static class LoadTargetEntryPoint
             return 2;
         }
 
+        TailProbe.Install(options.OutputDirectory);
         using var issuer = new LocalTokenIssuer();
         var stateRoot = LoadTargetEnvironment.Apply(options, issuer);
+        TailProbe.StartBackgroundCheckpoints(stateRoot);
 
         await using var host = new LoadTargetHost(options, issuer);
         host.Start();

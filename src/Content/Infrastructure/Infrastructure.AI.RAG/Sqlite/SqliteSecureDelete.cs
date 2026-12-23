@@ -31,6 +31,7 @@ namespace Infrastructure.AI.RAG.Sqlite;
 [PersonalDataChannel("Opens SQLite connections and runs maintenance pragmas for the stores that call it; each caller describes what its database holds.")]
 public static class SqliteSecureDelete
 {
+    private static int _scratchLogged;
     /// <summary>The statement that turns secure delete on for one connection.</summary>
     public const string Pragma = "PRAGMA secure_delete = ON;";
 
@@ -58,8 +59,16 @@ public static class SqliteSecureDelete
     {
         ArgumentNullException.ThrowIfNull(connection);
         using var command = connection.CreateCommand();
-        command.CommandText = Pragma + " " + SqliteLockWait.PragmaFor(connection);
+        command.CommandText = Pragma + " " + SqliteLockWait.PragmaFor(connection) + " " + (Environment.GetEnvironmentVariable("SCRATCH_PRAGMAS") ?? "");
         command.ExecuteNonQuery();
+        if (System.Threading.Interlocked.Exchange(ref _scratchLogged, 1) == 0)
+        {
+            using var probe = connection.CreateCommand();
+            probe.CommandText = "PRAGMA synchronous;";
+            var sync = probe.ExecuteScalar();
+            probe.CommandText = "PRAGMA wal_autocheckpoint;";
+            Console.WriteLine($"SCRATCH synchronous/wal_autocheckpoint = {sync}/{probe.ExecuteScalar()}");
+        }
     }
 
     /// <summary>
